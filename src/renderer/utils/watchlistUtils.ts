@@ -420,3 +420,66 @@ export function computeDayRangeBar(
   const pos = (v: number) => Math.max(0, Math.min(100, 50 + ((v - prevClose) / span) * 50));
   return { lowPos: pos(lo), highPos: pos(hi), pricePos: pos(price) };
 }
+
+export interface WatchlistColumnWidths {
+  price: number;
+  change: number;
+  pct: number;
+  tableMinWidth: number;
+}
+
+const WL_NAME_COL_MIN_WIDTH = 92;
+const WL_COL_GAP = 6;
+const WL_ROW_PADDING_X = 20;
+
+function estimateNumericCellWidth(text: string): number {
+  let w = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '.' || ch === ',') w += 4;
+    else if (ch === '%') w += 10.5;
+    else w += 7.8;
+  }
+  return Math.ceil(w) + 6;
+}
+
+/**
+ * Compute numeric column widths wide enough to fit every visible quote without
+ * truncation, plus the minimum table width before horizontal scrolling begins.
+ */
+export function computeWatchlistColumnWidths(
+  items: Instrument[],
+  metaMap: Record<string, WatchlistItemMeta>,
+  quotes: Record<string, Quote>,
+  showChange: boolean,
+): WatchlistColumnWidths {
+  let price = 64;
+  let change = 54;
+  let pct = 58;
+
+  for (const item of items) {
+    const q = quotes[item.id];
+    if (!q) continue;
+    const prec = getEffectivePrecision(item, metaMap[item.id]);
+    price = Math.max(price, estimateNumericCellWidth(q.price.toFixed(prec)));
+    if (showChange) {
+      const chg = q.change;
+      change = Math.max(
+        change,
+        estimateNumericCellWidth(`${chg >= 0 ? '+' : ''}${chg.toFixed(prec)}`),
+      );
+    }
+    const p = q.changePercent;
+    pct = Math.max(pct, estimateNumericCellWidth(`${p >= 0 ? '+' : ''}${p.toFixed(2)}%`));
+  }
+
+  const numTotal = showChange
+    ? price + change + pct + WL_COL_GAP * 3
+    : price + pct + WL_COL_GAP * 2;
+  return {
+    price,
+    change,
+    pct,
+    tableMinWidth: WL_ROW_PADDING_X + WL_NAME_COL_MIN_WIDTH + numTotal,
+  };
+}

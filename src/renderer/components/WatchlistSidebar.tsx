@@ -53,6 +53,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore.js';
 import {
   computeDayRangeBar,
+  computeWatchlistColumnWidths,
   displayExchange,
   filterWatchlist,
   getEffectivePrecision,
@@ -198,6 +199,12 @@ export const WatchlistSidebar: React.FC = () => {
   const widthRef = useRef(uiState.watchlistWidth);
   widthRef.current = resizingWidth ?? uiState.watchlistWidth;
 
+  // Horizontal scroll / drag-to-pan state for narrow widths or extra columns
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const didPanRef = useRef(false);
+  const [canPanX, setCanPanX] = useState(false);
+  const [isPanningX, setIsPanningX] = useState(false);
+
   // Drag-and-drop state
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverRow, setDragOverRow] = useState<{
@@ -308,6 +315,31 @@ export const WatchlistSidebar: React.FC = () => {
   const allFoldersCollapsed =
     folders.length > 0 && folders.every((f) => Boolean(f.collapsed));
 
+  const showChangeCol = Boolean(uiState.watchlistShowChange);
+  const colWidths = useMemo(
+    () =>
+      computeWatchlistColumnWidths(
+        Array.from(visibleById.values()),
+        watchlistMeta,
+        quotes,
+        showChangeCol,
+      ),
+    [visibleById, watchlistMeta, quotes, showChangeCol],
+  );
+
+  useEffect(() => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    const sync = () => {
+      setCanPanX(el.scrollWidth > el.clientWidth + 1);
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [colWidths.tableMinWidth, resizingWidth, uiState.watchlistWidth, sidebarTab]);
+
   const handleManualRefresh = async () => {
     setRefreshing(true);
     await refreshQuotes();
@@ -338,21 +370,82 @@ export const WatchlistSidebar: React.FC = () => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = uiState.watchlistWidth;
+    document.body.classList.add('wl-resizing');
 
     const onMove = (mv: MouseEvent) => {
-      const next = Math.max(236, Math.min(480, startW + (startX - mv.clientX)));
+      const maxW = Math.min(560, Math.max(360, Math.floor(window.innerWidth * 0.55)));
+      const next = Math.max(200, Math.min(maxW, startW + (startX - mv.clientX)));
       setResizingWidth(next);
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+      document.body.classList.remove('wl-resizing');
       const finalW = widthRef.current;
       setResizingWidth(null);
       updateUiState({ watchlistWidth: finalW });
     };
 
     window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
+  };
+
+  const handleTableMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const el = tableScrollRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+    const target = e.target as HTMLElement | null;
+    if (!target || target.closest('input, textarea, select')) return;
+    // Keep vertical drag-and-drop row reordering working when grabbing the symbol cell
+    if (sortKey === 'custom' && target.closest('.wl-sym-cell')) return;
+
+    const rowEl = target.closest('.wl-row') as HTMLElement | null;
+    const restoredDraggable = Boolean(rowEl && rowEl.draggable);
+    if (rowEl && restoredDraggable) rowEl.draggable = false;
+
+    const startX = e.clientX;
+    const startScrollLeft = el.scrollLeft;
+    let moved = false;
+
+    const onMove = (mv: MouseEvent) => {
+      const dx = mv.clientX - startX;
+      if (!moved && Math.abs(dx) >= 4) {
+        moved = true;
+        didPanRef.current = true;
+        setIsPanningX(true);
+      }
+      if (moved) {
+        el.scrollLeft = startScrollLeft - dx;
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      if (rowEl && restoredDraggable) rowEl.draggable = true;
+      setIsPanningX(false);
+      if (moved) {
+        window.setTimeout(() => {
+          didPanRef.current = false;
+        }, 0);
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+  };
+
+  const handleTableWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const el = tableScrollRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+    if (e.shiftKey && Math.abs(e.deltaY) > 0 && Math.abs(e.deltaX) === 0) {
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    }
   };
 
   const copyText = (text: string, msg: string) => {
@@ -668,12 +761,12 @@ export const WatchlistSidebar: React.FC = () => {
                 ? splitCryptoPair(displayLabel)
                 : null;
             return pair ? (
-              <span className="wl-sym-label">
+              <span className="wl-sym-label" data-tip-overflow data-tip={displayLabel}>
                 {pair.base}
                 <span className="wl-sym-quote">{pair.quote}</span>
               </span>
             ) : (
-              <span className="wl-sym-label">
+              <span className="wl-sym-label" data-tip-overflow data-tip={displayLabel}>
                 {displayLabel}
               </span>
             );
@@ -687,7 +780,7 @@ export const WatchlistSidebar: React.FC = () => {
         </div>
 
         <div
-          className="wl-num mono"
+          className="wl-num mono wl-col-price"
           style={{ color: q ? 'var(--text-primary)' : 'var(--text-muted)' }}
         >
           {q ? q.price.toFixed(precision) : '--'}
@@ -697,7 +790,7 @@ export const WatchlistSidebar: React.FC = () => {
           {signedChange}
         </div>
 
-        <div className="wl-pct mono" style={{ color }}>
+        <div className="wl-pct mono wl-col-pct" style={{ color }}>
           {q ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : '--'}
         </div>
       </div>
@@ -1104,40 +1197,65 @@ export const WatchlistSidebar: React.FC = () => {
         </div>
       )}
 
-      {/* Sortable 4-Column TradingView Header */}
-      <div className="wl-table-head">
-        <button
-          className={`wl-sort-btn ${sortKey === 'symbol' ? 'active' : ''}`}
-          onClick={() => handleSortClick('symbol')}
+      {/* Unified Scroll Viewport (Sticky Header + Watchlist Tree Body) */}
+      <div
+        ref={tableScrollRef}
+        className={`wl-table-scroll ${canPanX ? 'wl-pan-ready' : ''} ${isPanningX ? 'wl-panning' : ''}`}
+        onMouseDown={handleTableMouseDown}
+        onWheel={handleTableWheel}
+        onClickCapture={(e) => {
+          if (didPanRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            didPanRef.current = false;
+          }
+        }}
+      >
+        <div
+          className="wl-table-inner"
+          style={
+            {
+              '--wl-col-price': `${colWidths.price}px`,
+              '--wl-col-chg': `${colWidths.change}px`,
+              '--wl-col-pct': `${colWidths.pct}px`,
+              '--wl-table-min-w': `${colWidths.tableMinWidth}px`,
+            } as React.CSSProperties
+          }
         >
-          <span>商品</span>
-          {renderSortIcon('symbol')}
-        </button>
-        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button
-            className={`wl-sort-btn ${sortKey === 'price' ? 'active' : ''}`}
-            onClick={() => handleSortClick('price')}
-          >
-            <span>最新价</span>
-            {renderSortIcon('price')}
-          </button>
-        </div>
-        <div className="wl-col-chg" style={{ textAlign: 'right' }}>
-          涨跌
-        </div>
-        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button
-            className={`wl-sort-btn ${sortKey === 'changePercent' ? 'active' : ''}`}
-            onClick={() => handleSortClick('changePercent')}
-          >
-            <span>涨跌%</span>
-            {renderSortIcon('changePercent')}
-          </button>
-        </div>
-      </div>
+          {/* Sortable 4-Column TradingView Header */}
+          <div className="wl-table-head">
+            <div className="wl-col-sym">
+              <button
+                className={`wl-sort-btn ${sortKey === 'symbol' ? 'active' : ''}`}
+                onClick={() => handleSortClick('symbol')}
+              >
+                <span>商品</span>
+                {renderSortIcon('symbol')}
+              </button>
+            </div>
+            <div className="wl-col-price wl-head-right">
+              <button
+                className={`wl-sort-btn ${sortKey === 'price' ? 'active' : ''}`}
+                onClick={() => handleSortClick('price')}
+              >
+                <span>最新价</span>
+                {renderSortIcon('price')}
+              </button>
+            </div>
+            <div className="wl-col-chg wl-head-right">涨跌</div>
+            <div className="wl-col-pct wl-head-right">
+              <button
+                className={`wl-sort-btn ${sortKey === 'changePercent' ? 'active' : ''}`}
+                onClick={() => handleSortClick('changePercent')}
+              >
+                <span>涨跌%</span>
+                {renderSortIcon('changePercent')}
+              </button>
+            </div>
+          </div>
 
-      {/* Watchlist Tree Body (Uncategorized + Collapsible Category Folders) */}
-      <div className="wl-list">
+          {/* Watchlist Tree Body (Uncategorized + Collapsible Category Folders) */}
+          <div className="wl-list">
         {visibleById.size === 0 && folders.length === 0 ? (
           <div
             style={{
@@ -1193,7 +1311,7 @@ export const WatchlistSidebar: React.FC = () => {
                       setDragOverFolderId(null);
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                    <div className="wl-folder-title">
                       {isCollapsed ? (
                         <ChevronRight size={13} color="var(--text-muted)" />
                       ) : (
@@ -1297,6 +1415,8 @@ export const WatchlistSidebar: React.FC = () => {
             )}
           </>
         )}
+          </div>
+        </div>
       </div>
 
       {/* Collapsible Bottom Symbol Details Strip */}

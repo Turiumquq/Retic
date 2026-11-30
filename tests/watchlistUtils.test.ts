@@ -9,6 +9,7 @@ import type {
 import { buildWatchlistFromInstruments } from '../src/shared/defaults.js';
 import {
   addInstrumentToCollection,
+  computeWatchlistColumnWidths,
   filterWatchlist,
   getEffectivePrecision,
   getUncategorizedInstruments,
@@ -261,5 +262,42 @@ describe('Watchlist Utilities', () => {
       swapped.folders.map((f) => f.id),
       ['f2', 'f1'],
     );
+  });
+
+  it('expands numeric column widths for long quotes so numbers never truncate', () => {
+    const base = computeWatchlistColumnWidths(ITEMS, {}, QUOTES, false);
+    const withChange = computeWatchlistColumnWidths(ITEMS, {}, QUOTES, true);
+    assert.ok(withChange.tableMinWidth > base.tableMinWidth);
+
+    const tinyCrypto: Instrument = {
+      id: 'pepe',
+      symbol: 'PEPEUSDT',
+      name: 'PEPE',
+      market: 'CRYPTO',
+      source: 'binance',
+      pricePrecision: 8,
+    };
+    const wideQuotes: Record<string, Quote> = {
+      ...QUOTES,
+      pepe: {
+        id: 'pepe',
+        symbol: 'PEPEUSDT',
+        name: 'PEPE',
+        price: 0.00001234,
+        prevClose: 0.00001,
+        change: 0.00000234,
+        changePercent: 123.45,
+        updatedAt: 1,
+      },
+    };
+    const expanded = computeWatchlistColumnWidths(
+      [...ITEMS, tinyCrypto],
+      {},
+      wideQuotes,
+      true,
+    );
+    assert.ok(expanded.price > withChange.price);
+    assert.ok(expanded.change > withChange.change);
+    assert.ok(expanded.pct > withChange.pct);
   });
 });

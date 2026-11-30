@@ -1899,15 +1899,31 @@ html[data-theme='light'] .hud-session-badge.overnight {
   left: 0;
   top: 0;
   bottom: 0;
-  width: 4px;
+  width: 7px;
   cursor: ew-resize;
   z-index: 15;
+}
+
+.wl-resizer::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: transparent;
   transition: background 0.14s ease;
 }
 
-.wl-resizer:hover,
-.wl-resizer.dragging {
+.wl-resizer:hover::after,
+.wl-resizer.dragging::after {
   background: var(--accent);
+}
+
+body.wl-resizing,
+body.wl-resizing * {
+  cursor: ew-resize !important;
+  user-select: none !important;
 }
 
 .wl-header {
@@ -2007,16 +2023,50 @@ html[data-theme='light'] .hud-session-badge.overnight {
   color: var(--text-muted);
 }
 
+.wl-table-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.wl-table-scroll.wl-pan-ready .wl-table-head,
+.wl-table-scroll.wl-pan-ready .wl-col-price,
+.wl-table-scroll.wl-pan-ready .wl-col-chg,
+.wl-table-scroll.wl-pan-ready .wl-col-pct {
+  cursor: grab;
+}
+
+.wl-table-scroll.wl-panning,
+.wl-table-scroll.wl-panning * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
+.wl-table-inner {
+  min-width: max(100%, var(--wl-table-min-w, 240px));
+  display: flex;
+  flex-direction: column;
+}
+
 .wl-table-head {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 68px 54px 56px;
-  column-gap: 4px;
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
   align-items: center;
+  gap: 6px;
   height: 24px;
   padding: 0 var(--wl-row-px);
   font-size: 11px;
   color: var(--text-muted);
+  background: var(--bg-surface);
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.wl-head-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
 }
 
 .wl-sort-btn {
@@ -2038,7 +2088,6 @@ html[data-theme='light'] .hud-session-badge.overnight {
 .wl-list {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
 }
 
 .wl-folder-row {
@@ -2056,6 +2105,15 @@ html[data-theme='light'] .hud-session-badge.overnight {
   transition: background 0.1s ease, color 0.1s ease;
 }
 
+.wl-folder-title {
+  position: sticky;
+  left: var(--wl-row-px);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
 .wl-folder-row:hover {
   color: var(--text-primary);
   background: var(--bg-hover);
@@ -2067,6 +2125,8 @@ html[data-theme='light'] .hud-session-badge.overnight {
 }
 
 .wl-folder-actions {
+  position: sticky;
+  right: var(--wl-row-px);
   display: inline-flex;
   align-items: center;
   gap: 1px;
@@ -2085,10 +2145,9 @@ html[data-theme='light'] .hud-session-badge.overnight {
 
 .wl-row {
   position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 68px 54px 56px;
-  column-gap: 4px;
+  display: flex;
   align-items: center;
+  gap: 6px;
   height: var(--wl-row-height);
   padding: 0 var(--wl-row-px);
   border-bottom: 1px solid var(--border-row);
@@ -2134,14 +2193,19 @@ html[data-theme='light'] .hud-session-badge.overnight {
   box-shadow: inset 0 -2px 0 var(--accent);
 }
 
+.wl-col-sym,
 .wl-sym-cell {
+  flex: 1 1 92px;
+  min-width: 92px;
   display: flex;
   align-items: center;
   gap: 7px;
-  min-width: 0;
+  overflow: hidden;
 }
 
 .wl-sym-label {
+  flex: 0 1 auto;
+  min-width: 0;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
@@ -2150,30 +2214,41 @@ html[data-theme='light'] .hud-session-badge.overnight {
   text-overflow: ellipsis;
 }
 
+.wl-col-price {
+  flex: 0 0 var(--wl-col-price, 64px);
+  min-width: var(--wl-col-price, 64px);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.wl-col-chg {
+  flex: 0 0 var(--wl-col-chg, 54px);
+  min-width: var(--wl-col-chg, 54px);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.wl-col-pct {
+  flex: 0 0 var(--wl-col-pct, 58px);
+  min-width: var(--wl-col-pct, 58px);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .wl-num {
   text-align: right;
   font-size: 12px;
   font-weight: 500;
+  flex-shrink: 0;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .wl-pct {
   text-align: right;
   font-size: 12px;
   font-weight: 600;
+  flex-shrink: 0;
   white-space: nowrap;
-}
-
-@container (max-width: 282px) {
-  .wl-table-head,
-  .wl-row {
-    grid-template-columns: minmax(0, 1fr) 70px 60px;
-  }
-  .wl-col-chg {
-    display: none;
-  }
 }
 
 .pct-pill {
@@ -3642,11 +3717,6 @@ html[data-theme='light'] .hud-session-badge.overnight {
 }
 
 /* Watchlist: change column hidden by default, giving the name column room */
-.wl-no-chg .wl-table-head,
-.wl-no-chg .wl-row {
-  grid-template-columns: minmax(0, 1fr) 78px 62px;
-}
-
 .wl-no-chg .wl-col-chg {
   display: none;
 }
