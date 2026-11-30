@@ -354,9 +354,10 @@ function registerIpcHandlers(): void {
     dataManager.unsubscribeOrderBook(subId);
   });
 
-  ipcMain.handle('logo:get', async (_event, symbol: unknown) => {
+  ipcMain.handle('logo:get', async (_event, symbol: unknown, market: unknown) => {
     if (typeof symbol !== 'string') return null;
-    return await logoCache.get(symbol);
+    const m = market === 'CN_A' || market === 'HK' ? market : 'US';
+    return await logoCache.get(symbol, m);
   });
 
   ipcMain.handle(

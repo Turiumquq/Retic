@@ -87,7 +87,8 @@ const api: TradingAPI = {
     };
   },
   checkHealth: () => ipcRenderer.invoke('market:health'),
-  getStockLogo: (symbol: string) => ipcRenderer.invoke('logo:get', symbol),
+  getStockLogo: (symbol: string, market?: MarketCategory) =>
+    ipcRenderer.invoke('logo:get', symbol, market),
   launchMt5Terminal: (customPath?: string) =>
     ipcRenderer.invoke('mt5:launch-terminal', customPath),
   pickMt5TerminalPath: () => ipcRenderer.invoke('mt5:pick-terminal-path'),

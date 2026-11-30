@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { StockLogo } from '../../src/shared/types.js';
+import type { MarketCategory, StockLogo } from '../../src/shared/types.js';
 
 /**
  * Normalise a US ticker for logo lookup.
@@ -19,9 +19,33 @@ export function normalizeLogoTicker(symbol: string): string | null {
   return /^[A-Z0-9][A-Z0-9-]{0,9}$/.test(t) ? t : null;
 }
 
+/**
+ * Lookup ticker for a stock, in the Yahoo-style form FMP uses:
+ * A 股 `600519.SS` / `300750.SZ` / `830799.BJ`, 港股 `0700.HK`, 美股 `NVDA`.
+ * It doubles as the cache file name, so it must stay filesystem-safe.
+ */
+export function logoTickerFor(symbol: string, market: MarketCategory = 'US'): string | null {
+  const s = symbol.trim().toUpperCase();
+  if (market === 'CN_A') {
+    if (!/^\d{6}$/.test(s)) return null;
+    if (/^[69]/.test(s)) return `${s}.SS`;
+    if (/^[023]/.test(s)) return `${s}.SZ`;
+    if (/^[48]/.test(s)) return `${s}.BJ`;
+    return null;
+  }
+  if (market === 'HK') {
+    if (!/^\d{1,5}$/.test(s)) return null;
+    return `${String(Number(s)).padStart(4, '0')}.HK`;
+  }
+  if (market === 'US') return normalizeLogoTicker(s);
+  return null;
+}
+
 interface LogoSource {
   variant: StockLogo['variant'];
   url: (ticker: string) => string;
+  /** The nvstly set only covers US tickers. */
+  usOnly?: boolean;
 }
 
 // Both reachable from mainland China without a proxy (checked 2026-11).
@@ -34,6 +58,7 @@ const SOURCES: LogoSource[] = [
   },
   {
     variant: 'mono',
+    usOnly: true,
     url: (t) =>
       `https://cdn.jsdelivr.net/gh/nvstly/icons@main/ticker_icons/${encodeURIComponent(t.replace('-', '.'))}.png`,
   },
@@ -58,8 +83,8 @@ export class LogoCache {
     fs.mkdirSync(this.dir, { recursive: true });
   }
 
-  async get(symbol: string): Promise<StockLogo | null> {
-    const ticker = normalizeLogoTicker(symbol);
+  async get(symbol: string, market: MarketCategory = 'US'): Promise<StockLogo | null> {
+    const ticker = logoTickerFor(symbol, market);
     if (!ticker) return null;
     if (this.memory.has(ticker)) return this.memory.get(ticker) ?? null;
     let job = this.inflight.get(ticker);
@@ -86,7 +111,9 @@ export class LogoCache {
       // no miss marker
     }
 
+    const isUs = !ticker.includes('.');
     for (const src of SOURCES) {
+      if (src.usOnly && !isUs) continue;
       const bytes = await fetchPng(src.url(ticker));
       if (bytes) {
         try {

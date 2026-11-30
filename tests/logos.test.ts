@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeLogoTicker } from '../electron/data/logos.js';
+import { logoTickerFor, normalizeLogoTicker } from '../electron/data/logos.js';
 
 describe('normalizeLogoTicker', () => {
   it('keeps plain tickers', () => {
@@ -21,5 +21,29 @@ describe('normalizeLogoTicker', () => {
   it('rejects junk', () => {
     assert.equal(normalizeLogoTicker(''), null);
     assert.equal(normalizeLogoTicker('../etc'), null);
+  });
+});
+
+describe('logoTickerFor', () => {
+  it('maps A 股 codes to their exchange suffix', () => {
+    assert.equal(logoTickerFor('600519', 'CN_A'), '600519.SS');
+    assert.equal(logoTickerFor('688981', 'CN_A'), '688981.SS');
+    assert.equal(logoTickerFor('300750', 'CN_A'), '300750.SZ');
+    assert.equal(logoTickerFor('000001', 'CN_A'), '000001.SZ');
+    assert.equal(logoTickerFor('002594', 'CN_A'), '002594.SZ');
+    assert.equal(logoTickerFor('830799', 'CN_A'), '830799.BJ');
+  });
+
+  it('uses four-digit 港股 codes', () => {
+    assert.equal(logoTickerFor('00700', 'HK'), '0700.HK');
+    assert.equal(logoTickerFor('09988', 'HK'), '9988.HK');
+    assert.equal(logoTickerFor('1810', 'HK'), '1810.HK');
+  });
+
+  it('keeps US behaviour and rejects other markets or junk', () => {
+    assert.equal(logoTickerFor('NVDA.NAS'), 'NVDA');
+    assert.equal(logoTickerFor('BTCUSDT', 'CRYPTO'), null);
+    assert.equal(logoTickerFor('../x', 'CN_A'), null);
+    assert.equal(logoTickerFor('00700.HK', 'HK'), null);
   });
 });

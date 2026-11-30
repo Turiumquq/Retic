@@ -401,7 +401,7 @@ export interface TradingAPI {
   unsubscribeOrderBook: (subId: string) => Promise<void>;
   onOrderBookUpdate: (callback: (payload: OrderBookUpdate) => void) => () => void;
   checkHealth: () => Promise<DataSourceHealth[]>;
-  getStockLogo: (symbol: string) => Promise<StockLogo | null>;
+  getStockLogo: (symbol: string, market?: MarketCategory) => Promise<StockLogo | null>;
   launchMt5Terminal: (customPath?: string) => Promise<Mt5LaunchResult>;
   pickMt5TerminalPath: () => Promise<string | null>;
   importLocalCsv: () => Promise<{ instrument: Instrument; count: number } | null>;

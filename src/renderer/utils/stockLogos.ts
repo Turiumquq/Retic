@@ -1,35 +1,42 @@
 import { useEffect, useState } from 'react';
-import type { Instrument, StockLogo } from '../../shared/types.js';
+import type { Instrument, MarketCategory, StockLogo } from '../../shared/types.js';
 
 // One request per symbol per session; the main process also caches on disk.
 const resolved = new Map<string, StockLogo | null>();
 const pending = new Map<string, Promise<StockLogo | null>>();
 
-function loadLogo(symbol: string): Promise<StockLogo | null> {
-  let job = pending.get(symbol);
+const LOGO_MARKETS = new Set<MarketCategory>(['US', 'CN_A', 'HK']);
+
+function logoKey(inst: Instrument): string {
+  return `${inst.market}:${inst.symbol}`;
+}
+
+function loadLogo(inst: Instrument): Promise<StockLogo | null> {
+  const key = logoKey(inst);
+  let job = pending.get(key);
   if (!job) {
     const api = window.tradingAPI;
-    job = (api?.getStockLogo ? api.getStockLogo(symbol) : Promise.resolve(null))
+    job = (api?.getStockLogo ? api.getStockLogo(inst.symbol, inst.market) : Promise.resolve(null))
       .catch(() => null)
       .then((logo) => {
-        resolved.set(symbol, logo);
+        resolved.set(key, logo);
         return logo;
       });
-    pending.set(symbol, job);
+    pending.set(key, job);
   }
   return job;
 }
 
 export function wantsStockLogo(inst: Instrument): boolean {
-  return inst.market === 'US';
+  return LOGO_MARKETS.has(inst.market);
 }
 
-/** Real company logo for US stocks; null while loading or when none exists. */
+/** Real company logo for US / A 股 / 港股; null while loading or when none exists. */
 export function useStockLogo(inst: Instrument): StockLogo | null {
   const enabled = wantsStockLogo(inst);
-  const symbol = inst.symbol;
+  const key = logoKey(inst);
   const [logo, setLogo] = useState<StockLogo | null>(() =>
-    enabled ? (resolved.get(symbol) ?? null) : null,
+    enabled ? (resolved.get(key) ?? null) : null,
   );
 
   useEffect(() => {
@@ -37,18 +44,20 @@ export function useStockLogo(inst: Instrument): StockLogo | null {
       setLogo(null);
       return;
     }
-    if (resolved.has(symbol)) {
-      setLogo(resolved.get(symbol) ?? null);
+    if (resolved.has(key)) {
+      setLogo(resolved.get(key) ?? null);
       return;
     }
     let alive = true;
-    void loadLogo(symbol).then((l) => {
+    void loadLogo(inst).then((l) => {
       if (alive) setLogo(l);
     });
     return () => {
       alive = false;
     };
-  }, [enabled, symbol]);
+    // inst is captured through key; re-run only when the identity changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, key]);
 
   return logo;
 }

@@ -154,7 +154,7 @@ export const SymbolIcon: React.FC<SymbolIconProps> = ({ instrument, size = 18 })
   const sym = instrument.symbol.toUpperCase();
   const logo = useStockLogo(instrument);
 
-  // Real company logo (US stocks), downloaded once and cached locally.
+  // Real company logo (US / A 股 / 港股), downloaded once and cached locally.
   // Until it arrives, or if none exists, the drawn badge below is used.
   if (logo) {
     return (
@@ -425,36 +425,6 @@ export const SymbolIcon: React.FC<SymbolIconProps> = ({ instrument, size = 18 })
           stroke="#ffffff"
           strokeWidth="1.6"
         />
-      </>,
-    );
-  }
-
-  // 5. Notable CN / HK Stocks
-  if (sym === '600519') {
-    return wrap(
-      <>
-        <circle cx="12" cy="12" r="11.5" fill="#b91c1c" />
-        <text x="12" y="15.8" textAnchor="middle" fill="#fde047" fontSize="11.5" fontWeight="700">
-          茅
-        </text>
-      </>,
-    );
-  }
-  if (sym === '300750') {
-    return wrap(
-      <>
-        <circle cx="12" cy="12" r="11.5" fill="#0052d9" />
-        <polygon points="13,5.5 7.5,13 11.5,13 10.5,18.5 16.5,11 12.5,11" fill="#ffffff" />
-      </>,
-    );
-  }
-  if (sym === '00700') {
-    return wrap(
-      <>
-        <circle cx="12" cy="12" r="11.5" fill="#0052d9" />
-        <text x="12" y="15.8" textAnchor="middle" fill="#ffffff" fontSize="11" fontWeight="700">
-          腾
-        </text>
       </>,
     );
   }
