@@ -1,0 +1,124 @@
+import React, { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
+import type { Instrument, WatchlistItemMeta } from '../../shared/types.js';
+import { useBackdropDismiss } from '../utils/useDismiss.js';
+
+interface WatchlistItemModalProps {
+  instrument: Instrument | null;
+  meta?: WatchlistItemMeta;
+  onClose: () => void;
+  onSave: (patch: Partial<WatchlistItemMeta>) => void;
+}
+
+const PRECISION_OPTIONS: Array<{ label: string; value: number | undefined }> = [
+  { label: '自动', value: undefined },
+  { label: '0', value: 0 },
+  { label: '1', value: 1 },
+  { label: '2', value: 2 },
+  { label: '3', value: 3 },
+  { label: '4', value: 4 },
+  { label: '5', value: 5 },
+  { label: '6', value: 6 },
+];
+
+export const WatchlistItemModal: React.FC<WatchlistItemModalProps> = ({
+  instrument,
+  meta,
+  onClose,
+  onSave,
+}) => {
+  const backdropDismiss = useBackdropDismiss();
+  const [precision, setPrecision] = useState<number | undefined>(undefined);
+  const [note, setNote] = useState('');
+
+  useEffect(() => {
+    if (!instrument) return;
+    setPrecision(meta?.customPrecision);
+    setNote(meta?.note ?? '');
+  }, [instrument?.id, meta?.customPrecision, meta?.note]);
+
+  if (!instrument) return null;
+
+  const handleSave = () => {
+    onSave({
+      customPrecision: precision,
+      note: note.trim() || undefined,
+    });
+    onClose();
+  };
+
+  return (
+    <div className="modal-backdrop" {...backdropDismiss(onClose)}>
+      <div
+        className="modal-card"
+        style={{ width: 420, maxWidth: '92vw' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-header">
+          <span>
+            品种设置 — {instrument.name}{' '}
+            <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              {instrument.symbol}
+            </span>
+          </span>
+          <button className="tb-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+              价格小数位数 · 默认 {instrument.pricePrecision ?? 2} 位
+            </div>
+            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+              {PRECISION_OPTIONS.map((opt) => (
+                <button
+                  key={opt.label}
+                  className={`pill-btn mono ${precision === opt.value ? 'active' : ''}`}
+                  onClick={() => setPrecision(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+              盯盘备注
+            </div>
+            <textarea
+              rows={3}
+              maxLength={80}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="备注"
+              style={{ width: '100%', padding: '7px 9px', fontSize: 12.5, resize: 'none' }}
+            />
+          </div>
+        </div>
+
+        <div className="modal-footer">
+          <button
+            className="pill-btn"
+            onClick={() => {
+              onSave({ customPrecision: undefined, note: undefined });
+              onClose();
+            }}
+          >
+            恢复默认
+          </button>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button className="pill-btn" onClick={onClose}>
+              取消
+            </button>
+            <button className="tb-btn tb-btn-primary" onClick={handleSave}>
+              保存
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

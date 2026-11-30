@@ -1,0 +1,102 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  Candle,
+  CustomScript,
+  Instrument,
+  KlineRequestParams,
+  MarketCategory,
+  OrderBookUpdate,
+  PersistedState,
+  Quote,
+  Timeframe,
+  TradingAPI,
+  UsSessionFilter,
+} from '../src/shared/types.js';
+
+const api: TradingAPI = {
+  loadState: () => ipcRenderer.invoke('store:load'),
+  saveState: (state: PersistedState) => ipcRenderer.invoke('store:save', state),
+  saveStateSync: (state: PersistedState) => Boolean(ipcRenderer.sendSync('store:save-sync', state)),
+  setWindowTheme: (resolvedTheme: 'dark' | 'light') =>
+    ipcRenderer.invoke('window:set-theme', resolvedTheme),
+  minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
+  toggleMaximizeWindow: () => ipcRenderer.invoke('window:toggle-maximize'),
+  closeWindow: () => ipcRenderer.invoke('window:close'),
+  isWindowMaximized: () => ipcRenderer.invoke('window:is-maximized'),
+  onWindowMaximizedChange: (callback: (maximized: boolean) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, maximized: boolean) => {
+      callback(maximized);
+    };
+    ipcRenderer.on('window:maximized-changed', handler);
+    return () => {
+      ipcRenderer.removeListener('window:maximized-changed', handler);
+    };
+  },
+  exportWorkspaceJson: (state: PersistedState) =>
+    ipcRenderer.invoke('workspace:export-json', state),
+  importWorkspaceJson: () => ipcRenderer.invoke('workspace:import-json'),
+  saveChartScreenshot: (dataUrl: string, defaultFileName: string) =>
+    ipcRenderer.invoke('chart:save-screenshot', dataUrl, defaultFileName),
+  searchSymbols: (query: string, market?: MarketCategory | 'ALL') =>
+    ipcRenderer.invoke('market:search', query, market),
+  getKlines: (params: KlineRequestParams) => ipcRenderer.invoke('market:klines', params),
+  getQuotes: (instruments: Instrument[]) => ipcRenderer.invoke('market:quotes', instruments),
+  subscribeKline: (
+    subId: string,
+    instrument: Instrument,
+    timeframe: Timeframe,
+    fqt?: 0 | 1 | 2,
+    sessionFilter?: UsSessionFilter,
+  ) => ipcRenderer.invoke('market:subscribe', subId, instrument, timeframe, fqt, sessionFilter),
+  unsubscribeKline: (subId: string) => ipcRenderer.invoke('market:unsubscribe', subId),
+  onKlineUpdate: (callback: (payload: { subId: string; candle: Candle }) => void) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      payload: { subId: string; candle: Candle },
+    ) => {
+      callback(payload);
+    };
+    ipcRenderer.on('market:kline-update', handler);
+    return () => {
+      ipcRenderer.removeListener('market:kline-update', handler);
+    };
+  },
+  onQuoteUpdate: (callback: (quote: Quote) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, quote: Quote) => {
+      callback(quote);
+    };
+    ipcRenderer.on('market:quote-update', handler);
+    return () => {
+      ipcRenderer.removeListener('market:quote-update', handler);
+    };
+  },
+  subscribeOrderBook: (subId: string, instrument: Instrument) =>
+    ipcRenderer.invoke('market:subscribe-orderbook', subId, instrument),
+  unsubscribeOrderBook: (subId: string) =>
+    ipcRenderer.invoke('market:unsubscribe-orderbook', subId),
+  onOrderBookUpdate: (callback: (payload: OrderBookUpdate) => void) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      payload: OrderBookUpdate,
+    ) => {
+      callback(payload);
+    };
+    ipcRenderer.on('market:orderbook-update', handler);
+    return () => {
+      ipcRenderer.removeListener('market:orderbook-update', handler);
+    };
+  },
+  checkHealth: () => ipcRenderer.invoke('market:health'),
+  getStockLogo: (symbol: string) => ipcRenderer.invoke('logo:get', symbol),
+  launchMt5Terminal: (customPath?: string) =>
+    ipcRenderer.invoke('mt5:launch-terminal', customPath),
+  pickMt5TerminalPath: () => ipcRenderer.invoke('mt5:pick-terminal-path'),
+  importLocalCsv: () => ipcRenderer.invoke('local:import-csv'),
+  exportScriptsJson: (scripts: CustomScript[]) =>
+    ipcRenderer.invoke('scripts:export-json', scripts),
+  importScriptsJson: () => ipcRenderer.invoke('scripts:import-json'),
+  getCompanyFundamentals: (instrument: Instrument, forceRefresh?: boolean) =>
+    ipcRenderer.invoke('company:fundamentals', instrument, forceRefresh),
+};
+
+contextBridge.exposeInMainWorld('tradingAPI', api);

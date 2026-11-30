@@ -1,0 +1,136 @@
+import { isUsSessionInstrument } from './sessionUtils.js';
+import { parseTimeframe } from './timeframeUtils.js';
+import type { Instrument, Timeframe } from './types.js';
+
+/**
+ * Weekly trading schedule per market, used to tell "trading now" from "closed" for the
+ * bar-close countdown. Exchange holidays are not modelled.
+ */
+type Window = [startMin: number, endMin: number];
+
+interface WeeklySchedule {
+  tz: string;
+  /** Trading windows per weekday (0 = Sunday), minutes from local midnight. */
+  days: Record<number, Window[]>;
+}
+
+const weekdays = (windows: Window[]): Record<number, Window[]> => ({
+  1: windows,
+  2: windows,
+  3: windows,
+  4: windows,
+  5: windows,
+});
+
+const SCHEDULES: Partial<Record<Instrument['market'], WeeklySchedule>> = {
+  CN_A: { tz: 'Asia/Shanghai', days: weekdays([[570, 690], [780, 900]]) },
+  HK: { tz: 'Asia/Hong_Kong', days: weekdays([[570, 720], [780, 960]]) },
+  // Sunday 17:00 to Friday 17:00 New York time.
+  FOREX: {
+    tz: 'America/New_York',
+    days: {
+      0: [[1020, 1440]],
+      1: [[0, 1440]],
+      2: [[0, 1440]],
+      3: [[0, 1440]],
+      4: [[0, 1440]],
+      5: [[0, 1020]],
+    },
+  },
+};
+
+// US: regular 09:30–16:00 ET; extended adds pre/post (04:00–20:00) and the overnight
+// session (Sunday–Thursday 20:00 to the next day 04:00).
+const US_REGULAR: WeeklySchedule = { tz: 'America/New_York', days: weekdays([[570, 960]]) };
+const US_EXTENDED: WeeklySchedule = {
+  tz: 'America/New_York',
+  days: {
+    0: [[1200, 1440]],
+    1: [[0, 1440]],
+    2: [[0, 1440]],
+    3: [[0, 1440]],
+    4: [[0, 1440]],
+    5: [[0, 1200]],
+  },
+};
+
+const formatterCache = new Map<string, Intl.DateTimeFormat>();
+const WEEKDAY_INDEX: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+function localWeekdayMinute(ts: number, tz: string): { weekday: number; minute: number } {
+  let fmt = formatterCache.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      weekday: 'short',
+      hour: 'numeric',
+      minute: 'numeric',
+      hourCycle: 'h23',
+    });
+    formatterCache.set(tz, fmt);
+  }
+  let weekday = 0;
+  let hour = 0;
+  let minute = 0;
+  for (const part of fmt.formatToParts(new Date(ts))) {
+    if (part.type === 'weekday') weekday = WEEKDAY_INDEX[part.value] ?? 0;
+    else if (part.type === 'hour') hour = Number(part.value);
+    else if (part.type === 'minute') minute = Number(part.value);
+  }
+  return { weekday, minute: hour * 60 + minute };
+}
+
+/**
+ * true / false when the market's hours are known, null when they aren't (futures,
+ * non-US indices, local data) so callers can fall back to always showing the clock.
+ */
+export function isMarketTradingAt(
+  instrument: Pick<Instrument, 'market' | 'symbol' | 'secid'>,
+  ts: number,
+  options?: { usRegularOnly?: boolean },
+): boolean | null {
+  if (instrument.market === 'CRYPTO') return true;
+  if (instrument.market === 'LOCAL') return null;
+  const schedule = isUsSessionInstrument(instrument)
+    ? options?.usRegularOnly
+      ? US_REGULAR
+      : US_EXTENDED
+    : SCHEDULES[instrument.market];
+  if (!schedule) return null;
+  const { weekday, minute } = localWeekdayMinute(ts, schedule.tz);
+  return (schedule.days[weekday] ?? []).some(([start, end]) => minute >= start && minute < end);
+}
+
+const COUNTDOWN_UNIT_MS: Record<string, number> = { m: 60_000, h: 3_600_000 };
+
+/**
+ * Time left in the bar that started at `barStart`, as "mm:ss" or "h:mm:ss". Only for
+ * minute/hour bars; daily and longer bars return null.
+ */
+export function formatBarCountdown(
+  timeframe: Timeframe,
+  barStart: number,
+  now: number,
+): string | null {
+  const parsed = parseTimeframe(timeframe);
+  const unitMs = parsed ? COUNTDOWN_UNIT_MS[parsed.unit] : undefined;
+  if (!parsed || !unitMs) return null;
+  const periodMs = parsed.span * unitMs;
+  const elapsed = now - barStart;
+  // Past the bar's end (no new bar yet): count the current period from the bar grid.
+  const remaining = periodMs - (((elapsed % periodMs) + periodMs) % periodMs);
+  const totalSec = Math.max(0, Math.ceil(remaining / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const mmss = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return h > 0 ? `${h}:${mmss}` : mmss;
+}

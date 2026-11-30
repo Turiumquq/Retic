@@ -1,0 +1,128 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useDismiss } from '../utils/useDismiss.js';
+
+/** Grays on top, then hue columns from light (top) to dark (bottom). */
+export const COLOR_PICKER_PALETTE: string[][] = [
+  ['#ffffff', '#d1d4dc', '#b2b5be', '#9598a1', '#787b86', '#5d606b', '#434651', '#2a2e39', '#131722', '#000000'],
+  ['#fccbcd', '#ffe0b2', '#fff9c4', '#c8e6c9', '#b2dfdb', '#b2ebf2', '#bbd9fb', '#c5cae9', '#e1bee7', '#f8bbd0'],
+  ['#faa1a4', '#ffcc80', '#fff59d', '#a5d6a7', '#80cbc4', '#80deea', '#90bff9', '#9fa8da', '#ce93d8', '#f48fb1'],
+  ['#f77c80', '#ffb74d', '#fff176', '#81c784', '#4db6ac', '#4dd0e1', '#5b9cf6', '#7986cb', '#ba68c8', '#f06292'],
+  ['#f23645', '#ff9800', '#ffeb3b', '#4caf50', '#089981', '#00bcd4', '#2962ff', '#3f51b5', '#9c27b0', '#e91e63'],
+  ['#b22833', '#f57c00', '#fbc02d', '#388e3c', '#056656', '#0097a7', '#1e53e5', '#303f9f', '#7b1fa2', '#c2185b'],
+  ['#801922', '#e65100', '#f57f17', '#1b5e20', '#00332a', '#006064', '#0c3299', '#1a237e', '#4a148c', '#880e4f'],
+];
+
+const HEX_RE = /^#[0-9a-fA-F]{6}$/;
+const POPOVER_WIDTH = 236;
+
+interface ColorPickerButtonProps {
+  value: string;
+  onChange: (hex: string) => void;
+  className?: string;
+  title?: string;
+  fallback?: string;
+}
+
+export function ColorPickerButton({
+  value,
+  onChange,
+  className = 'ind-color-swatch-btn',
+  title = '选择颜色',
+  fallback = '#2962ff',
+}: ColorPickerButtonProps) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const nativeRef = useRef<HTMLInputElement>(null);
+  const current = HEX_RE.test(value) ? value : fallback;
+
+  // The popover is portaled to <body> so modals with overflow:hidden can't clip it;
+  // treat both the button and the popover as "inside" for outside-click dismissal.
+  const containerRef = useRef<HTMLElement | null>(null);
+  containerRef.current = {
+    contains: (node: Node) =>
+      Boolean(anchorRef.current?.contains(node) || popoverRef.current?.contains(node)),
+  } as HTMLElement;
+  useDismiss(open, containerRef, () => setOpen(false));
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const btn = buttonRef.current;
+      if (!btn) return;
+      const r = btn.getBoundingClientRect();
+      const popH = popoverRef.current?.offsetHeight ?? 260;
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - POPOVER_WIDTH - 8));
+      const below = r.bottom + 6;
+      const top = below + popH > window.innerHeight - 8 ? Math.max(8, r.top - popH - 6) : below;
+      setPos({ left, top });
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [open]);
+
+  const pick = (hex: string) => {
+    onChange(hex);
+    setOpen(false);
+  };
+
+  return (
+    <div ref={anchorRef} style={{ display: 'inline-flex', flexShrink: 0 }}>
+      <button
+        ref={buttonRef}
+        type="button"
+        className={className}
+        style={{ backgroundColor: current }}
+        onClick={() => setOpen((v) => !v)}
+      />
+      {open &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            className="color-picker-popover"
+            style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999, width: POPOVER_WIDTH }}
+          >
+            <div className="color-picker-grid">
+              {COLOR_PICKER_PALETTE.flat().map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  className={`color-picker-cell ${current.toLowerCase() === hex ? 'active' : ''}`}
+                  style={{ backgroundColor: hex }}
+                  onClick={() => pick(hex)}
+                />
+              ))}
+            </div>
+            <div className="color-picker-footer">
+              <button
+                type="button"
+                className="color-picker-custom"
+                onClick={() => nativeRef.current?.click()}
+              >
+                <span className="color-picker-plus">+</span>
+                自定义颜色
+              </button>
+              <span className="color-picker-current mono">{current.toUpperCase()}</span>
+              <input
+                ref={nativeRef}
+                type="color"
+                className="color-picker-native"
+                value={current}
+                onChange={(e) => onChange(e.target.value)}
+                tabIndex={-1}
+              />
+            </div>
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}

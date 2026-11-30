@@ -1,0 +1,1518 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Columns2,
+  Copy,
+  Edit3,
+  Folder,
+  FolderInput,
+  FolderOpen,
+  FolderPlus,
+  ListPlus,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  StickyNote,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  AddSymbolIcon,
+  CollapseAllIcon,
+  ExpandAllIcon,
+  FolderAddIcon,
+  RefreshIcon,
+  SearchIcon,
+} from './WatchlistHeaderIcons.js';
+import { ChevronDownSmallIcon } from './IndicatorIcons.js';
+import {
+  DEFAULT_UI_STATE,
+  MARKET_LABELS,
+  WATCHLIST_FLAG_COLORS,
+} from '../../shared/defaults.js';
+import { resolveInstrumentLabel, splitCryptoPair } from '../../shared/tabUtils.js';
+import type {
+  Instrument,
+  WatchlistFlag,
+  WatchlistFolder,
+  WatchlistLabelMode,
+  WatchlistSortDir,
+  WatchlistSortKey,
+} from '../../shared/types.js';
+import { useShallow } from 'zustand/react/shallow';
+import { useAppStore } from '../store/useAppStore.js';
+import {
+  computeDayRangeBar,
+  displayExchange,
+  filterWatchlist,
+  getEffectivePrecision,
+  getUncategorizedInstruments,
+  sortWatchlist,
+} from '../utils/watchlistUtils.js';
+import { ContextMenu, type ContextMenuNode } from './ContextMenu.js';
+import { SymbolIcon } from './SymbolIcon.js';
+import { useDismiss } from '../utils/useDismiss.js';
+import { WatchlistItemModal } from './WatchlistItemModal.js';
+import { SegmentedControl } from './fundamentals/SegmentedControl.js';
+import { CompanySidebarPanel } from './fundamentals/CompanySidebarPanel.js';
+import { OrderBookSidebarPanel } from './orderbook/OrderBookSidebarPanel.js';
+
+function getDisplayLabel(item: Instrument, mode: WatchlistLabelMode): string {
+  return resolveInstrumentLabel(item, mode);
+}
+
+const FLAG_ORDER: WatchlistFlag[] = ['red', 'orange', 'yellow', 'green', 'blue'];
+
+function formatVol(vol?: number): string {
+  if (!vol || !Number.isFinite(vol) || vol <= 0) return '--';
+  if (vol >= 1e8) return `${(vol / 1e8).toFixed(2)}亿`;
+  if (vol >= 1e4) return `${(vol / 1e4).toFixed(2)}万`;
+  if (vol >= 1000) return `${(vol / 1000).toFixed(1)}K`;
+  return vol.toFixed(0);
+}
+
+type ActiveMenuState =
+  | { kind: 'symbol'; x: number; y: number; item: Instrument }
+  | { kind: 'folder'; x: number; y: number; folder: WatchlistFolder; idx: number };
+
+export const WatchlistSidebar: React.FC = () => {
+  const {
+    watchlist,
+    watchlists,
+    activeWatchlistId,
+    watchlistMeta,
+    uiState,
+    quotes,
+    slots,
+    activeSlotId,
+    settings,
+    setSlotInstrument,
+    openInstrumentInSlot,
+    openInstrumentInNewTab,
+    addToWatchlist,
+    removeFromWatchlist,
+    updateWatchlistMeta,
+    reorderWatchlistItems,
+    setActiveWatchlist,
+    createWatchlist,
+    renameWatchlist,
+    deleteWatchlist,
+    addInstrumentToOtherWatchlist,
+    createFolder,
+    renameFolder,
+    deleteFolder,
+    toggleFolderCollapsed,
+    setAllFoldersCollapsed,
+    moveFolder,
+    moveInstrumentFolder,
+    refreshQuotes,
+    setSearchOpen,
+    updateUiState,
+    showToast,
+    sidebarTab,
+    setSidebarTab,
+  } = useAppStore(
+    useShallow((s) => ({
+      watchlist: s.watchlist,
+      watchlists: s.watchlists,
+      activeWatchlistId: s.activeWatchlistId,
+      watchlistMeta: s.watchlistMeta,
+      uiState: s.uiState,
+      quotes: s.quotes,
+      slots: s.slots,
+      activeSlotId: s.activeSlotId,
+      settings: s.settings,
+      setSlotInstrument: s.setSlotInstrument,
+      openInstrumentInSlot: s.openInstrumentInSlot,
+      openInstrumentInNewTab: s.openInstrumentInNewTab,
+      addToWatchlist: s.addToWatchlist,
+      removeFromWatchlist: s.removeFromWatchlist,
+      updateWatchlistMeta: s.updateWatchlistMeta,
+      reorderWatchlistItems: s.reorderWatchlistItems,
+      setActiveWatchlist: s.setActiveWatchlist,
+      createWatchlist: s.createWatchlist,
+      renameWatchlist: s.renameWatchlist,
+      deleteWatchlist: s.deleteWatchlist,
+      addInstrumentToOtherWatchlist: s.addInstrumentToOtherWatchlist,
+      createFolder: s.createFolder,
+      renameFolder: s.renameFolder,
+      deleteFolder: s.deleteFolder,
+      toggleFolderCollapsed: s.toggleFolderCollapsed,
+      setAllFoldersCollapsed: s.setAllFoldersCollapsed,
+      moveFolder: s.moveFolder,
+      moveInstrumentFolder: s.moveInstrumentFolder,
+      refreshQuotes: s.refreshQuotes,
+      setSearchOpen: s.setSearchOpen,
+      updateUiState: s.updateUiState,
+      showToast: s.showToast,
+      sidebarTab: s.sidebarTab,
+      setSidebarTab: s.setSidebarTab,
+    })),
+  );
+
+  const activeCollection = useMemo(
+    () => watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0],
+    [watchlists, activeWatchlistId],
+  );
+  const collectionInstruments = activeCollection?.instruments ?? watchlist;
+  const folders = activeCollection?.folders ?? [];
+
+  const [listDropdownOpen, setListDropdownOpen] = useState(false);
+  const [newListName, setNewListName] = useState('');
+  const [renamingListId, setRenamingListId] = useState<string | null>(null);
+  const listAnchorRef = useRef<HTMLDivElement | null>(null);
+  useDismiss(listDropdownOpen, listAnchorRef, () => {
+    setListDropdownOpen(false);
+    setRenamingListId(null);
+  });
+  const [renameListText, setRenameListText] = useState('');
+
+  const [flagFilter, setFlagFilter] = useState<WatchlistFlag | 'ALL'>('ALL');
+  const [searchOpenLocal, setSearchOpenLocal] = useState(false);
+  const [filterQuery, setFilterQuery] = useState('');
+
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [renameFolderText, setRenameFolderText] = useState('');
+
+  const [sortKey, setSortKey] = useState<WatchlistSortKey>('custom');
+  const [sortDir, setSortDir] = useState<WatchlistSortDir>('desc');
+
+  const [refreshing, setRefreshing] = useState(false);
+  const [flashMap, setFlashMap] = useState<Record<string, 'up' | 'down'>>({});
+  const prevPriceRef = useRef<Record<string, number>>({});
+
+  // Resizable sidebar width
+  const [resizingWidth, setResizingWidth] = useState<number | null>(null);
+  const widthRef = useRef(uiState.watchlistWidth);
+  widthRef.current = resizingWidth ?? uiState.watchlistWidth;
+
+  // Drag-and-drop state
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dragOverRow, setDragOverRow] = useState<{
+    id: string;
+    pos: 'before' | 'after';
+  } | null>(null);
+  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
+
+  // Right-click menu & item settings modal
+  const [contextMenu, setContextMenu] = useState<ActiveMenuState | null>(null);
+  const [editingItem, setEditingItem] = useState<Instrument | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Configurable quote refresh interval
+  useEffect(() => {
+    const ms = settings.quoteRefreshMs;
+    if (!ms || ms <= 0) return;
+    const timer = setInterval(() => {
+      void refreshQuotes();
+    }, ms);
+    return () => clearInterval(timer);
+  }, [refreshQuotes, settings.quoteRefreshMs]);
+
+  // Price flash detection
+  useEffect(() => {
+    if (!settings.priceFlashEnabled) {
+      for (const [id, q] of Object.entries(quotes)) {
+        prevPriceRef.current[id] = q.price;
+      }
+      return;
+    }
+
+    const nextFlashes: Record<string, 'up' | 'down'> = {};
+    for (const [id, q] of Object.entries(quotes)) {
+      const prev = prevPriceRef.current[id];
+      if (typeof prev === 'number' && prev !== q.price) {
+        nextFlashes[id] = q.price > prev ? 'up' : 'down';
+      }
+      prevPriceRef.current[id] = q.price;
+    }
+    if (Object.keys(nextFlashes).length > 0) {
+      setFlashMap((cur) => ({ ...cur, ...nextFlashes }));
+      const t = setTimeout(() => {
+        setFlashMap((cur) => {
+          const copy = { ...cur };
+          for (const id of Object.keys(nextFlashes)) delete copy[id];
+          return copy;
+        });
+      }, 650);
+      return () => clearTimeout(t);
+    }
+  }, [quotes, settings.priceFlashEnabled]);
+
+  useEffect(() => {
+    if (searchOpenLocal) {
+      setTimeout(() => searchInputRef.current?.focus(), 15);
+    }
+  }, [searchOpenLocal]);
+
+  const anyFlagged = useMemo(
+    () => collectionInstruments.some((item) => Boolean(watchlistMeta[item.id]?.flag)),
+    [collectionInstruments, watchlistMeta],
+  );
+
+  useEffect(() => {
+    if (!anyFlagged && flagFilter !== 'ALL') {
+      setFlagFilter('ALL');
+    }
+  }, [anyFlagged, flagFilter]);
+
+  const activeSlot = slots.find((s) => s.slotId === activeSlotId) ?? slots[0];
+  const activeInst = activeSlot.instrument;
+  const activeMeta = watchlistMeta[activeInst.id];
+  const activeInWatchlist = collectionInstruments.some((w) => w.id === activeInst.id);
+
+  const filterActive = flagFilter !== 'ALL' || filterQuery.trim().length > 0;
+
+  const visibleById = useMemo(() => {
+    const filtered = filterWatchlist(collectionInstruments, watchlistMeta, {
+      tab: 'ALL',
+      flagFilter,
+      query: filterQuery,
+    });
+    const map = new Map<string, Instrument>();
+    for (const item of filtered) map.set(item.id, item);
+    return map;
+  }, [collectionInstruments, watchlistMeta, flagFilter, filterQuery]);
+
+  const uncategorizedItems = useMemo(() => {
+    if (!activeCollection) return [];
+    const base = getUncategorizedInstruments(activeCollection).filter((item) =>
+      visibleById.has(item.id),
+    );
+    return sortWatchlist(base, watchlistMeta, quotes, sortKey, sortDir);
+  }, [activeCollection, visibleById, watchlistMeta, quotes, sortKey, sortDir]);
+
+  const folderEntries = useMemo(() => {
+    return folders.map((folder, idx) => {
+      const raw = folder.instrumentIds
+        .map((id) => visibleById.get(id))
+        .filter((item): item is Instrument => Boolean(item));
+      const sorted = sortWatchlist(raw, watchlistMeta, quotes, sortKey, sortDir);
+      return { folder, idx, items: sorted };
+    });
+  }, [folders, visibleById, watchlistMeta, quotes, sortKey, sortDir]);
+
+  const allFoldersCollapsed =
+    folders.length > 0 && folders.every((f) => Boolean(f.collapsed));
+
+  const handleManualRefresh = async () => {
+    setRefreshing(true);
+    await refreshQuotes();
+    setRefreshing(false);
+  };
+
+  const handleSortClick = (key: WatchlistSortKey) => {
+    if (sortKey !== key) {
+      setSortKey(key);
+      setSortDir(key === 'symbol' ? 'asc' : 'desc');
+    } else if (
+      (key === 'symbol' && sortDir === 'asc') ||
+      (key !== 'symbol' && sortDir === 'desc')
+    ) {
+      setSortDir(key === 'symbol' ? 'desc' : 'asc');
+    } else {
+      setSortKey('custom');
+      setSortDir('desc');
+    }
+  };
+
+  const renderSortIcon = (key: WatchlistSortKey) => {
+    if (sortKey !== key) return <ArrowUpDown size={10} style={{ opacity: 0.45 }} />;
+    return sortDir === 'asc' ? <ArrowUp size={10} /> : <ArrowDown size={10} />;
+  };
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = uiState.watchlistWidth;
+
+    const onMove = (mv: MouseEvent) => {
+      const next = Math.max(236, Math.min(480, startW + (startX - mv.clientX)));
+      setResizingWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      const finalW = widthRef.current;
+      setResizingWidth(null);
+      updateUiState({ watchlistWidth: finalW });
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const copyText = (text: string, msg: string) => {
+    void navigator.clipboard?.writeText(text);
+    showToast(msg, 'success');
+  };
+
+  const buildSymbolMenuNodes = (item: Instrument): ContextMenuNode[] => {
+    const meta = watchlistMeta[item.id];
+    const q = quotes[item.id];
+    const prec = getEffectivePrecision(item, meta);
+    const currentFolder = folders.find((f) => f.instrumentIds.includes(item.id));
+    const otherLists = watchlists.filter((w) => w.id !== activeCollection?.id);
+
+    const nodes: ContextMenuNode[] = [
+      {
+        type: 'item',
+        key: 'open-current',
+        label: '在当前图表打开',
+        rightHint: activeSlot.slotId.replace('slot-', '#'),
+        onClick: () => setSlotInstrument(activeSlot.slotId, item),
+      },
+      {
+        type: 'item',
+        key: 'open-new-tab',
+        label: '在新标签页中打开',
+        icon: <Plus size={13} />,
+        rightHint: '中键',
+        onClick: () => openInstrumentInNewTab(item),
+      },
+      {
+        type: 'item',
+        key: 'open-orderbook',
+        label: '查看盘口深度',
+        icon: <BookOpen size={13} />,
+        onClick: () => {
+          setSlotInstrument(activeSlot.slotId, item);
+          setSidebarTab('orderbook');
+        },
+      },
+      {
+        type: 'submenu',
+        key: 'open-split',
+        label: '在分屏中打开',
+        icon: <Columns2 size={13} />,
+        items: slots.map((s, idx) => ({
+          key: s.slotId,
+          label: `图表 ${idx + 1} · ${s.instrument.symbol}`,
+          active: s.instrument.id === item.id,
+          onClick: () => openInstrumentInSlot(idx, item),
+        })),
+      },
+      { type: 'separator', key: 'sep-1' },
+      {
+        type: 'item',
+        key: 'toggle-pin',
+        label: meta?.pinned ? '取消置顶' : '置顶品种',
+        icon: meta?.pinned ? <PinOff size={13} /> : <Pin size={13} />,
+        onClick: () => updateWatchlistMeta(item.id, { pinned: !meta?.pinned }),
+      },
+      {
+        type: 'flags',
+        key: 'flags',
+        activeFlag: meta?.flag,
+        onSelect: (flag) => updateWatchlistMeta(item.id, { flag }),
+      },
+      {
+        type: 'submenu',
+        key: 'move-folder',
+        label: '移动到分类文件夹',
+        icon: <FolderInput size={13} />,
+        items: [
+          ...folders.map((f) => ({
+            key: `fld:${f.id}`,
+            label: f.name,
+            active: currentFolder?.id === f.id,
+            onClick: () => moveInstrumentFolder(item.id, f.id),
+          })),
+          {
+            key: 'fld:top',
+            label: '移出文件夹',
+            active: !currentFolder,
+            onClick: () => moveInstrumentFolder(item.id, null),
+          },
+        ],
+      },
+    ];
+
+    if (otherLists.length > 0) {
+      nodes.push({
+        type: 'submenu',
+        key: 'add-other-wl',
+        label: '添加到其他自选表',
+        icon: <ListPlus size={13} />,
+        items: otherLists.map((wl) => ({
+          key: `wl:${wl.id}`,
+          label: wl.name,
+          active: wl.instruments.some((x) => x.id === item.id),
+          onClick: () => {
+            addInstrumentToOtherWatchlist(wl.id, item);
+            showToast(`已添加到「${wl.name}」`, 'success');
+          },
+        })),
+      });
+    }
+
+    nodes.push(
+      {
+        type: 'item',
+        key: 'edit-meta',
+        label: '小数精度与备注...',
+        icon: <SlidersHorizontal size={13} />,
+        onClick: () => setEditingItem(item),
+      },
+      { type: 'separator', key: 'sep-2' },
+      {
+        type: 'item',
+        key: 'copy-symbol',
+        label: '复制品种代码',
+        icon: <Copy size={13} />,
+        rightHint: item.symbol,
+        onClick: () => copyText(item.symbol, `已复制代码 ${item.symbol}`),
+      },
+      {
+        type: 'item',
+        key: 'copy-quote',
+        label: '复制名称与报价',
+        icon: <Copy size={13} />,
+        onClick: () => {
+          const line = q
+            ? `${item.name} (${item.symbol}) ${q.price.toFixed(prec)} (${q.changePercent >= 0 ? '+' : ''}${q.changePercent.toFixed(2)}%)`
+            : `${item.name} (${item.symbol})`;
+          copyText(line, '已复制报价信息');
+        },
+      },
+      {
+        type: 'item',
+        key: 'refresh-one',
+        label: '立即刷新行情',
+        icon: <RefreshCw size={13} />,
+        onClick: () => void handleManualRefresh(),
+      },
+      { type: 'separator', key: 'sep-3' },
+      {
+        type: 'item',
+        key: 'delete',
+        label: '从当前自选表移除',
+        icon: <Trash2 size={13} />,
+        danger: true,
+        onClick: () => removeFromWatchlist(item.id),
+      },
+    );
+
+    return nodes;
+  };
+
+  const buildFolderMenuNodes = (
+    folder: WatchlistFolder,
+    idx: number,
+  ): ContextMenuNode[] => [
+    {
+      type: 'item',
+      key: 'toggle',
+      label: folder.collapsed ? '展开分类' : '收起分类',
+      icon: folder.collapsed ? <FolderOpen size={13} /> : <Folder size={13} />,
+      onClick: () => toggleFolderCollapsed(folder.id),
+    },
+    {
+      type: 'item',
+      key: 'rename',
+      label: '重命名分类',
+      icon: <Edit3 size={13} />,
+      onClick: () => {
+        setRenamingFolderId(folder.id);
+        setRenameFolderText(folder.name);
+      },
+    },
+    {
+      type: 'item',
+      key: 'move-up',
+      label: '上移分类',
+      icon: <ChevronUp size={13} />,
+      disabled: idx === 0,
+      onClick: () => moveFolder(folder.id, 'up'),
+    },
+    {
+      type: 'item',
+      key: 'move-down',
+      label: '下移分类',
+      icon: <ChevronDown size={13} />,
+      disabled: idx >= folders.length - 1,
+      onClick: () => moveFolder(folder.id, 'down'),
+    },
+    { type: 'separator', key: 'sep-f1' },
+    {
+      type: 'item',
+      key: 'del-keep',
+      label: '解散分类',
+      icon: <Trash2 size={13} />,
+      onClick: () => deleteFolder(folder.id, false),
+    },
+    {
+      type: 'item',
+      key: 'del-all',
+      label: '删除分类及组内品种',
+      icon: <Trash2 size={13} />,
+      danger: true,
+      onClick: () => deleteFolder(folder.id, true),
+    },
+  ];
+
+  if (!uiState.watchlistOpen) return null;
+
+  const renderRow = (item: Instrument) => {
+    const q = quotes[item.id];
+    const meta = watchlistMeta[item.id];
+    const isSelected = activeInst.id === item.id;
+    const precision = getEffectivePrecision(item, meta);
+    const pct = q?.changePercent ?? 0;
+    const color = !q
+      ? 'var(--text-muted)'
+      : pct > 0
+        ? 'var(--up-color)'
+        : pct < 0
+          ? 'var(--down-color)'
+          : 'var(--text-secondary)';
+    const flash = settings.priceFlashEnabled ? flashMap[item.id] : undefined;
+    const flashClass = flash === 'up' ? 'flash-up' : flash === 'down' ? 'flash-down' : '';
+    const dragClass =
+      dragOverRow?.id === item.id
+        ? dragOverRow.pos === 'before'
+          ? 'drag-over-top'
+          : 'drag-over-bottom'
+        : '';
+
+    const flagColor = meta?.flag ? WATCHLIST_FLAG_COLORS[meta.flag]?.color : undefined;
+    const canDrag = sortKey === 'custom';
+    const labelMode: WatchlistLabelMode = uiState.watchlistLabelMode ?? 'smart';
+    const displayLabel = getDisplayLabel(item, labelMode);
+    const changeAmt = q ? q.change : 0;
+    const signedChange = q
+      ? `${changeAmt >= 0 ? '+' : ''}${changeAmt.toFixed(precision)}`
+      : '--';
+
+    return (
+      <div
+        key={item.id}
+        className={`wl-row ${isSelected ? 'active' : ''} ${flashClass} ${dragClass}`}
+        draggable={canDrag}
+        onClick={(e) => {
+          if (e.ctrlKey || e.metaKey) {
+            openInstrumentInNewTab(item);
+          } else {
+            setSlotInstrument(activeSlot.slotId, item);
+          }
+        }}
+        onMouseDown={(e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            openInstrumentInNewTab(item);
+          }
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setContextMenu({ kind: 'symbol', x: e.clientX, y: e.clientY, item });
+        }}
+        onDragStart={(e) => {
+          if (!canDrag) return;
+          setDraggedId(item.id);
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', item.id);
+        }}
+        onDragOver={(e) => {
+          if (!draggedId || draggedId === item.id || !canDrag) return;
+          e.preventDefault();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const pos = e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+          setDragOverRow({ id: item.id, pos });
+          setDragOverFolderId(null);
+        }}
+        onDragLeave={() => {
+          if (dragOverRow?.id === item.id) setDragOverRow(null);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (draggedId && draggedId !== item.id && canDrag) {
+            const pos = dragOverRow?.pos ?? 'after';
+            reorderWatchlistItems(draggedId, item.id, pos);
+          }
+          setDraggedId(null);
+          setDragOverRow(null);
+          setDragOverFolderId(null);
+        }}
+        onDragEnd={() => {
+          setDraggedId(null);
+          setDragOverRow(null);
+          setDragOverFolderId(null);
+        }}
+      >
+        {flagColor && (
+          <span
+            className="wl-flag-ribbon"
+            style={{ borderColor: `${flagColor} transparent transparent transparent` }}
+          />
+        )}
+
+        <div className="wl-sym-cell">
+          <SymbolIcon instrument={item} size={18} />
+          {(() => {
+            const pair =
+              item.market === 'CRYPTO' && displayLabel === item.symbol
+                ? splitCryptoPair(displayLabel)
+                : null;
+            return pair ? (
+              <span className="wl-sym-label">
+                {pair.base}
+                <span className="wl-sym-quote">{pair.quote}</span>
+              </span>
+            ) : (
+              <span className="wl-sym-label">
+                {displayLabel}
+              </span>
+            );
+          })()}
+          {meta?.pinned && (
+            <Pin size={9.5} style={{ color: 'var(--accent-text)', flexShrink: 0 }} />
+          )}
+          {meta?.note && (
+            <StickyNote size={9.5} style={{ color: 'var(--amber)', flexShrink: 0 }} />
+          )}
+        </div>
+
+        <div
+          className="wl-num mono"
+          style={{ color: q ? 'var(--text-primary)' : 'var(--text-muted)' }}
+        >
+          {q ? q.price.toFixed(precision) : '--'}
+        </div>
+
+        <div className="wl-num mono wl-col-chg" style={{ color }}>
+          {signedChange}
+        </div>
+
+        <div className="wl-pct mono" style={{ color }}>
+          {q ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : '--'}
+        </div>
+      </div>
+    );
+  };
+
+  // Active Symbol Details
+  const activeQuote = quotes[activeInst.id];
+  const activePrec = getEffectivePrecision(activeInst, activeMeta);
+  const activePct = activeQuote?.changePercent ?? 0;
+  const activeColor = !activeQuote
+    ? 'var(--text-secondary)'
+    : activePct > 0
+      ? 'var(--up-color)'
+      : activePct < 0
+        ? 'var(--down-color)'
+        : 'var(--text-secondary)';
+  const activeBg = !activeQuote
+    ? 'var(--bg-subtle)'
+    : activePct > 0
+      ? 'var(--up-soft)'
+      : activePct < 0
+        ? 'var(--down-soft)'
+        : 'var(--bg-subtle)';
+  const dayLow = activeQuote?.low ?? activeQuote?.price ?? 0;
+  const dayHigh = activeQuote?.high ?? activeQuote?.price ?? 0;
+  const rangeBar = activeQuote
+    ? computeDayRangeBar(activeQuote.prevClose, dayLow, dayHigh, activeQuote.price)
+    : null;
+
+  return (
+    <aside
+      className={`watchlist-sidebar ${uiState.watchlistShowChange ? '' : 'wl-no-chg'}`}
+      style={{ width: resizingWidth ?? uiState.watchlistWidth }}
+    >
+      <div
+        className={`wl-resizer ${resizingWidth !== null ? 'dragging' : ''}`}
+        onMouseDown={startResize}
+        onDoubleClick={() =>
+          updateUiState({ watchlistWidth: DEFAULT_UI_STATE.watchlistWidth })
+        }
+      />
+
+      <div className="wl-mode-tabs">
+        <SegmentedControl
+          value={sidebarTab}
+          onChange={setSidebarTab}
+          size="md"
+          fullWidth
+          ariaLabel="侧栏视图切换"
+          options={[
+            { value: 'watchlist', label: '行情' },
+            { value: 'orderbook', label: '盘口' },
+            { value: 'company', label: '公司' },
+          ]}
+        />
+      </div>
+
+      {sidebarTab === 'company' ? (
+        <CompanySidebarPanel />
+      ) : sidebarTab === 'orderbook' ? (
+        <OrderBookSidebarPanel />
+      ) : (
+        <>
+      {/* Single Clean Header with Multi-Watchlist Switcher */}
+      <div className="wl-header">
+        <div className="dropdown-anchor" ref={listAnchorRef} style={{ minWidth: 0, flex: 1 }}>
+          <button
+            className="wl-switcher-btn"
+            onClick={() => setListDropdownOpen(!listDropdownOpen)}
+          >
+            <span
+              style={{
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {activeCollection?.name ?? '主自选'}
+            </span>
+            <span style={{ display: 'inline-flex', color: 'var(--text-muted)' }}>
+              <ChevronDownSmallIcon />
+            </span>
+          </button>
+
+          {listDropdownOpen && (
+            <>
+              <div className="dropdown-menu" style={{ minWidth: 236, zIndex: 120 }}>
+                {watchlists.map((wl) => {
+                  const isCurrent = wl.id === activeCollection?.id;
+                  return (
+                    <div
+                      key={wl.id}
+                      className={`dropdown-item ${isCurrent ? 'active' : ''}`}
+                      style={{ cursor: 'pointer', padding: '5px 8px' }}
+                      onClick={() => {
+                        if (renamingListId === wl.id) return;
+                        setActiveWatchlist(wl.id);
+                        setListDropdownOpen(false);
+                      }}
+                    >
+                      {renamingListId === wl.id ? (
+                        <input
+                          autoFocus
+                          value={renameListText}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setRenameListText(e.target.value)}
+                          onBlur={() => {
+                            if (renameListText.trim()) renameWatchlist(wl.id, renameListText);
+                            setRenamingListId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === 'Enter' && renameListText.trim()) {
+                              renameWatchlist(wl.id, renameListText);
+                              setRenamingListId(null);
+                            } else if (e.key === 'Escape') {
+                              setRenamingListId(null);
+                            }
+                          }}
+                          style={{ flex: 1, padding: '2px 6px', fontSize: 12 }}
+                        />
+                      ) : (
+                        <>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            {isCurrent && <Check size={12} color="var(--accent-text)" />}
+                            <span
+                              style={{
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              {wl.name}
+                            </span>
+                          </span>
+                          <div
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              className="wl-icon-btn"
+                              style={{ width: 20, height: 20 }}
+                              onClick={() => {
+                                setRenamingListId(wl.id);
+                                setRenameListText(wl.name);
+                              }}
+                            >
+                              <Edit3 size={11} />
+                            </button>
+                            <button
+                              className="wl-icon-btn"
+                              style={{ width: 20, height: 20 }}
+                              data-tip="复制为新自选表"
+                              onClick={() => {
+                                createWatchlist(`${wl.name} 副本`, wl.id);
+                                setListDropdownOpen(false);
+                              }}
+                            >
+                              <Copy size={11} />
+                            </button>
+                            {watchlists.length > 1 && (
+                              <button
+                                className="wl-icon-btn danger-hover"
+                                style={{ width: 20, height: 20 }}
+                                onClick={() => deleteWatchlist(wl.id)}
+                              >
+                                <Trash2 size={11} />
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+
+                <div className="context-menu-sep" />
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '2px 4px' }}>
+                  <input
+                    value={newListName}
+                    onChange={(e) => setNewListName(e.target.value)}
+                    placeholder="新建自选表名称..."
+                    style={{ flex: 1, padding: '4px 7px', fontSize: 12 }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && newListName.trim()) {
+                        createWatchlist(newListName);
+                        setNewListName('');
+                        setListDropdownOpen(false);
+                      }
+                    }}
+                  />
+                  <button
+                    className="tb-btn tb-btn-primary"
+                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                    aria-label="新建自选表"
+                    onClick={() => {
+                      if (!newListName.trim()) return;
+                      createWatchlist(newListName);
+                      setNewListName('');
+                      setListDropdownOpen(false);
+                    }}
+                  >
+                    <Plus size={13} />
+                  </button>
+                </div>
+
+                <div className="context-menu-sep" />
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '3px 6px',
+                    fontSize: 11,
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <span>行名称显示</span>
+                  <div className="segment-inline">
+                    {(
+                      [
+                        { val: 'smart' as WatchlistLabelMode, label: '智能' },
+                        { val: 'name' as WatchlistLabelMode, label: '名称' },
+                        { val: 'symbol' as WatchlistLabelMode, label: '代码' },
+                      ]
+                    ).map((opt) => (
+                      <button
+                        key={opt.val}
+                        className={`segment-inline-btn ${(uiState.watchlistLabelMode ?? 'smart') === opt.val ? 'active' : ''}`}
+                        style={{ padding: '2px 6px', fontSize: 11 }}
+                        onClick={() => updateUiState({ watchlistLabelMode: opt.val })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="wl-menu-option-row">
+                  <span>涨跌额列</span>
+                  <div className="segment-inline">
+                    {[
+                      { val: true, label: '显示' },
+                      { val: false, label: '隐藏' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.label}
+                        className={`segment-inline-btn ${Boolean(uiState.watchlistShowChange) === opt.val ? 'active' : ''}`}
+                        style={{ padding: '2px 6px', fontSize: 11 }}
+                        onClick={() => updateUiState({ watchlistShowChange: opt.val })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="wl-header-actions">
+          <button
+            className={`wl-icon-btn wl-head-btn ${searchOpenLocal ? 'active' : ''}`}
+            aria-label="搜索自选"
+            onClick={() => {
+              if (searchOpenLocal) {
+                setSearchOpenLocal(false);
+                setFilterQuery('');
+              } else {
+                setSearchOpenLocal(true);
+              }
+            }}
+          >
+            <SearchIcon />
+          </button>
+          <button
+            className={`wl-icon-btn wl-head-btn ${creatingFolder ? 'active' : ''}`}
+            aria-label="新建分组"
+            onClick={() => {
+              setCreatingFolder(!creatingFolder);
+              setNewFolderName('');
+            }}
+          >
+            <FolderAddIcon />
+          </button>
+          {folders.length > 0 && (
+            <button
+              className="wl-icon-btn wl-head-btn"
+              aria-label={allFoldersCollapsed ? '展开全部分组' : '收起全部分组'}
+              onClick={() => setAllFoldersCollapsed(!allFoldersCollapsed)}
+            >
+              {allFoldersCollapsed ? (
+                <ExpandAllIcon />
+              ) : (
+                <CollapseAllIcon />
+              )}
+            </button>
+          )}
+          <button
+            className="wl-icon-btn wl-head-btn"
+            aria-label="刷新行情"
+            onClick={() => void handleManualRefresh()}
+          >
+            <RefreshIcon className={refreshing ? 'spin' : ''} />
+          </button>
+          <button
+            className="wl-icon-btn wl-head-btn"
+            aria-label="添加品种"
+            onClick={() => setSearchOpen(true)}
+          >
+            <AddSymbolIcon />
+          </button>
+        </div>
+      </div>
+
+      {/* Inline Search Filter */}
+      {searchOpenLocal && (
+        <div className="wl-search-bar">
+          <Search size={12.5} color="var(--text-muted)" />
+          <input
+            ref={searchInputRef}
+            className="wl-search-input"
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            placeholder="过滤代码、名称或备注..."
+          />
+          {filterQuery && (
+            <button
+              className="wl-icon-btn"
+              style={{ width: 18, height: 18 }}
+              onClick={() => setFilterQuery('')}
+            >
+              <X size={11} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Inline New Folder Input */}
+      {creatingFolder && (
+        <div className="wl-search-bar">
+          <FolderPlus size={12.5} color="var(--text-muted)" />
+          <input
+            autoFocus
+            className="wl-search-input"
+            value={newFolderName}
+            onChange={(e) => setNewFolderName(e.target.value)}
+            placeholder="分类名称"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && newFolderName.trim()) {
+                createFolder(newFolderName);
+                setCreatingFolder(false);
+                setNewFolderName('');
+              } else if (e.key === 'Escape') {
+                setCreatingFolder(false);
+              }
+            }}
+          />
+          <button
+            className="wl-icon-btn"
+            onClick={() => {
+              if (newFolderName.trim()) {
+                createFolder(newFolderName);
+                setCreatingFolder(false);
+                setNewFolderName('');
+              }
+            }}
+          >
+            <Check size={12} />
+          </button>
+        </div>
+      )}
+
+      {/* Minimal Flag Filter Strip (shown only when flagged items exist) */}
+      {anyFlagged && (
+        <div className="wl-flag-strip">
+          <span>旗标筛选</span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            {FLAG_ORDER.map((flag) => (
+              <button
+                key={flag}
+                className={`flag-dot-btn ${flagFilter === flag ? 'active' : ''}`}
+                style={{
+                  width: 11,
+                  height: 11,
+                  backgroundColor: WATCHLIST_FLAG_COLORS[flag].color,
+                }}
+                onClick={() => setFlagFilter(flagFilter === flag ? 'ALL' : flag)}
+              />
+            ))}
+            {flagFilter !== 'ALL' && (
+              <button
+                className="wl-icon-btn"
+                style={{ width: 16, height: 16 }}
+                onClick={() => setFlagFilter('ALL')}
+              >
+                <X size={10} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Sortable 4-Column TradingView Header */}
+      <div className="wl-table-head">
+        <button
+          className={`wl-sort-btn ${sortKey === 'symbol' ? 'active' : ''}`}
+          onClick={() => handleSortClick('symbol')}
+        >
+          <span>商品</span>
+          {renderSortIcon('symbol')}
+        </button>
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            className={`wl-sort-btn ${sortKey === 'price' ? 'active' : ''}`}
+            onClick={() => handleSortClick('price')}
+          >
+            <span>最新价</span>
+            {renderSortIcon('price')}
+          </button>
+        </div>
+        <div className="wl-col-chg" style={{ textAlign: 'right' }}>
+          涨跌
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            className={`wl-sort-btn ${sortKey === 'changePercent' ? 'active' : ''}`}
+            onClick={() => handleSortClick('changePercent')}
+          >
+            <span>涨跌%</span>
+            {renderSortIcon('changePercent')}
+          </button>
+        </div>
+      </div>
+
+      {/* Watchlist Tree Body (Uncategorized + Collapsible Category Folders) */}
+      <div className="wl-list">
+        {visibleById.size === 0 && folders.length === 0 ? (
+          <div
+            style={{
+              padding: 28,
+              textAlign: 'center',
+              color: 'var(--text-muted)',
+              fontSize: 12,
+            }}
+          >
+            暂无品种
+          </div>
+        ) : (
+          <>
+            {uncategorizedItems.map(renderRow)}
+
+            {folderEntries.map(({ folder, idx, items }) => {
+              if (filterActive && items.length === 0) return null;
+              const isCollapsed = filterActive ? false : Boolean(folder.collapsed);
+              const isDragTarget = dragOverFolderId === folder.id;
+
+              return (
+                <div key={folder.id}>
+                  <div
+                    className={`wl-folder-row ${isDragTarget ? 'drag-over' : ''}`}
+                    onClick={() => toggleFolderCollapsed(folder.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setContextMenu({
+                        kind: 'folder',
+                        x: e.clientX,
+                        y: e.clientY,
+                        folder,
+                        idx,
+                      });
+                    }}
+                    onDragOver={(e) => {
+                      if (!draggedId) return;
+                      e.preventDefault();
+                      setDragOverRow(null);
+                      setDragOverFolderId(folder.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverFolderId === folder.id) setDragOverFolderId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedId) {
+                        moveInstrumentFolder(draggedId, folder.id);
+                      }
+                      setDraggedId(null);
+                      setDragOverRow(null);
+                      setDragOverFolderId(null);
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                      {isCollapsed ? (
+                        <ChevronRight size={13} color="var(--text-muted)" />
+                      ) : (
+                        <ChevronDown size={13} color="var(--text-muted)" />
+                      )}
+
+                      {renamingFolderId === folder.id ? (
+                        <input
+                          autoFocus
+                          value={renameFolderText}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setRenameFolderText(e.target.value)}
+                          onBlur={() => {
+                            if (renameFolderText.trim()) {
+                              renameFolder(folder.id, renameFolderText);
+                            }
+                            setRenamingFolderId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === 'Enter' && renameFolderText.trim()) {
+                              renameFolder(folder.id, renameFolderText);
+                              setRenamingFolderId(null);
+                            } else if (e.key === 'Escape') {
+                              setRenamingFolderId(null);
+                            }
+                          }}
+                          style={{ width: 110, padding: '1px 5px', fontSize: 12 }}
+                        />
+                      ) : (
+                        <span
+                          style={{
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {folder.name}
+                        </span>
+                      )}
+
+                    </div>
+
+                    <div
+                      className="wl-folder-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        className="wl-icon-btn"
+                        style={{ width: 20, height: 20 }}
+                        onClick={() => {
+                          setRenamingFolderId(folder.id);
+                          setRenameFolderText(folder.name);
+                        }}
+                      >
+                        <Edit3 size={11} />
+                      </button>
+                      <button
+                        className="wl-icon-btn"
+                        style={{ width: 20, height: 20 }}
+                        onClick={() => deleteFolder(folder.id, false)}
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {!isCollapsed && (
+                    <div className="wl-folder-children">
+                      {items.length === 0 ? (
+                        <div
+                          style={{
+                            padding: '7px 10px',
+                            fontSize: 11,
+                            color: 'var(--text-muted)',
+                            borderBottom: '1px solid var(--border-row)',
+                          }}
+                        >
+                          空分类
+                        </div>
+                      ) : (
+                        items.map(renderRow)
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {filterActive && visibleById.size === 0 && (
+              <div
+                style={{
+                  padding: 24,
+                  textAlign: 'center',
+                  color: 'var(--text-muted)',
+                  fontSize: 12,
+                }}
+              >
+                无匹配品种
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Collapsible Bottom Symbol Details Strip */}
+      <div className="symbol-details-card">
+        <div
+          className="symbol-details-head"
+          onClick={() =>
+            updateUiState({
+              watchlistDetailsCollapsed: !uiState.watchlistDetailsCollapsed,
+            })
+          }
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+            <SymbolIcon instrument={activeInst} size={uiState.watchlistDetailsCollapsed ? 18 : 24} />
+            <strong
+              style={{
+                fontSize: 12.5,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {activeInst.name}
+            </strong>
+            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {activeInst.symbol}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            {uiState.watchlistDetailsCollapsed && activeQuote && (
+              <>
+                <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: activeColor }}>
+                  {activeQuote.price.toFixed(activePrec)}
+                </span>
+                <span
+                  className="pct-pill mono"
+                  style={{ height: 18, minWidth: 48, color: activeColor, background: activeBg }}
+                >
+                  {activePct >= 0 ? '+' : ''}
+                  {activePct.toFixed(2)}%
+                </span>
+              </>
+            )}
+            {!uiState.watchlistDetailsCollapsed && (
+              <span className="market-badge">
+                {displayExchange(activeInst) || MARKET_LABELS[activeInst.market]}
+              </span>
+            )}
+            {uiState.watchlistDetailsCollapsed ? (
+              <ChevronUp size={13} color="var(--text-muted)" />
+            ) : (
+              <ChevronDown size={13} color="var(--text-muted)" />
+            )}
+          </div>
+        </div>
+
+        {!uiState.watchlistDetailsCollapsed && (
+          <div className="symbol-details-body">
+            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
+              <span className="mono" style={{ fontSize: 19, fontWeight: 700, color: activeColor }}>
+                {activeQuote ? activeQuote.price.toFixed(activePrec) : '--'}
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span className="mono" style={{ fontSize: 12, color: activeColor }}>
+                  {activeQuote
+                    ? `${activeQuote.change >= 0 ? '+' : ''}${activeQuote.change.toFixed(activePrec)}`
+                    : '--'}
+                </span>
+                <span className="pct-pill mono" style={{ color: activeColor, background: activeBg }}>
+                  {activeQuote ? `${activePct >= 0 ? '+' : ''}${activePct.toFixed(2)}%` : '--'}
+                </span>
+              </div>
+            </div>
+
+            {activeMeta?.note && (
+              <div
+                style={{
+                  fontSize: 11,
+                  color: 'var(--text-secondary)',
+                  borderLeft: '2px solid var(--amber)',
+                  paddingLeft: 8,
+                }}
+              >
+                {activeMeta.note}
+              </div>
+            )}
+
+            {activeQuote && (
+              <>
+                <div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 11,
+                      color: 'var(--text-muted)',
+                      marginBottom: 4,
+                    }}
+                  >
+                    <span className="mono">低 {dayLow.toFixed(activePrec)}</span>
+                    <span>昨收</span>
+                    <span className="mono">高 {dayHigh.toFixed(activePrec)}</span>
+                  </div>
+                  {rangeBar && (
+                    <div
+                      className="range-track"
+                    >
+                      {/* Day range, split at the previous close */}
+                      {rangeBar.lowPos < 50 && (
+                        <div
+                          className="range-seg down"
+                          style={{
+                            left: `${rangeBar.lowPos}%`,
+                            width: `${Math.min(50, rangeBar.highPos) - rangeBar.lowPos}%`,
+                          }}
+                        />
+                      )}
+                      {rangeBar.highPos > 50 && (
+                        <div
+                          className="range-seg up"
+                          style={{
+                            left: `${Math.max(50, rangeBar.lowPos)}%`,
+                            width: `${rangeBar.highPos - Math.max(50, rangeBar.lowPos)}%`,
+                          }}
+                        />
+                      )}
+                      {/* Today's move: previous close -> current price */}
+                      <div
+                        className={`range-move ${rangeBar.pricePos >= 50 ? 'up' : 'down'}`}
+                        style={{
+                          left: `${Math.min(50, rangeBar.pricePos)}%`,
+                          width: `${Math.abs(rangeBar.pricePos - 50)}%`,
+                        }}
+                      />
+                      <div className="range-center" />
+                      <div
+                        className={`range-thumb ${rangeBar.pricePos >= 50 ? 'up' : 'down'}`}
+                        style={{ left: `${rangeBar.pricePos}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: '4px 12px',
+                    fontSize: 11,
+                    color: 'var(--text-secondary)',
+                    paddingTop: 2,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-muted)' }}>今开</span>
+                    <span className="mono">
+                      {(activeQuote.open ?? activeQuote.prevClose).toFixed(activePrec)}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-muted)' }}>昨收</span>
+                    <span className="mono">{activeQuote.prevClose.toFixed(activePrec)}</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-muted)' }}>成交量</span>
+                    <span className="mono">{formatVol(activeQuote.volume)}</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-muted)' }}>振幅</span>
+                    <span className="mono">
+                      {activeQuote.prevClose > 0 && dayHigh >= dayLow
+                        ? `${(((dayHigh - dayLow) / activeQuote.prevClose) * 100).toFixed(2)}%`
+                        : '--'}
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {!activeInWatchlist && (
+              <button
+                className="pill-btn"
+                style={{ justifyContent: 'center', fontSize: 12 }}
+                onClick={() => addToWatchlist(activeInst)}
+              >
+                <span>加入当前自选表</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          nodes={
+            contextMenu.kind === 'symbol'
+              ? buildSymbolMenuNodes(contextMenu.item)
+              : buildFolderMenuNodes(contextMenu.folder, contextMenu.idx)
+          }
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      <WatchlistItemModal
+        instrument={editingItem}
+        meta={editingItem ? watchlistMeta[editingItem.id] : undefined}
+        onClose={() => setEditingItem(null)}
+        onSave={(patch) => {
+          if (editingItem) updateWatchlistMeta(editingItem.id, patch);
+        }}
+      />
+        </>
+      )}
+    </aside>
+  );
+};

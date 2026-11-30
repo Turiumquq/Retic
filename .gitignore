@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.cache/
+userdata/
+*.log
+mt5-gateway/__pycache__/
+mt5-gateway/*.db
+mt5-gateway/*.db-wal
+mt5-gateway/*.db-shm
+mt5-gateway/.pytest_cache/
+mt5-gateway/logs/
+*.bak
+*.lnk

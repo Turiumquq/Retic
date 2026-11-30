@@ -1,0 +1,2089 @@
+import { create } from 'zustand';
+import type {
+  AppSettings,
+  CandleChartType,
+  ChartKind,
+  ChartSlotState,
+  CompanyFundamentals,
+  CustomScript,
+  IndicatorInstance,
+  IndicatorLineStyleConfig,
+  Instrument,
+  LayoutMode,
+  PersistedState,
+  PersistedUiState,
+  PriceAlert,
+  Quote,
+  SavedDrawing,
+  Timeframe,
+  UsSessionFilter,
+  WatchlistCollection,
+  WatchlistFolder,
+  WatchlistItemMeta,
+  WorkspaceTab,
+  YAxisScaleMode,
+} from '../../shared/types.js';
+import { mergeLiveQuote } from '../../shared/quoteUtils.js';
+import {
+  buildWatchlistFromInstruments,
+  createDefaultState,
+  DEFAULT_SETTINGS,
+  DEFAULT_UI_STATE,
+  DEFAULT_WATCHLIST_GROUPS,
+} from '../../shared/defaults.js';
+import {
+  canonicalizeTimeframe,
+  compareTimeframes,
+  getAllTimeframes,
+  isBuiltinTimeframe,
+  parseTimeframe,
+  sanitizeCustomTimeframes,
+  sanitizeFavoriteTimeframes,
+} from '../../shared/timeframeUtils.js';
+import {
+  closeOtherTabs as closeOtherTabsInList,
+  closeTabInList,
+  closeTabsToRight as closeTabsToRightInList,
+  createTabFromTemplate,
+  duplicateTab as duplicateTabInList,
+  getAdjacentTabId,
+  getTabActiveSlot,
+  insertTab,
+  pickNextInstrumentForNewTab,
+  reorderTabs as reorderTabsInList,
+  resolveActiveSlotIdForLayout,
+  resolveTabsFromLoaded,
+  togglePinTab as togglePinTabInList,
+} from '../../shared/tabUtils.js';
+import {
+  cloneIndicatorsPreservingIds,
+  detachTabSlotIndicatorIds,
+  resolveSharedIndicatorsFromLoaded,
+  sanitizePaneHeight,
+  syncIndicatorsToTabs,
+} from '../../shared/indicatorLayoutUtils.js';
+import {
+  BUILTIN_INDICATORS,
+  builtinArrayToParamsRecord,
+  resolveIndicatorLineStyles,
+} from '../engine/builtins.js';
+import { executeScript } from '../engine/scriptEngine.js';
+import {
+  addInstrumentToCollection,
+  moveFolderOrder,
+  moveInstrumentToFolder,
+  removeInstrumentFromCollection,
+  reorderInstrumentInCollection,
+} from '../utils/watchlistUtils.js';
+
+export type SettingsTab = 'appearance' | 'chart' | 'behavior' | 'data' | 'shortcuts';
+
+export interface DrawingCommand {
+  seq: number;
+  slotId: string;
+  action: 'clear' | 'deleteSelected' | 'cancelTool';
+}
+
+export interface RangePresetCommand {
+  seq: number;
+  slotId: string;
+  /** Bar count to fit; 0 = all loaded bars. Ignored when `months` is set. */
+  bars: number;
+  /** Show the most recent N calendar months of data. */
+  months?: number;
+}
+
+export interface ScreenshotCommand {
+  seq: number;
+  slotId: string;
+}
+
+export interface DrawingHistory {
+  past: SavedDrawing[][];
+  future: SavedDrawing[][];
+}
+
+const DRAWING_HISTORY_LIMIT = 100;
+
+export interface ToastMessage {
+  id: number;
+  text: string;
+  tone: 'info' | 'success' | 'error';
+}
+
+export interface FundamentalsEntry {
+  data?: CompanyFundamentals;
+  unsupportedReason?: string;
+  loading: boolean;
+  error?: string;
+  seenCount: number;
+}
+
+const FUNDAMENTALS_TTL_MS = 12 * 60 * 60 * 1000;
+
+interface AppStore extends PersistedState {
+  initialized: boolean;
+  resolvedTheme: 'dark' | 'light';
+  activeSlotId: string;
+  activeScriptId: string;
+  scriptRevision: number;
+  quotes: Record<string, Quote>;
+
+  // Modals & drawers
+  searchOpen: boolean;
+  indicatorModalOpen: boolean;
+  settingsOpen: boolean;
+  settingsTab: SettingsTab;
+  editorOpen: boolean;
+  watchlistOpen: boolean;
+  sidebarTab: 'watchlist' | 'orderbook' | 'company';
+  fundamentalsDrawerOpen: boolean;
+  fundamentalsById: Record<string, FundamentalsEntry>;
+  editingIndicator: { slotId: string; instanceId: string } | null;
+  maximizedSlotId: string | null;
+  closedTabs: WorkspaceTab[];
+
+  // Drawing tools & transient commands
+  activeDrawingTool: string | null;
+  magnetMode: 'normal' | 'weak_magnet' | 'strong_magnet';
+  stayInDrawingMode: boolean;
+  drawingsLocked: boolean;
+  drawingsVisible: boolean;
+  drawingCommand: DrawingCommand | null;
+  rangePresetCommand: RangePresetCommand | null;
+  yAxisAutoBySlot: Record<string, boolean>;
+  yAxisResetCommand: { seq: number; slotId: string } | null;
+  screenshotCommand: ScreenshotCommand | null;
+  toast: ToastMessage | null;
+
+  // Price alerts (persisted) and bar replay (session only)
+  alerts: PriceAlert[];
+  replaySlotId: string | null;
+
+  // Drawing undo / redo, per drawing key (session only)
+  drawingHistory: Record<string, DrawingHistory>;
+  drawingRestoreCommand: { seq: number; key: string } | null;
+
+  // Actions
+  initApp: () => Promise<void>;
+  setResolvedTheme: (theme: 'dark' | 'light') => void;
+  setActiveTab: (tabId: string) => void;
+  createTab: (options?: {
+    instrument?: Instrument;
+    afterTabId?: string;
+    activate?: boolean;
+    openSearch?: boolean;
+  }) => string;
+  openInstrumentInNewTab: (
+    instrument: Instrument,
+    options?: { activate?: boolean },
+  ) => string;
+  duplicateTab: (tabId: string) => string | null;
+  closeTab: (tabId: string) => void;
+  closeOtherTabs: (tabId: string) => void;
+  closeTabsToRight: (tabId: string) => void;
+  reopenClosedTab: () => void;
+  togglePinTab: (tabId: string) => void;
+  reorderTabs: (
+    draggedId: string,
+    targetId: string,
+    position: 'before' | 'after',
+  ) => void;
+  switchAdjacentTab: (delta: 1 | -1) => void;
+  switchTabByIndex: (index: number) => void;
+
+  setLayout: (layout: LayoutMode) => void;
+  setActiveSlot: (slotId: string) => void;
+  setMaximizedSlotId: (slotId: string | null) => void;
+  setSlotInstrument: (slotId: string, instrument: Instrument) => void;
+  openInstrumentInSlot: (slotIndex: number, instrument: Instrument) => void;
+  setSlotTimeframe: (slotId: string, timeframe: Timeframe) => void;
+  addCustomTimeframe: (timeframe: Timeframe) => boolean;
+  removeCustomTimeframe: (timeframe: Timeframe) => void;
+  toggleFavoriteTimeframe: (timeframe: Timeframe) => void;
+  toggleFavoriteChartKind: (kind: ChartKind) => void;
+  setSlotChartType: (slotId: string, chartType: CandleChartType) => void;
+  setSlotLineSessionFilter: (slotId: string, filter: UsSessionFilter) => void;
+  setSlotYAxisMode: (slotId: string, mode: YAxisScaleMode) => void;
+
+  addBuiltinIndicator: (slotId: string, name: string) => void;
+  addCustomIndicator: (slotId: string, scriptId: string) => void;
+  removeIndicator: (slotId: string, instanceId: string) => void;
+  toggleIndicatorVisibility: (slotId: string, instanceId: string) => void;
+  updateIndicatorParams: (
+    slotId: string,
+    instanceId: string,
+    params: Record<string, number | string | boolean>,
+  ) => void;
+  updateIndicatorConfig: (
+    slotId: string,
+    instanceId: string,
+    patch: {
+      params?: Record<string, number | string | boolean>;
+      dynamicPeriods?: number[];
+      lineStyles?: IndicatorLineStyleConfig[];
+    },
+  ) => void;
+  updateIndicatorPaneHeights: (
+    slotId: string,
+    heights: Record<string, number>,
+  ) => void;
+  toggleIndicatorPaneCollapsed: (slotId: string, instanceId: string) => void;
+
+  setActiveScriptId: (id: string) => void;
+  createScript: (paneType?: 'overlay' | 'sub') => string;
+  saveScript: (script: CustomScript) => void;
+  deleteScript: (id: string) => void;
+  importScripts: (scripts: CustomScript[]) => void;
+
+  addToWatchlist: (instrument: Instrument, targetFolderId?: string) => void;
+  removeFromWatchlist: (id: string) => void;
+  toggleWatchlist: (instrument: Instrument) => void;
+  updateWatchlistMeta: (id: string, patch: Partial<WatchlistItemMeta>) => void;
+  reorderWatchlistItems: (
+    draggedId: string,
+    targetId: string,
+    position: 'before' | 'after',
+  ) => void;
+
+  setActiveWatchlist: (id: string) => void;
+  createWatchlist: (name: string, duplicateFromId?: string) => string;
+  renameWatchlist: (id: string, newName: string) => void;
+  deleteWatchlist: (id: string) => void;
+  addInstrumentToOtherWatchlist: (targetWatchlistId: string, instrument: Instrument) => void;
+
+  createFolder: (name: string) => void;
+  renameFolder: (folderId: string, newName: string) => void;
+  deleteFolder: (folderId: string, deleteInstruments?: boolean) => void;
+  toggleFolderCollapsed: (folderId: string) => void;
+  setAllFoldersCollapsed: (collapsed: boolean) => void;
+  moveFolder: (folderId: string, direction: 'up' | 'down') => void;
+  moveInstrumentFolder: (instId: string, targetFolderId: string | null) => void;
+
+  addWatchlistGroup: (name: string) => void;
+  renameWatchlistGroup: (oldName: string, newName: string) => void;
+  deleteWatchlistGroup: (name: string) => void;
+  refreshQuotes: () => Promise<void>;
+  applyLiveQuote: (quote: Quote) => void;
+
+  saveDrawingsForKey: (key: string, list: SavedDrawing[]) => void;
+  updateSettings: (patch: Partial<AppSettings>) => void;
+  resetSettingsToDefault: () => void;
+  updateUiState: (patch: Partial<PersistedUiState>) => void;
+  toggleCollapsedGroup: (groupKey: string) => void;
+  toggleFocusMode: () => void;
+  replaceWorkspaceState: (imported: Partial<PersistedState>) => void;
+
+  setSearchOpen: (open: boolean) => void;
+  setIndicatorModalOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean) => void;
+  setSettingsTab: (tab: SettingsTab) => void;
+  openSettingsAt: (tab: SettingsTab) => void;
+  setEditorOpen: (open: boolean) => void;
+  setWatchlistOpen: (open: boolean) => void;
+  setSidebarTab: (tab: 'watchlist' | 'orderbook' | 'company') => void;
+  setFundamentalsDrawerOpen: (open: boolean) => void;
+  markFundamentalsSeen: (instrumentId: string) => void;
+  loadCompanyFundamentals: (instrument: Instrument, forceRefresh?: boolean) => Promise<void>;
+  setEditingIndicator: (target: { slotId: string; instanceId: string } | null) => void;
+
+  setActiveDrawingTool: (tool: string | null) => void;
+  setMagnetMode: (mode: 'normal' | 'weak_magnet' | 'strong_magnet') => void;
+  cycleMagnetMode: () => void;
+  toggleStayInDrawingMode: () => void;
+  toggleDrawingsLocked: () => void;
+  toggleDrawingsVisible: () => void;
+  dispatchDrawingCommand: (slotId: string, action: DrawingCommand['action']) => void;
+  dispatchRangePreset: (slotId: string, bars: number, months?: number) => void;
+  setSlotYAxisAuto: (slotId: string, auto: boolean) => void;
+  dispatchResetYAxis: (slotId: string) => void;
+  dispatchScreenshot: (slotId: string) => void;
+  showToast: (text: string, tone?: ToastMessage['tone']) => void;
+
+  addAlert: (instrument: Instrument, price: number) => void;
+  removeAlert: (id: string) => void;
+  clearTriggeredAlerts: () => void;
+  checkAlerts: () => void;
+  setReplaySlotId: (slotId: string | null) => void;
+  undoDrawings: (key: string) => void;
+  redoDrawings: (key: string) => void;
+}
+
+const defaults = createDefaultState();
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let toastSeq = 0;
+
+function extractPersistedState(s: AppStore): PersistedState {
+  return {
+    watchlist: s.watchlist,
+    watchlists: s.watchlists,
+    activeWatchlistId: s.activeWatchlistId,
+    watchlistMeta: s.watchlistMeta,
+    watchlistGroups: s.watchlistGroups,
+    uiState: s.uiState,
+    scripts: s.scripts,
+    drawings: s.drawings,
+    settings: s.settings,
+    layout: s.layout,
+    slots: s.slots,
+    tabs: s.tabs,
+    activeTabId: s.activeTabId,
+    sharedIndicators: s.sharedIndicators,
+    alerts: s.alerts,
+  };
+}
+
+function alertDirection(price: number, current: number | undefined): PriceAlert['direction'] {
+  return current === undefined || !Number.isFinite(current) || price >= current ? 'up' : 'down';
+}
+
+/** Marks every pending alert the latest quotes have reached; returns the ones that fired. */
+function evaluateAlerts(
+  alerts: PriceAlert[],
+  quotes: Record<string, Quote>,
+): { next: PriceAlert[]; fired: PriceAlert[] } {
+  const fired: PriceAlert[] = [];
+  const now = Date.now();
+  const next = alerts.map((a) => {
+    if (a.triggeredAt) return a;
+    const q = quotes[a.instrument.id];
+    if (!q || !Number.isFinite(q.price) || q.price <= 0) return a;
+    const hit = a.direction === 'up' ? q.price >= a.price : q.price <= a.price;
+    if (!hit) return a;
+    const done = { ...a, triggeredAt: now };
+    fired.push(done);
+    return done;
+  });
+  return { next: fired.length > 0 ? next : alerts, fired };
+}
+
+function announceAlert(alert: PriceAlert, price: number, showToast: AppStore['showToast']): void {
+  const name = alert.instrument.name || alert.instrument.symbol;
+  const sign = alert.direction === 'up' ? '≥' : '≤';
+  const text = `${name} ${sign} ${alert.price}，现价 ${price}`;
+  showToast(`警报：${text}`, 'info');
+  try {
+    if (typeof Notification !== 'undefined') {
+      new Notification(`${name} 价格警报`, { body: text });
+    }
+  } catch {
+    // notifications unavailable
+  }
+}
+
+function syncActiveTabState(
+  tabs: WorkspaceTab[],
+  activeTabId: string,
+): {
+  tabs: WorkspaceTab[];
+  activeTabId: string;
+  layout: LayoutMode;
+  slots: ChartSlotState[];
+  activeSlotId: string;
+} {
+  const target = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
+  const activeSlotId = resolveActiveSlotIdForLayout(
+    target.layout,
+    target.slots,
+    target.activeSlotId,
+  );
+  const syncedTabs =
+    target.activeSlotId === activeSlotId
+      ? tabs
+      : tabs.map((t) => (t.id === target.id ? { ...t, activeSlotId } : t));
+  return {
+    tabs: syncedTabs,
+    activeTabId: target.id,
+    layout: target.layout,
+    slots: target.slots,
+    activeSlotId,
+  };
+}
+
+function updateActiveTab(
+  state: AppStore,
+  updater: (tab: WorkspaceTab) => WorkspaceTab,
+) {
+  const nextTabs = state.tabs.map((tab) =>
+    tab.id === state.activeTabId ? updater(tab) : tab,
+  );
+  return syncActiveTabState(nextTabs, state.activeTabId);
+}
+
+function updateActiveTabSlot(
+  state: AppStore,
+  slotId: string,
+  updater: (slot: ChartSlotState) => ChartSlotState,
+) {
+  return updateActiveTab(state, (tab) => ({
+    ...tab,
+    slots: tab.slots.map((slot) => (slot.slotId === slotId ? updater(slot) : slot)),
+  }));
+}
+
+function applyIndicatorMutation(
+  state: AppStore,
+  slotId: string,
+  updater: (indicators: IndicatorInstance[]) => IndicatorInstance[],
+): Partial<AppStore> {
+  const activeTab =
+    state.tabs.find((t) => t.id === state.activeTabId) ?? state.tabs[0];
+  const targetSlot = activeTab?.slots.find((s) => s.slotId === slotId);
+  if (!targetSlot) return {};
+
+  const nextIndicators = updater(targetSlot.indicators);
+  const nextShared = cloneIndicatorsPreservingIds(nextIndicators);
+
+  if (state.settings.syncIndicatorsAcrossCharts !== false) {
+    const nextTabs = syncIndicatorsToTabs(state.tabs, nextShared);
+    return {
+      ...syncActiveTabState(nextTabs, state.activeTabId),
+      sharedIndicators: nextShared,
+    };
+  }
+
+  return {
+    ...updateActiveTabSlot(state, slotId, (slot) => ({
+      ...slot,
+      indicators: nextIndicators,
+    })),
+    sharedIndicators: nextShared,
+  };
+}
+
+function resolveWatchlistsFromLoaded(
+  loaded: Partial<PersistedState>,
+  def: PersistedState,
+): {
+  watchlists: WatchlistCollection[];
+  activeWatchlistId: string;
+  watchlist: Instrument[];
+} {
+  let watchlists: WatchlistCollection[] =
+    Array.isArray(loaded.watchlists) && loaded.watchlists.length > 0
+      ? loaded.watchlists
+      : [];
+  if (watchlists.length === 0) {
+    const legacy =
+      Array.isArray(loaded.watchlist) && loaded.watchlist.length > 0
+        ? loaded.watchlist
+        : def.watchlist;
+    watchlists = [buildWatchlistFromInstruments('wl-default', '主自选', legacy)];
+  }
+  const activeWatchlistId =
+    typeof loaded.activeWatchlistId === 'string' &&
+    watchlists.some((w) => w.id === loaded.activeWatchlistId)
+      ? loaded.activeWatchlistId
+      : watchlists[0].id;
+  const activeCol =
+    watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0];
+  return {
+    watchlists,
+    activeWatchlistId,
+    watchlist: activeCol.instruments,
+  };
+}
+
+function updateActiveCollection(
+  state: AppStore,
+  updater: (col: WatchlistCollection) => WatchlistCollection,
+): { watchlists: WatchlistCollection[]; watchlist: Instrument[] } {
+  const nextWatchlists = state.watchlists.map((col) =>
+    col.id === state.activeWatchlistId ? updater(col) : col,
+  );
+  const activeCol =
+    nextWatchlists.find((col) => col.id === state.activeWatchlistId) ??
+    nextWatchlists[0];
+  return {
+    watchlists: nextWatchlists,
+    watchlist: activeCol ? activeCol.instruments : state.watchlist,
+  };
+}
+
+function mergeSettings(raw?: Partial<AppSettings>): AppSettings {
+  const customTimeframes = sanitizeCustomTimeframes(raw?.customTimeframes);
+  const merged = {
+    ...DEFAULT_SETTINGS,
+    ...(raw ?? {}),
+    volumeDisplayMode: (raw?.volumeDisplayMode === 'overlay' ? 'overlay' : 'sub') as AppSettings['volumeDisplayMode'],
+    customTimeframes,
+    favoriteTimeframes: sanitizeFavoriteTimeframes(
+      raw?.favoriteTimeframes,
+      customTimeframes,
+      DEFAULT_SETTINGS.favoriteTimeframes,
+    ),
+    candleStyle: (['candle_solid', 'candle_up_stroke', 'candle_stroke'] as const).includes(
+      raw?.candleStyle as never,
+    )
+      ? (raw?.candleStyle as AppSettings['candleStyle'])
+      : DEFAULT_SETTINGS.candleStyle,
+    favoriteChartKinds: Array.isArray(raw?.favoriteChartKinds)
+      ? (['candle', 'ohlc', 'line', 'area'] as const).filter((k) =>
+          (raw?.favoriteChartKinds as unknown[]).includes(k),
+        )
+      : [...DEFAULT_SETTINGS.favoriteChartKinds],
+  };
+  delete (merged as unknown as Record<string, unknown>).fontPreset;
+  return merged;
+}
+
+const DATA_SOURCE_SETTING_KEYS = new Set<keyof AppSettings>([
+  'cryptoProvider',
+  'defaultFqt',
+  'futuEnabled',
+  'futuHost',
+  'futuPort',
+  'futuWsKey',
+  'futuUseSsl',
+  'mt5Enabled',
+  'mt5GatewayUrl',
+  'mt5AutoStart',
+  'mt5AutoLaunchTerminal',
+  'mt5TerminalPath',
+  'binanceRestUrl',
+  'binanceWsUrl',
+  'gateRestUrl',
+]);
+
+function flushPersist(getState: () => AppStore): void {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  const persisted = extractPersistedState(getState());
+  void window.tradingAPI?.saveState(persisted);
+}
+
+function schedulePersist(getState: () => AppStore): void {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    const persisted = extractPersistedState(getState());
+    void window.tradingAPI?.saveState(persisted);
+  }, 220);
+}
+
+function makeInstanceId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export const useAppStore = create<AppStore>((set, get) => ({
+  ...defaults,
+  initialized: false,
+  resolvedTheme: 'dark',
+  activeSlotId: defaults.slots[0].slotId,
+  activeScriptId: defaults.scripts[0]?.id ?? '',
+  scriptRevision: 1,
+  quotes: {},
+
+  searchOpen: false,
+  indicatorModalOpen: false,
+  settingsOpen: false,
+  settingsTab: 'appearance',
+  editorOpen: false,
+  watchlistOpen: defaults.uiState.watchlistOpen,
+  sidebarTab: 'watchlist',
+  fundamentalsDrawerOpen: false,
+  fundamentalsById: {},
+  editingIndicator: null,
+  maximizedSlotId: null,
+  closedTabs: [],
+
+  activeDrawingTool: null,
+  magnetMode: 'normal',
+  stayInDrawingMode: false,
+  drawingsLocked: false,
+  drawingsVisible: true,
+  drawingCommand: null,
+  rangePresetCommand: null,
+  yAxisAutoBySlot: {},
+  yAxisResetCommand: null,
+  screenshotCommand: null,
+  toast: null,
+  alerts: [],
+  replaySlotId: null,
+  drawingHistory: {},
+  drawingRestoreCommand: null,
+
+  initApp: async () => {
+    try {
+      const loaded = await window.tradingAPI.loadState();
+      const mergedUiState: PersistedUiState = {
+        ...DEFAULT_UI_STATE,
+        ...(loaded.uiState ?? {}),
+        collapsedGroups: Array.isArray(loaded.uiState?.collapsedGroups)
+          ? loaded.uiState.collapsedGroups
+          : [],
+      };
+      const resolved = resolveWatchlistsFromLoaded(loaded, defaults);
+      const mergedSettings = mergeSettings(loaded.settings);
+      const resolvedTabs = resolveTabsFromLoaded(loaded, {
+        layout: defaults.layout,
+        slots: defaults.slots,
+      });
+      const resolvedInd = resolveSharedIndicatorsFromLoaded(
+        loaded,
+        resolvedTabs,
+        mergedSettings.syncIndicatorsAcrossCharts !== false,
+      );
+      set({
+        ...resolved,
+        ...resolvedTabs,
+        tabs: resolvedInd.tabs,
+        slots: resolvedInd.slots,
+        sharedIndicators: resolvedInd.sharedIndicators,
+        watchlistMeta: loaded.watchlistMeta ?? {},
+        watchlistGroups:
+          Array.isArray(loaded.watchlistGroups) && loaded.watchlistGroups.length > 0
+            ? loaded.watchlistGroups
+            : [...DEFAULT_WATCHLIST_GROUPS],
+        uiState: mergedUiState,
+        watchlistOpen: mergedUiState.watchlistOpen,
+        scripts: loaded.scripts,
+        drawings: loaded.drawings,
+        alerts: Array.isArray(loaded.alerts) ? loaded.alerts : [],
+        settings: mergedSettings,
+        activeScriptId: loaded.scripts[0]?.id ?? '',
+        closedTabs: [],
+        editingIndicator: null,
+        maximizedSlotId: null,
+        initialized: true,
+      });
+      void get().refreshQuotes();
+    } catch {
+      set({ initialized: true });
+    }
+  },
+
+  setResolvedTheme: (resolvedTheme) => set({ resolvedTheme }),
+
+  setActiveTab: (tabId) => {
+    const state = get();
+    if (!state.tabs.some((t) => t.id === tabId)) return;
+    set({
+      ...syncActiveTabState(state.tabs, tabId),
+      maximizedSlotId: null,
+      editingIndicator: null,
+      activeDrawingTool: null,
+    });
+    schedulePersist(get);
+  },
+
+  createTab: (options) => {
+    const state = get();
+    const sourceTab =
+      state.tabs.find((t) => t.id === state.activeTabId) ?? state.tabs[0];
+    const fallbackInst =
+      (sourceTab
+        ? getTabActiveSlot(sourceTab).instrument
+        : state.slots[0]?.instrument) ?? defaults.slots[0].instrument;
+    const instrument =
+      options?.instrument ??
+      pickNextInstrumentForNewTab(state.tabs, state.watchlist, fallbackInst);
+    const newId = makeInstanceId('tab');
+    const syncEnabled = state.settings.syncIndicatorsAcrossCharts !== false;
+    const templateIndicators = syncEnabled
+      ? (state.sharedIndicators ?? (sourceTab ? getTabActiveSlot(sourceTab).indicators : defaults.slots[0].indicators))
+      : undefined;
+    const newTab = createTabFromTemplate({
+      id: newId,
+      instrument,
+      sourceTab,
+      fallbackSlots: defaults.slots,
+      idFactory: makeInstanceId,
+      templateIndicators,
+      preserveIndicatorIds: syncEnabled,
+    });
+    const nextTabs = insertTab(state.tabs, newTab, options?.afterTabId);
+    const activate = options?.activate ?? true;
+    const nextActiveId = activate ? newId : state.activeTabId;
+
+    set({
+      ...syncActiveTabState(nextTabs, nextActiveId),
+      ...(activate
+        ? {
+            maximizedSlotId: null,
+            editingIndicator: null,
+            activeDrawingTool: null,
+          }
+        : {}),
+      ...(options?.openSearch ? { searchOpen: true } : {}),
+    });
+    schedulePersist(get);
+    if (!state.quotes[instrument.id]) {
+      void get().refreshQuotes();
+    }
+    return newId;
+  },
+
+  openInstrumentInNewTab: (instrument, options) => {
+    return get().createTab({
+      instrument,
+      afterTabId: get().activeTabId,
+      activate: options?.activate ?? true,
+    });
+  },
+
+  duplicateTab: (tabId) => {
+    const state = get();
+    const source = state.tabs.find((t) => t.id === tabId);
+    if (!source) return null;
+    const newId = makeInstanceId('tab');
+    const syncEnabled = state.settings.syncIndicatorsAcrossCharts !== false;
+    let cloned = duplicateTabInList(source, newId, makeInstanceId);
+    if (syncEnabled) {
+      const shared = state.sharedIndicators ?? getTabActiveSlot(source).indicators;
+      cloned = {
+        ...cloned,
+        slots: cloned.slots.map((slot) => ({
+          ...slot,
+          indicators: cloneIndicatorsPreservingIds(shared),
+        })),
+      };
+    }
+    const nextTabs = insertTab(state.tabs, cloned, tabId);
+    set({
+      ...syncActiveTabState(nextTabs, newId),
+      maximizedSlotId: null,
+      editingIndicator: null,
+      activeDrawingTool: null,
+    });
+    schedulePersist(get);
+    return newId;
+  },
+
+  closeTab: (tabId) => {
+    const state = get();
+    const res = closeTabInList(state.tabs, state.activeTabId, tabId);
+    if (res.blockedByPin) {
+      state.showToast('已固定标签页，请右键取消固定后再关闭', 'info');
+      return;
+    }
+    if (!res.closedTab) return;
+    const nextClosed = [res.closedTab, ...state.closedTabs].slice(0, 15);
+    set({
+      ...syncActiveTabState(res.tabs, res.activeTabId),
+      closedTabs: nextClosed,
+      maximizedSlotId: null,
+      editingIndicator: null,
+      activeDrawingTool: null,
+    });
+    schedulePersist(get);
+  },
+
+  closeOtherTabs: (tabId) => {
+    const state = get();
+    const res = closeOtherTabsInList(state.tabs, tabId);
+    if (res.closedTabs.length === 0) return;
+    const nextClosed = [...[...res.closedTabs].reverse(), ...state.closedTabs].slice(
+      0,
+      15,
+    );
+    set({
+      ...syncActiveTabState(res.tabs, res.activeTabId),
+      closedTabs: nextClosed,
+      maximizedSlotId: null,
+      editingIndicator: null,
+      activeDrawingTool: null,
+    });
+    schedulePersist(get);
+  },
+
+  closeTabsToRight: (tabId) => {
+    const state = get();
+    const res = closeTabsToRightInList(state.tabs, state.activeTabId, tabId);
+    if (res.closedTabs.length === 0) return;
+    const nextClosed = [...[...res.closedTabs].reverse(), ...state.closedTabs].slice(
+      0,
+      15,
+    );
+    set({
+      ...syncActiveTabState(res.tabs, res.activeTabId),
+      closedTabs: nextClosed,
+      maximizedSlotId: null,
+      editingIndicator: null,
+      activeDrawingTool: null,
+    });
+    schedulePersist(get);
+  },
+
+  reopenClosedTab: () => {
+    const state = get();
+    if (state.closedTabs.length === 0) return;
+    const [top, ...rest] = state.closedTabs;
+    const restoredId = state.tabs.some((t) => t.id === top.id)
+      ? makeInstanceId('tab')
+      : top.id;
+    const syncEnabled = state.settings.syncIndicatorsAcrossCharts !== false;
+    const restoredSlots = syncEnabled
+      ? top.slots.map((slot) => ({
+          ...slot,
+          indicators: cloneIndicatorsPreservingIds(state.sharedIndicators ?? []),
+        }))
+      : top.slots;
+    const restored: WorkspaceTab = {
+      ...top,
+      id: restoredId,
+      pinned: false,
+      slots: restoredSlots,
+    };
+    const nextTabs = insertTab(state.tabs, restored);
+    set({
+      ...syncActiveTabState(nextTabs, restored.id),
+      closedTabs: rest,
+      maximizedSlotId: null,
+      editingIndicator: null,
+      activeDrawingTool: null,
+    });
+    schedulePersist(get);
+    const activeInst = getTabActiveSlot(restored).instrument;
+    if (!state.quotes[activeInst.id]) {
+      void get().refreshQuotes();
+    }
+  },
+
+  togglePinTab: (tabId) => {
+    set((state) => {
+      const nextTabs = togglePinTabInList(state.tabs, tabId);
+      return syncActiveTabState(nextTabs, state.activeTabId);
+    });
+    schedulePersist(get);
+  },
+
+  reorderTabs: (draggedId, targetId, position) => {
+    set((state) => {
+      const nextTabs = reorderTabsInList(state.tabs, draggedId, targetId, position);
+      if (nextTabs === state.tabs) return state;
+      return syncActiveTabState(nextTabs, state.activeTabId);
+    });
+    schedulePersist(get);
+  },
+
+  switchAdjacentTab: (delta) => {
+    const state = get();
+    if (state.tabs.length <= 1) return;
+    const nextId = getAdjacentTabId(state.tabs, state.activeTabId, delta);
+    if (nextId !== state.activeTabId) {
+      state.setActiveTab(nextId);
+    }
+  },
+
+  switchTabByIndex: (index) => {
+    const state = get();
+    if (state.tabs.length === 0) return;
+    const targetTab =
+      index >= 8 ? state.tabs[state.tabs.length - 1] : state.tabs[index];
+    if (targetTab && targetTab.id !== state.activeTabId) {
+      state.setActiveTab(targetTab.id);
+    }
+  },
+
+  setLayout: (layout) => {
+    set((state) => ({
+      ...updateActiveTab(state, (tab) => ({
+        ...tab,
+        layout,
+        activeSlotId: resolveActiveSlotIdForLayout(layout, tab.slots, tab.activeSlotId),
+      })),
+      maximizedSlotId: null,
+    }));
+    schedulePersist(get);
+  },
+
+  setActiveSlot: (slotId) => {
+    set((state) =>
+      updateActiveTab(state, (tab) => ({ ...tab, activeSlotId: slotId })),
+    );
+    schedulePersist(get);
+  },
+
+  setMaximizedSlotId: (slotId) => set({ maximizedSlotId: slotId }),
+
+  setSlotInstrument: (slotId, instrument) => {
+    set((state) =>
+      updateActiveTabSlot(state, slotId, (slot) => ({ ...slot, instrument })),
+    );
+    schedulePersist(get);
+    if (!get().quotes[instrument.id]) {
+      void get().refreshQuotes();
+    }
+  },
+
+  openInstrumentInSlot: (slotIndex, instrument) => {
+    const state = get();
+    const currentTab =
+      state.tabs.find((t) => t.id === state.activeTabId) ?? state.tabs[0];
+    const targetSlot = currentTab?.slots[slotIndex];
+    if (!currentTab || !targetSlot) return;
+
+    const currentCount =
+      currentTab.layout === '1' ? 1 : currentTab.layout === '4' ? 4 : 2;
+    let nextLayout = currentTab.layout;
+    if (slotIndex >= currentCount) {
+      nextLayout = slotIndex >= 2 ? '4' : '2h';
+    }
+
+    set({
+      ...updateActiveTab(state, (tab) => ({
+        ...tab,
+        layout: nextLayout,
+        activeSlotId: targetSlot.slotId,
+        slots: tab.slots.map((slot, idx) =>
+          idx === slotIndex ? { ...slot, instrument } : slot,
+        ),
+      })),
+      maximizedSlotId: null,
+    });
+    schedulePersist(get);
+    if (!get().quotes[instrument.id]) {
+      void get().refreshQuotes();
+    }
+  },
+
+  setSlotTimeframe: (slotId, timeframe) => {
+    set((state) =>
+      updateActiveTabSlot(state, slotId, (slot) => ({ ...slot, timeframe })),
+    );
+    schedulePersist(get);
+  },
+
+  addCustomTimeframe: (timeframe) => {
+    const parsed = parseTimeframe(timeframe);
+    if (!parsed) return false;
+    const canonical = canonicalizeTimeframe(parsed.span, parsed.unit);
+    if (!canonical || isBuiltinTimeframe(canonical)) return false;
+
+    const cur = get().settings.customTimeframes ?? [];
+    if (cur.includes(canonical)) return false;
+
+    const nextCustom = sanitizeCustomTimeframes([...cur, canonical]);
+    set((state) => ({
+      settings: { ...state.settings, customTimeframes: nextCustom },
+    }));
+    schedulePersist(get);
+    return true;
+  },
+
+  removeCustomTimeframe: (timeframe) => {
+    set((state) => {
+      const nextCustom = (state.settings.customTimeframes ?? []).filter(
+        (item) => item !== timeframe,
+      );
+      const nextFavorites = state.settings.favoriteTimeframes.filter(
+        (item) => item !== timeframe,
+      );
+      return {
+        settings: {
+          ...state.settings,
+          customTimeframes: nextCustom,
+          favoriteTimeframes: nextFavorites.length > 0 ? nextFavorites : ['1d'],
+        },
+      };
+    });
+    schedulePersist(get);
+  },
+
+  toggleFavoriteChartKind: (kind) => {
+    const state = get();
+    const cur = state.settings.favoriteChartKinds ?? [];
+    const next = cur.includes(kind)
+      ? cur.filter((k) => k !== kind)
+      : (['candle', 'ohlc', 'line', 'area'] as const).filter((k) => k === kind || cur.includes(k));
+    set({ settings: { ...state.settings, favoriteChartKinds: next } });
+  },
+
+  toggleFavoriteTimeframe: (timeframe) => {
+    const state = get();
+    const cur = state.settings.favoriteTimeframes;
+    if (cur.includes(timeframe)) {
+      if (cur.length <= 1) return;
+      set({
+        settings: {
+          ...state.settings,
+          favoriteTimeframes: cur.filter((item) => item !== timeframe),
+        },
+      });
+    } else {
+      const allowed = new Set(getAllTimeframes(state.settings.customTimeframes));
+      if (!allowed.has(timeframe)) return;
+      const nextFavorites = Array.from(new Set([...cur, timeframe])).sort(
+        compareTimeframes,
+      );
+      set({
+        settings: {
+          ...state.settings,
+          favoriteTimeframes: nextFavorites,
+        },
+      });
+    }
+    schedulePersist(get);
+  },
+
+  setSlotChartType: (slotId, chartType) => {
+    set((state) =>
+      updateActiveTabSlot(state, slotId, (slot) => ({ ...slot, chartType })),
+    );
+    schedulePersist(get);
+  },
+
+  setSlotLineSessionFilter: (slotId, lineSessionFilter) => {
+    set((state) =>
+      updateActiveTabSlot(state, slotId, (slot) => ({ ...slot, lineSessionFilter })),
+    );
+    schedulePersist(get);
+  },
+
+  setSlotYAxisMode: (slotId, mode) => {
+    set((state) =>
+      updateActiveTabSlot(state, slotId, (slot) => ({ ...slot, yAxisMode: mode })),
+    );
+    schedulePersist(get);
+  },
+
+  addBuiltinIndicator: (slotId, name) => {
+    const meta = BUILTIN_INDICATORS.find((b) => b.name === name);
+    if (!meta) return;
+    const instance: IndicatorInstance = {
+      instanceId: makeInstanceId('bi'),
+      kind: 'builtin',
+      name: meta.name,
+      title: meta.title,
+      paneType: meta.paneType,
+      params: builtinArrayToParamsRecord(meta.defaultParams),
+      dynamicPeriods: meta.variablePeriods ? [...meta.defaultParams] : undefined,
+      lineStyles: meta.variablePeriods
+        ? resolveIndicatorLineStyles(meta.defaultParams.length)
+        : meta.lineLabels?.length
+          ? resolveIndicatorLineStyles(meta.lineLabels.length)
+          : undefined,
+      visible: true,
+    };
+    set((state) =>
+      applyIndicatorMutation(state, slotId, (indicators) => [
+        ...indicators,
+        instance,
+      ]),
+    );
+    schedulePersist(get);
+  },
+
+  addCustomIndicator: (slotId, scriptId) => {
+    const script = get().scripts.find((s) => s.id === scriptId);
+    if (!script) return;
+    const probe = executeScript(script.code, []);
+    const params: Record<string, number | string | boolean> = {};
+    if (probe.ok) {
+      for (const inp of probe.inputs) {
+        params[inp.name] = inp.defaultValue;
+      }
+    }
+    const instance: IndicatorInstance = {
+      instanceId: makeInstanceId('cs'),
+      kind: 'custom',
+      name: script.name,
+      title: script.name,
+      paneType: script.paneType,
+      params,
+      visible: true,
+      scriptId: script.id,
+    };
+    set((state) =>
+      applyIndicatorMutation(state, slotId, (indicators) => [
+        ...indicators,
+        instance,
+      ]),
+    );
+    schedulePersist(get);
+  },
+
+  removeIndicator: (slotId, instanceId) => {
+    set((state) =>
+      applyIndicatorMutation(state, slotId, (indicators) =>
+        indicators.filter((ind) => ind.instanceId !== instanceId),
+      ),
+    );
+    schedulePersist(get);
+  },
+
+  toggleIndicatorVisibility: (slotId, instanceId) => {
+    set((state) =>
+      applyIndicatorMutation(state, slotId, (indicators) =>
+        indicators.map((ind) =>
+          ind.instanceId === instanceId ? { ...ind, visible: !ind.visible } : ind,
+        ),
+      ),
+    );
+    schedulePersist(get);
+  },
+
+  updateIndicatorParams: (slotId, instanceId, params) => {
+    set((state) =>
+      applyIndicatorMutation(state, slotId, (indicators) =>
+        indicators.map((ind) =>
+          ind.instanceId === instanceId ? { ...ind, params } : ind,
+        ),
+      ),
+    );
+    schedulePersist(get);
+  },
+
+  updateIndicatorConfig: (slotId, instanceId, patch) => {
+    set((state) =>
+      applyIndicatorMutation(state, slotId, (indicators) =>
+        indicators.map((ind) =>
+          ind.instanceId === instanceId
+            ? {
+                ...ind,
+                ...(patch.params !== undefined ? { params: patch.params } : {}),
+                ...(patch.dynamicPeriods !== undefined
+                  ? { dynamicPeriods: patch.dynamicPeriods }
+                  : {}),
+                ...(patch.lineStyles !== undefined
+                  ? { lineStyles: patch.lineStyles }
+                  : {}),
+              }
+            : ind,
+        ),
+      ),
+    );
+    schedulePersist(get);
+  },
+
+  updateIndicatorPaneHeights: (slotId, heights) => {
+    const curState = get();
+    const activeTab =
+      curState.tabs.find((t) => t.id === curState.activeTabId) ?? curState.tabs[0];
+    const targetSlot = activeTab?.slots.find((s) => s.slotId === slotId);
+    if (!targetSlot) return;
+
+    const changed = targetSlot.indicators.some((ind) => {
+      if (ind.paneType !== 'sub' || ind.paneCollapsed) return false;
+      const nextH = sanitizePaneHeight(heights[ind.instanceId]);
+      return nextH !== undefined && nextH !== ind.paneHeight;
+    });
+    if (!changed) return;
+
+    set((state) =>
+      applyIndicatorMutation(state, slotId, (indicators) =>
+        indicators.map((ind) => {
+          if (ind.paneType !== 'sub' || ind.paneCollapsed) return ind;
+          const nextH = sanitizePaneHeight(heights[ind.instanceId]);
+          return nextH !== undefined ? { ...ind, paneHeight: nextH } : ind;
+        }),
+      ),
+    );
+    schedulePersist(get);
+  },
+
+  toggleIndicatorPaneCollapsed: (slotId, instanceId) => {
+    set((state) =>
+      applyIndicatorMutation(state, slotId, (indicators) =>
+        indicators.map((ind) =>
+          ind.instanceId === instanceId
+            ? {
+                ...ind,
+                paneCollapsed: ind.paneCollapsed ? undefined : true,
+              }
+            : ind,
+        ),
+      ),
+    );
+    schedulePersist(get);
+  },
+
+  setActiveScriptId: (id) => set({ activeScriptId: id }),
+
+  createScript: (paneType = 'overlay') => {
+    const id = makeInstanceId('script');
+    const count = get().scripts.length + 1;
+    const newScript: CustomScript = {
+      id,
+      name: `自定义指标 ${count}`,
+      paneType,
+      updatedAt: Date.now(),
+      code:
+        paneType === 'overlay'
+          ? `// 主图叠加自定义指标\nconst len1 = input('均线周期', 20, { min: 2, max: 500, step: 1 });\nconst maLine = ema(close, len1);\nplot(maLine, { title: 'EMA', color: '#2962ff', lineWidth: 2 });\n`
+          : `// 独立副图自定义指标\nconst len1 = input('周期', 14, { min: 2, max: 200, step: 1 });\nconst val = rsi(close, len1);\nplot(val, { title: 'RSI', color: '#ab47bc', lineWidth: 1.8 });\nhline(70, { color: '#ef5350', style: 'dashed' });\nhline(30, { color: '#26a69a', style: 'dashed' });\n`,
+    };
+    set((state) => ({
+      scripts: [newScript, ...state.scripts],
+      activeScriptId: id,
+      editorOpen: true,
+    }));
+    schedulePersist(get);
+    return id;
+  },
+
+  saveScript: (script) => {
+    const updated: CustomScript = { ...script, updatedAt: Date.now() };
+    const patchScriptIndicator = (ind: IndicatorInstance): IndicatorInstance => {
+      if (ind.scriptId !== updated.id) return ind;
+      const next: IndicatorInstance = {
+        ...ind,
+        name: updated.name,
+        title: updated.name,
+        paneType: updated.paneType,
+      };
+      if (updated.paneType === 'overlay') {
+        delete next.paneHeight;
+      }
+      return next;
+    };
+    set((state) => {
+      const nextShared = (state.sharedIndicators ?? []).map(patchScriptIndicator);
+      const rawTabs = state.tabs.map((tab) => ({
+        ...tab,
+        slots: tab.slots.map((slot) => ({
+          ...slot,
+          indicators: slot.indicators.map(patchScriptIndicator),
+        })),
+      }));
+      const nextTabs =
+        state.settings.syncIndicatorsAcrossCharts !== false
+          ? syncIndicatorsToTabs(rawTabs, nextShared)
+          : rawTabs;
+      return {
+        scripts: state.scripts.map((s) => (s.id === updated.id ? updated : s)),
+        sharedIndicators: nextShared,
+        ...syncActiveTabState(nextTabs, state.activeTabId),
+        scriptRevision: state.scriptRevision + 1,
+      };
+    });
+    schedulePersist(get);
+  },
+
+  deleteScript: (id) => {
+    set((state) => {
+      const remaining = state.scripts.filter((s) => s.id !== id);
+      const nextActive =
+        state.activeScriptId === id ? (remaining[0]?.id ?? '') : state.activeScriptId;
+      const nextShared = (state.sharedIndicators ?? []).filter(
+        (ind) => ind.scriptId !== id,
+      );
+      const rawTabs = state.tabs.map((tab) => ({
+        ...tab,
+        slots: tab.slots.map((slot) => ({
+          ...slot,
+          indicators: slot.indicators.filter((ind) => ind.scriptId !== id),
+        })),
+      }));
+      const nextTabs =
+        state.settings.syncIndicatorsAcrossCharts !== false
+          ? syncIndicatorsToTabs(rawTabs, nextShared)
+          : rawTabs;
+      return {
+        scripts: remaining,
+        activeScriptId: nextActive,
+        sharedIndicators: nextShared,
+        ...syncActiveTabState(nextTabs, state.activeTabId),
+        scriptRevision: state.scriptRevision + 1,
+      };
+    });
+    schedulePersist(get);
+  },
+
+  importScripts: (imported) => {
+    set((state) => {
+      const map = new Map<string, CustomScript>();
+      for (const s of state.scripts) map.set(s.id, s);
+      for (const s of imported) map.set(s.id, s);
+      const next = Array.from(map.values());
+      return {
+        scripts: next,
+        activeScriptId: imported[0]?.id ?? state.activeScriptId,
+        scriptRevision: state.scriptRevision + 1,
+      };
+    });
+    schedulePersist(get);
+  },
+
+  addToWatchlist: (instrument, targetFolderId) => {
+    set((state) =>
+      updateActiveCollection(state, (col) =>
+        addInstrumentToCollection(col, instrument, targetFolderId),
+      ),
+    );
+    schedulePersist(get);
+    void get().refreshQuotes();
+  },
+
+  removeFromWatchlist: (id) => {
+    set((state) => {
+      const updated = updateActiveCollection(state, (col) =>
+        removeInstrumentFromCollection(col, id),
+      );
+      const usedElsewhere = updated.watchlists.some((col) =>
+        col.instruments.some((w) => w.id === id),
+      );
+      if (!usedElsewhere && state.watchlistMeta[id]) {
+        const nextMeta = { ...state.watchlistMeta };
+        delete nextMeta[id];
+        return { ...updated, watchlistMeta: nextMeta };
+      }
+      return updated;
+    });
+    schedulePersist(get);
+  },
+
+  toggleWatchlist: (instrument) => {
+    const exists = get().watchlist.some((w) => w.id === instrument.id);
+    if (exists) {
+      get().removeFromWatchlist(instrument.id);
+    } else {
+      get().addToWatchlist(instrument);
+    }
+  },
+
+  updateWatchlistMeta: (id, patch) => {
+    set((state) => {
+      const prev = state.watchlistMeta[id] ?? {};
+      const merged: WatchlistItemMeta = { ...prev, ...patch };
+      if (!merged.pinned) delete merged.pinned;
+      if (!merged.flag) delete merged.flag;
+      if (!merged.group) delete merged.group;
+      if (!merged.note) delete merged.note;
+      if (merged.customPrecision === undefined) delete merged.customPrecision;
+
+      const nextMap = { ...state.watchlistMeta };
+      if (Object.keys(merged).length === 0) {
+        delete nextMap[id];
+      } else {
+        nextMap[id] = merged;
+      }
+      return { watchlistMeta: nextMap };
+    });
+    schedulePersist(get);
+  },
+
+  reorderWatchlistItems: (draggedId, targetId, position) => {
+    set((state) =>
+      updateActiveCollection(state, (col) =>
+        reorderInstrumentInCollection(col, draggedId, targetId, position),
+      ),
+    );
+    schedulePersist(get);
+  },
+
+  setActiveWatchlist: (id) => {
+    const target = get().watchlists.find((w) => w.id === id);
+    if (!target) return;
+    set({
+      activeWatchlistId: target.id,
+      watchlist: target.instruments,
+    });
+    schedulePersist(get);
+    void get().refreshQuotes();
+  },
+
+  createWatchlist: (name, duplicateFromId) => {
+    const trimmed = name.trim() || '新建自选表';
+    const id = makeInstanceId('wl');
+    const source = duplicateFromId
+      ? get().watchlists.find((w) => w.id === duplicateFromId)
+      : undefined;
+    const newCollection: WatchlistCollection = source
+      ? {
+          id,
+          name: trimmed,
+          instruments: [...source.instruments],
+          folders: source.folders.map((f) => ({
+            ...f,
+            instrumentIds: [...f.instrumentIds],
+          })),
+        }
+      : {
+          id,
+          name: trimmed,
+          instruments: [],
+          folders: [],
+        };
+
+    set((state) => ({
+      watchlists: [...state.watchlists, newCollection],
+      activeWatchlistId: id,
+      watchlist: newCollection.instruments,
+    }));
+    schedulePersist(get);
+    if (newCollection.instruments.length > 0) {
+      void get().refreshQuotes();
+    }
+    return id;
+  },
+
+  renameWatchlist: (id, newName) => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    set((state) => ({
+      watchlists: state.watchlists.map((w) =>
+        w.id === id ? { ...w, name: trimmed } : w,
+      ),
+    }));
+    schedulePersist(get);
+  },
+
+  deleteWatchlist: (id) => {
+    set((state) => {
+      if (state.watchlists.length <= 1) return state;
+      const remaining = state.watchlists.filter((w) => w.id !== id);
+      const nextActive =
+        state.activeWatchlistId === id
+          ? remaining[0]
+          : remaining.find((w) => w.id === state.activeWatchlistId) ?? remaining[0];
+      return {
+        watchlists: remaining,
+        activeWatchlistId: nextActive.id,
+        watchlist: nextActive.instruments,
+      };
+    });
+    schedulePersist(get);
+    void get().refreshQuotes();
+  },
+
+  addInstrumentToOtherWatchlist: (targetWatchlistId, instrument) => {
+    set((state) => ({
+      watchlists: state.watchlists.map((col) =>
+        col.id === targetWatchlistId
+          ? addInstrumentToCollection(col, instrument)
+          : col,
+      ),
+    }));
+    schedulePersist(get);
+  },
+
+  createFolder: (name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const newFolder: WatchlistFolder = {
+      id: makeInstanceId('fld'),
+      name: trimmed,
+      collapsed: false,
+      instrumentIds: [],
+    };
+    set((state) =>
+      updateActiveCollection(state, (col) => ({
+        ...col,
+        folders: [...col.folders, newFolder],
+      })),
+    );
+    schedulePersist(get);
+  },
+
+  renameFolder: (folderId, newName) => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    set((state) =>
+      updateActiveCollection(state, (col) => ({
+        ...col,
+        folders: col.folders.map((f) =>
+          f.id === folderId ? { ...f, name: trimmed } : f,
+        ),
+      })),
+    );
+    schedulePersist(get);
+  },
+
+  deleteFolder: (folderId, deleteInstruments = false) => {
+    set((state) =>
+      updateActiveCollection(state, (col) => {
+        const target = col.folders.find((f) => f.id === folderId);
+        if (!target) return col;
+        const removeSet = new Set(target.instrumentIds);
+        return {
+          ...col,
+          instruments: deleteInstruments
+            ? col.instruments.filter((w) => !removeSet.has(w.id))
+            : col.instruments,
+          folders: col.folders.filter((f) => f.id !== folderId),
+        };
+      }),
+    );
+    schedulePersist(get);
+  },
+
+  toggleFolderCollapsed: (folderId) => {
+    set((state) =>
+      updateActiveCollection(state, (col) => ({
+        ...col,
+        folders: col.folders.map((f) =>
+          f.id === folderId ? { ...f, collapsed: !f.collapsed } : f,
+        ),
+      })),
+    );
+    schedulePersist(get);
+  },
+
+  setAllFoldersCollapsed: (collapsed) => {
+    set((state) =>
+      updateActiveCollection(state, (col) => ({
+        ...col,
+        folders: col.folders.map((f) => ({ ...f, collapsed })),
+      })),
+    );
+    schedulePersist(get);
+  },
+
+  moveFolder: (folderId, direction) => {
+    set((state) =>
+      updateActiveCollection(state, (col) =>
+        moveFolderOrder(col, folderId, direction),
+      ),
+    );
+    schedulePersist(get);
+  },
+
+  moveInstrumentFolder: (instId, targetFolderId) => {
+    set((state) =>
+      updateActiveCollection(state, (col) =>
+        moveInstrumentToFolder(col, instId, targetFolderId),
+      ),
+    );
+    schedulePersist(get);
+  },
+
+  addWatchlistGroup: (name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    set((state) => {
+      if (state.watchlistGroups.includes(trimmed)) return state;
+      return { watchlistGroups: [...state.watchlistGroups, trimmed] };
+    });
+    schedulePersist(get);
+  },
+
+  renameWatchlistGroup: (oldName, newName) => {
+    const trimmed = newName.trim();
+    if (!trimmed || trimmed === oldName) return;
+    set((state) => {
+      if (state.watchlistGroups.includes(trimmed)) return state;
+      const nextGroups = state.watchlistGroups.map((g) =>
+        g === oldName ? trimmed : g,
+      );
+      const nextMeta: Record<string, WatchlistItemMeta> = {};
+      for (const [id, meta] of Object.entries(state.watchlistMeta)) {
+        nextMeta[id] = meta.group === oldName ? { ...meta, group: trimmed } : meta;
+      }
+      const oldCollapsedKey = `custom:${oldName}`;
+      const newCollapsedKey = `custom:${trimmed}`;
+      const nextCollapsed = (state.uiState.collapsedGroups ?? []).map((k) =>
+        k === oldCollapsedKey ? newCollapsedKey : k,
+      );
+      return {
+        watchlistGroups: nextGroups,
+        watchlistMeta: nextMeta,
+        uiState: { ...state.uiState, collapsedGroups: nextCollapsed },
+      };
+    });
+    schedulePersist(get);
+  },
+
+  deleteWatchlistGroup: (name) => {
+    set((state) => {
+      const nextGroups = state.watchlistGroups.filter((g) => g !== name);
+      const nextMeta: Record<string, WatchlistItemMeta> = {};
+      for (const [id, meta] of Object.entries(state.watchlistMeta)) {
+        if (meta.group === name) {
+          const rest = { ...meta };
+          delete rest.group;
+          if (Object.keys(rest).length > 0) nextMeta[id] = rest;
+        } else {
+          nextMeta[id] = meta;
+        }
+      }
+      return {
+        watchlistGroups: nextGroups,
+        watchlistMeta: nextMeta,
+        uiState: {
+          ...state.uiState,
+          collapsedGroups: (state.uiState.collapsedGroups ?? []).filter(
+            (k) => k !== `custom:${name}`,
+          ),
+        },
+      };
+    });
+    schedulePersist(get);
+  },
+
+  refreshQuotes: async () => {
+    const state = get();
+    const uniqueMap = new Map<string, Instrument>();
+    for (const inst of state.watchlist) {
+      uniqueMap.set(inst.id, inst);
+    }
+    for (const tab of state.tabs) {
+      const activeInst = getTabActiveSlot(tab).instrument;
+      uniqueMap.set(activeInst.id, activeInst);
+    }
+    for (const alert of state.alerts) {
+      if (!alert.triggeredAt) uniqueMap.set(alert.instrument.id, alert.instrument);
+    }
+    const list = Array.from(uniqueMap.values());
+    if (list.length === 0 || !window.tradingAPI) return;
+    try {
+      const nextQuotes = await window.tradingAPI.getQuotes(list);
+      set((cur) => ({
+        quotes: { ...cur.quotes, ...nextQuotes },
+      }));
+      get().checkAlerts();
+    } catch {
+      // ignore transient network errors
+    }
+  },
+
+  applyLiveQuote: (quote) => {
+    set((state) => ({
+      quotes: {
+        ...state.quotes,
+        [quote.id]: mergeLiveQuote(state.quotes[quote.id], quote),
+      },
+    }));
+    if (get().alerts.some((a) => !a.triggeredAt && a.instrument.id === quote.id)) {
+      get().checkAlerts();
+    }
+  },
+
+  checkAlerts: () => {
+    const state = get();
+    if (state.alerts.length === 0) return;
+    const { next, fired } = evaluateAlerts(state.alerts, state.quotes);
+    if (fired.length === 0) return;
+    set({ alerts: next });
+    schedulePersist(get);
+    for (const a of fired) {
+      announceAlert(a, state.quotes[a.instrument.id]?.price ?? a.price, state.showToast);
+    }
+  },
+
+  saveDrawingsForKey: (key, list) => {
+    set((state) => {
+      const prev = state.drawings[key] ?? [];
+      if (JSON.stringify(prev) === JSON.stringify(list)) {
+        return { drawings: { ...state.drawings, [key]: list } };
+      }
+      const hist = state.drawingHistory[key] ?? { past: [], future: [] };
+      return {
+        drawings: { ...state.drawings, [key]: list },
+        drawingHistory: {
+          ...state.drawingHistory,
+          [key]: {
+            past: [...hist.past, prev].slice(-DRAWING_HISTORY_LIMIT),
+            future: [],
+          },
+        },
+      };
+    });
+    schedulePersist(get);
+  },
+
+  undoDrawings: (key) => {
+    const state = get();
+    const hist = state.drawingHistory[key];
+    if (!hist || hist.past.length === 0) return;
+    const prev = hist.past[hist.past.length - 1];
+    const cur = state.drawings[key] ?? [];
+    set({
+      drawings: { ...state.drawings, [key]: prev },
+      drawingHistory: {
+        ...state.drawingHistory,
+        [key]: { past: hist.past.slice(0, -1), future: [...hist.future, cur] },
+      },
+      drawingRestoreCommand: { seq: (state.drawingRestoreCommand?.seq ?? 0) + 1, key },
+    });
+    schedulePersist(get);
+  },
+
+  redoDrawings: (key) => {
+    const state = get();
+    const hist = state.drawingHistory[key];
+    if (!hist || hist.future.length === 0) return;
+    const next = hist.future[hist.future.length - 1];
+    const cur = state.drawings[key] ?? [];
+    set({
+      drawings: { ...state.drawings, [key]: next },
+      drawingHistory: {
+        ...state.drawingHistory,
+        [key]: { past: [...hist.past, cur], future: hist.future.slice(0, -1) },
+      },
+      drawingRestoreCommand: { seq: (state.drawingRestoreCommand?.seq ?? 0) + 1, key },
+    });
+    schedulePersist(get);
+  },
+
+  addAlert: (instrument, price) => {
+    if (!Number.isFinite(price) || price <= 0) return;
+    const current = get().quotes[instrument.id]?.price;
+    const alert: PriceAlert = {
+      id: makeInstanceId('alert'),
+      instrument,
+      price,
+      direction: alertDirection(price, current),
+      createdAt: Date.now(),
+    };
+    set((state) => ({ alerts: [...state.alerts, alert] }));
+    schedulePersist(get);
+  },
+
+  removeAlert: (id) => {
+    set((state) => ({ alerts: state.alerts.filter((a) => a.id !== id) }));
+    schedulePersist(get);
+  },
+
+  clearTriggeredAlerts: () => {
+    set((state) => ({ alerts: state.alerts.filter((a) => !a.triggeredAt) }));
+    schedulePersist(get);
+  },
+
+  setReplaySlotId: (slotId) => set({ replaySlotId: slotId }),
+
+  updateSettings: (patch) => {
+    set((state) => {
+      const nextSettings = { ...state.settings, ...patch };
+      const prevSync = state.settings.syncIndicatorsAcrossCharts !== false;
+      const nextSync = nextSettings.syncIndicatorsAcrossCharts !== false;
+
+      if (!prevSync && nextSync) {
+        const activeTab =
+          state.tabs.find((t) => t.id === state.activeTabId) ?? state.tabs[0];
+        const activeSlot =
+          activeTab?.slots.find((s) => s.slotId === state.activeSlotId) ??
+          activeTab?.slots[0];
+        const nextShared = cloneIndicatorsPreservingIds(
+          activeSlot?.indicators ?? state.sharedIndicators ?? [],
+        );
+        const syncedTabs = syncIndicatorsToTabs(state.tabs, nextShared);
+        return {
+          settings: nextSettings,
+          sharedIndicators: nextShared,
+          ...syncActiveTabState(syncedTabs, state.activeTabId),
+        };
+      }
+
+      if (prevSync && !nextSync) {
+        const detachedTabs = detachTabSlotIndicatorIds(
+          state.tabs,
+          state.activeTabId,
+          state.activeSlotId,
+          makeInstanceId,
+        );
+        return {
+          settings: nextSettings,
+          ...syncActiveTabState(detachedTabs, state.activeTabId),
+        };
+      }
+
+      return {
+        settings: nextSettings,
+      };
+    });
+    const touchesDataSource = (Object.keys(patch) as Array<keyof AppSettings>).some((key) =>
+      DATA_SOURCE_SETTING_KEYS.has(key),
+    );
+    if (touchesDataSource) {
+      flushPersist(get);
+    } else {
+      schedulePersist(get);
+    }
+  },
+
+  resetSettingsToDefault: () => {
+    set({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        favoriteTimeframes: [...DEFAULT_SETTINGS.favoriteTimeframes],
+        customTimeframes: [...DEFAULT_SETTINGS.customTimeframes],
+      },
+    });
+    flushPersist(get);
+    get().showToast('已恢复默认设置', 'success');
+  },
+
+  updateUiState: (patch) => {
+    set((state) => {
+      const nextUi = { ...state.uiState, ...patch };
+      return {
+        uiState: nextUi,
+        watchlistOpen: nextUi.watchlistOpen,
+      };
+    });
+    schedulePersist(get);
+  },
+
+  toggleCollapsedGroup: (groupKey) => {
+    set((state) => {
+      const cur = state.uiState.collapsedGroups ?? [];
+      const exists = cur.includes(groupKey);
+      const nextCollapsed = exists
+        ? cur.filter((k) => k !== groupKey)
+        : [...cur, groupKey];
+      return {
+        uiState: { ...state.uiState, collapsedGroups: nextCollapsed },
+      };
+    });
+    schedulePersist(get);
+  },
+
+  toggleFocusMode: () => {
+    set((state) => ({
+      uiState: { ...state.uiState, focusMode: !state.uiState.focusMode },
+    }));
+    schedulePersist(get);
+  },
+
+  replaceWorkspaceState: (imported) => {
+    const def = createDefaultState();
+    const mergedUi: PersistedUiState = {
+      ...DEFAULT_UI_STATE,
+      ...(imported.uiState ?? {}),
+      collapsedGroups: Array.isArray(imported.uiState?.collapsedGroups)
+        ? imported.uiState.collapsedGroups
+        : [],
+    };
+    const nextScripts =
+      Array.isArray(imported.scripts) && imported.scripts.length > 0
+        ? imported.scripts
+        : def.scripts;
+    const resolvedWatchlists = resolveWatchlistsFromLoaded(imported, def);
+    const mergedSettings = mergeSettings(imported.settings);
+    const resolvedTabs = resolveTabsFromLoaded(imported, {
+      layout: def.layout,
+      slots: def.slots,
+    });
+    const resolvedInd = resolveSharedIndicatorsFromLoaded(
+      imported,
+      resolvedTabs,
+      mergedSettings.syncIndicatorsAcrossCharts !== false,
+    );
+
+    set({
+      ...resolvedWatchlists,
+      ...resolvedTabs,
+      tabs: resolvedInd.tabs,
+      slots: resolvedInd.slots,
+      sharedIndicators: resolvedInd.sharedIndicators,
+      watchlistMeta:
+        imported.watchlistMeta && typeof imported.watchlistMeta === 'object'
+          ? imported.watchlistMeta
+          : {},
+      watchlistGroups:
+        Array.isArray(imported.watchlistGroups) && imported.watchlistGroups.length > 0
+          ? imported.watchlistGroups
+          : [...DEFAULT_WATCHLIST_GROUPS],
+      uiState: mergedUi,
+      watchlistOpen: mergedUi.watchlistOpen,
+      scripts: nextScripts,
+      drawings:
+        imported.drawings && typeof imported.drawings === 'object'
+          ? imported.drawings
+          : {},
+      settings: mergedSettings,
+      activeScriptId: nextScripts[0]?.id ?? '',
+      scriptRevision: get().scriptRevision + 1,
+      closedTabs: [],
+      editingIndicator: null,
+      maximizedSlotId: null,
+    });
+    schedulePersist(get);
+    void get().refreshQuotes();
+  },
+
+  setSearchOpen: (open) => set({ searchOpen: open }),
+  setIndicatorModalOpen: (open) => set({ indicatorModalOpen: open }),
+  setSettingsOpen: (open) => set({ settingsOpen: open }),
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
+  openSettingsAt: (tab) => set({ settingsTab: tab, settingsOpen: true }),
+  setEditorOpen: (open) => set({ editorOpen: open }),
+  setWatchlistOpen: (open) => {
+    set((state) => ({
+      watchlistOpen: open,
+      uiState: { ...state.uiState, watchlistOpen: open },
+    }));
+    schedulePersist(get);
+  },
+  setSidebarTab: (sidebarTab) => set({ sidebarTab }),
+  setFundamentalsDrawerOpen: (fundamentalsDrawerOpen) => set({ fundamentalsDrawerOpen }),
+  markFundamentalsSeen: (instrumentId) =>
+    set((state) => {
+      const existing = state.fundamentalsById[instrumentId];
+      if (!existing) return state;
+      return {
+        fundamentalsById: {
+          ...state.fundamentalsById,
+          [instrumentId]: { ...existing, seenCount: existing.seenCount + 1 },
+        },
+      };
+    }),
+  loadCompanyFundamentals: async (instrument, forceRefresh = false) => {
+    const id = instrument.id;
+    const current = get().fundamentalsById[id];
+    if (current?.loading && !forceRefresh) return;
+
+    if (
+      !forceRefresh &&
+      current?.data &&
+      Date.now() - current.data.fetchedAt < FUNDAMENTALS_TTL_MS
+    ) {
+      return;
+    }
+
+    if (
+      !forceRefresh &&
+      current?.unsupportedReason &&
+      instrument.market !== 'CN_A' &&
+      instrument.market !== 'HK' &&
+      instrument.market !== 'US'
+    ) {
+      return;
+    }
+
+    set((state) => ({
+      fundamentalsById: {
+        ...state.fundamentalsById,
+        [id]: {
+          ...(state.fundamentalsById[id] ?? { seenCount: 0 }),
+          loading: true,
+          error: undefined,
+          unsupportedReason: undefined,
+        },
+      },
+    }));
+
+    try {
+      const result = await window.tradingAPI.getCompanyFundamentals(instrument, forceRefresh);
+      set((state) => {
+        const prev = state.fundamentalsById[id] ?? { seenCount: 0 };
+        if ('unsupported' in result && result.unsupported) {
+          return {
+            fundamentalsById: {
+              ...state.fundamentalsById,
+              [id]: {
+                ...prev,
+                loading: false,
+                unsupportedReason: result.reason,
+                error: undefined,
+              },
+            },
+          };
+        }
+        return {
+          fundamentalsById: {
+            ...state.fundamentalsById,
+            [id]: {
+              ...prev,
+              data: result as CompanyFundamentals,
+              loading: false,
+              unsupportedReason: undefined,
+              error: undefined,
+            },
+          },
+        };
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '基本面数据获取失败';
+      set((state) => {
+        const prev = state.fundamentalsById[id] ?? { seenCount: 0 };
+        return {
+          fundamentalsById: {
+            ...state.fundamentalsById,
+            [id]: {
+              ...prev,
+              loading: false,
+              error: message,
+            },
+          },
+        };
+      });
+    }
+  },
+  setEditingIndicator: (target) => set({ editingIndicator: target }),
+
+  setActiveDrawingTool: (tool) =>
+    set((state) => ({
+      activeDrawingTool: tool,
+      drawingsVisible: tool !== null ? true : state.drawingsVisible,
+    })),
+  setMagnetMode: (mode) => set({ magnetMode: mode }),
+  cycleMagnetMode: () =>
+    set((state) => {
+      const next =
+        state.magnetMode === 'normal'
+          ? 'weak_magnet'
+          : state.magnetMode === 'weak_magnet'
+            ? 'strong_magnet'
+            : 'normal';
+      return { magnetMode: next };
+    }),
+  toggleStayInDrawingMode: () =>
+    set((state) => ({ stayInDrawingMode: !state.stayInDrawingMode })),
+  toggleDrawingsLocked: () =>
+    set((state) => ({ drawingsLocked: !state.drawingsLocked })),
+  toggleDrawingsVisible: () =>
+    set((state) => ({ drawingsVisible: !state.drawingsVisible })),
+  dispatchDrawingCommand: (slotId, action) =>
+    set((state) => ({
+      drawingCommand: {
+        seq: (state.drawingCommand?.seq ?? 0) + 1,
+        slotId,
+        action,
+      },
+    })),
+  dispatchRangePreset: (slotId, bars, months) =>
+    set((state) => ({
+      rangePresetCommand: {
+        seq: (state.rangePresetCommand?.seq ?? 0) + 1,
+        slotId,
+        bars,
+        months,
+      },
+    })),
+  setSlotYAxisAuto: (slotId, auto) =>
+    set((state) => {
+      const current = state.yAxisAutoBySlot[slotId] ?? true;
+      if (current === auto) return state;
+      return {
+        yAxisAutoBySlot: { ...state.yAxisAutoBySlot, [slotId]: auto },
+      };
+    }),
+  dispatchResetYAxis: (slotId) =>
+    set((state) => ({
+      yAxisResetCommand: {
+        seq: (state.yAxisResetCommand?.seq ?? 0) + 1,
+        slotId,
+      },
+    })),
+  dispatchScreenshot: (slotId) =>
+    set((state) => ({
+      screenshotCommand: {
+        seq: (state.screenshotCommand?.seq ?? 0) + 1,
+        slotId,
+      },
+    })),
+  showToast: (text, tone = 'info') => {
+    const id = ++toastSeq;
+    set({ toast: { id, text, tone } });
+    setTimeout(() => {
+      if (get().toast?.id === id) {
+        set({ toast: null });
+      }
+    }, 2600);
+  },
+}));
+
+export function getDrawingKey(slot: ChartSlotState): string {
+  // The line chart keeps its own drawings; candle drawings don't carry over.
+  if (slot.chartType === 'line') return `${slot.instrument.id}__line`;
+  return `${slot.instrument.id}__${slot.timeframe}`;
+}
+
+export function flushPendingPersist(): void {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (!useAppStore.getState().initialized) return;
+  const persisted = extractPersistedState(useAppStore.getState());
+  if (window.tradingAPI?.saveStateSync) {
+    window.tradingAPI.saveStateSync(persisted);
+  } else {
+    void window.tradingAPI?.saveState(persisted);
+  }
+}

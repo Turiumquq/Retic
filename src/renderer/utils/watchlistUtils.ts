@@ -1,0 +1,422 @@
+import { MARKET_LABELS } from '../../shared/defaults.js';
+import type {
+  Instrument,
+  MarketCategory,
+  Quote,
+  WatchlistCollection,
+  WatchlistFlag,
+  WatchlistFolder,
+  WatchlistGroupBy,
+  WatchlistItemMeta,
+  WatchlistSortDir,
+  WatchlistSortKey,
+} from '../../shared/types.js';
+
+const MARKET_ORDER: MarketCategory[] = [
+  'CN_A',
+  'US',
+  'HK',
+  'FUTURES',
+  'FOREX',
+  'CRYPTO',
+  'INDEX',
+  'LOCAL',
+];
+
+export interface WatchlistGroupBucket {
+  key: string;
+  label: string;
+  items: Instrument[];
+}
+
+export function getEffectivePrecision(
+  inst: Instrument,
+  meta?: WatchlistItemMeta,
+): number {
+  const custom = meta?.customPrecision;
+  if (
+    typeof custom === 'number' &&
+    Number.isInteger(custom) &&
+    custom >= 0 &&
+    custom <= 8
+  ) {
+    return custom;
+  }
+  return inst.pricePrecision ?? 2;
+}
+
+export function filterWatchlist(
+  items: Instrument[],
+  metaMap: Record<string, WatchlistItemMeta>,
+  opts: {
+    tab: MarketCategory | 'ALL';
+    flagFilter: WatchlistFlag | 'ALL';
+    query: string;
+  },
+): Instrument[] {
+  const q = opts.query.trim().toLowerCase();
+  return items.filter((item) => {
+    if (opts.tab !== 'ALL' && item.market !== opts.tab) return false;
+    const meta = metaMap[item.id];
+    if (opts.flagFilter !== 'ALL' && meta?.flag !== opts.flagFilter) return false;
+    if (!q) return true;
+    return (
+      item.symbol.toLowerCase().includes(q) ||
+      item.name.toLowerCase().includes(q) ||
+      (meta?.note ? meta.note.toLowerCase().includes(q) : false)
+    );
+  });
+}
+
+export function sortWatchlist(
+  items: Instrument[],
+  metaMap: Record<string, WatchlistItemMeta>,
+  quotes: Record<string, Quote>,
+  sortKey: WatchlistSortKey,
+  sortDir: WatchlistSortDir,
+): Instrument[] {
+  const indexMap = new Map<string, number>();
+  items.forEach((item, idx) => indexMap.set(item.id, idx));
+
+  const dir = sortDir === 'asc' ? 1 : -1;
+
+  return [...items].sort((a, b) => {
+    const pinA = metaMap[a.id]?.pinned ? 1 : 0;
+    const pinB = metaMap[b.id]?.pinned ? 1 : 0;
+    if (pinA !== pinB) return pinB - pinA;
+
+    if (sortKey === 'custom') {
+      return (indexMap.get(a.id) ?? 0) - (indexMap.get(b.id) ?? 0);
+    }
+
+    if (sortKey === 'symbol') {
+      const cmp = a.symbol.localeCompare(b.symbol, undefined, {
+        sensitivity: 'base',
+        numeric: true,
+      });
+      if (cmp !== 0) return cmp * dir;
+      return (indexMap.get(a.id) ?? 0) - (indexMap.get(b.id) ?? 0);
+    }
+
+    const qa = quotes[a.id];
+    const qb = quotes[b.id];
+    const va = sortKey === 'price' ? qa?.price : qa?.changePercent;
+    const vb = sortKey === 'price' ? qb?.price : qb?.changePercent;
+
+    const hasA = typeof va === 'number' && Number.isFinite(va);
+    const hasB = typeof vb === 'number' && Number.isFinite(vb);
+    if (hasA !== hasB) return hasA ? -1 : 1;
+    if (hasA && hasB && va !== vb) {
+      return (va! - vb!) * dir;
+    }
+
+    return (indexMap.get(a.id) ?? 0) - (indexMap.get(b.id) ?? 0);
+  });
+}
+
+export function groupWatchlist(
+  items: Instrument[],
+  metaMap: Record<string, WatchlistItemMeta>,
+  groupBy: WatchlistGroupBy,
+  customGroups: string[],
+): WatchlistGroupBucket[] {
+  if (groupBy === 'market') {
+    const byMarket = new Map<MarketCategory, Instrument[]>();
+    for (const item of items) {
+      const arr = byMarket.get(item.market);
+      if (arr) arr.push(item);
+      else byMarket.set(item.market, [item]);
+    }
+    const buckets: WatchlistGroupBucket[] = [];
+    for (const cat of MARKET_ORDER) {
+      const list = byMarket.get(cat);
+      if (list && list.length > 0) {
+        buckets.push({
+          key: `market:${cat}`,
+          label: MARKET_LABELS[cat],
+          items: list,
+        });
+      }
+    }
+    return buckets;
+  }
+
+  const groupSet = new Set(customGroups);
+  const byCustom = new Map<string, Instrument[]>();
+  for (const g of customGroups) {
+    byCustom.set(g, []);
+  }
+  const ungrouped: Instrument[] = [];
+
+  for (const item of items) {
+    const g = metaMap[item.id]?.group;
+    if (g && groupSet.has(g)) {
+      byCustom.get(g)!.push(item);
+    } else {
+      ungrouped.push(item);
+    }
+  }
+
+  const buckets: WatchlistGroupBucket[] = customGroups.map((g) => ({
+    key: `custom:${g}`,
+    label: g,
+    items: byCustom.get(g) ?? [],
+  }));
+
+  if (ungrouped.length > 0 || buckets.length === 0) {
+    buckets.push({
+      key: '__ungrouped__',
+      label: '未分组',
+      items: ungrouped,
+    });
+  }
+
+  return buckets;
+}
+
+export function reorderWatchlist(
+  list: Instrument[],
+  draggedId: string,
+  targetId: string,
+  position: 'before' | 'after',
+): Instrument[] {
+  if (!draggedId || !targetId || draggedId === targetId) return list;
+  const draggedIdx = list.findIndex((item) => item.id === draggedId);
+  const targetIdx = list.findIndex((item) => item.id === targetId);
+  if (draggedIdx === -1 || targetIdx === -1) return list;
+
+  const dragged = list[draggedIdx];
+  const remaining = list.filter((item) => item.id !== draggedId);
+  const nextTargetIdx = remaining.findIndex((item) => item.id === targetId);
+  if (nextTargetIdx === -1) return list;
+
+  const insertAt = position === 'after' ? nextTargetIdx + 1 : nextTargetIdx;
+  const result = [...remaining];
+  result.splice(insertAt, 0, dragged);
+  return result;
+}
+
+/* ============================================================================
+   Multi-Watchlist & Folder Tree Helpers
+   ============================================================================ */
+
+function pruneEmptyMarketFolders(folders: WatchlistFolder[]): WatchlistFolder[] {
+  return folders.filter((f) => !(f.marketHint && f.instrumentIds.length === 0));
+}
+
+export function addInstrumentToCollection(
+  col: WatchlistCollection,
+  inst: Instrument,
+  targetFolderId?: string,
+): WatchlistCollection {
+  if (col.instruments.some((w) => w.id === inst.id)) {
+    return targetFolderId
+      ? moveInstrumentToFolder(col, inst.id, targetFolderId)
+      : col;
+  }
+
+  const nextInstruments = [inst, ...col.instruments];
+  let matchedFolderId: string | undefined;
+
+  if (targetFolderId && col.folders.some((f) => f.id === targetFolderId)) {
+    matchedFolderId = targetFolderId;
+  } else {
+    matchedFolderId = col.folders.find((f) => f.marketHint === inst.market)?.id;
+  }
+
+  let nextFolders: WatchlistFolder[];
+  if (matchedFolderId) {
+    nextFolders = col.folders.map((f) =>
+      f.id === matchedFolderId
+        ? {
+            ...f,
+            collapsed: false,
+            instrumentIds: [
+              inst.id,
+              ...f.instrumentIds.filter((id) => id !== inst.id),
+            ],
+          }
+        : f,
+    );
+  } else {
+    const baseId = `fld-${inst.market.toLowerCase()}`;
+    const folderId = col.folders.some((f) => f.id === baseId)
+      ? `${baseId}-${Date.now().toString(36)}`
+      : baseId;
+    nextFolders = [
+      ...col.folders,
+      {
+        id: folderId,
+        name: MARKET_LABELS[inst.market],
+        collapsed: false,
+        marketHint: inst.market,
+        instrumentIds: [inst.id],
+      },
+    ];
+  }
+
+  return {
+    ...col,
+    instruments: nextInstruments,
+    folders: nextFolders,
+  };
+}
+
+export function removeInstrumentFromCollection(
+  col: WatchlistCollection,
+  instId: string,
+): WatchlistCollection {
+  const nextInstruments = col.instruments.filter((w) => w.id !== instId);
+  const nextFolders = pruneEmptyMarketFolders(
+    col.folders.map((f) => ({
+      ...f,
+      instrumentIds: f.instrumentIds.filter((id) => id !== instId),
+    })),
+  );
+  return {
+    ...col,
+    instruments: nextInstruments,
+    folders: nextFolders,
+  };
+}
+
+export function moveInstrumentToFolder(
+  col: WatchlistCollection,
+  instId: string,
+  targetFolderId: string | null,
+): WatchlistCollection {
+  if (!col.instruments.some((w) => w.id === instId)) return col;
+
+  const clearedFolders = col.folders.map((f) => ({
+    ...f,
+    instrumentIds: f.instrumentIds.filter((id) => id !== instId),
+  }));
+
+  const updatedFolders =
+    targetFolderId === null
+      ? clearedFolders
+      : clearedFolders.map((f) =>
+          f.id === targetFolderId
+            ? {
+                ...f,
+                collapsed: false,
+                instrumentIds: [...f.instrumentIds, instId],
+              }
+            : f,
+        );
+
+  return {
+    ...col,
+    folders: pruneEmptyMarketFolders(updatedFolders),
+  };
+}
+
+export function reorderInstrumentInCollection(
+  col: WatchlistCollection,
+  draggedId: string,
+  targetId: string,
+  position: 'before' | 'after',
+): WatchlistCollection {
+  if (!draggedId || !targetId || draggedId === targetId) return col;
+  const nextInstruments = reorderWatchlist(
+    col.instruments,
+    draggedId,
+    targetId,
+    position,
+  );
+
+  const targetFolder = col.folders.find((f) => f.instrumentIds.includes(targetId));
+
+  const clearedFolders = col.folders.map((f) => ({
+    ...f,
+    instrumentIds: f.instrumentIds.filter((id) => id !== draggedId),
+  }));
+
+  const updatedFolders = targetFolder
+    ? clearedFolders.map((f) => {
+        if (f.id !== targetFolder.id) return f;
+        const targetIdx = f.instrumentIds.indexOf(targetId);
+        if (targetIdx === -1) return f;
+        const insertAt = position === 'after' ? targetIdx + 1 : targetIdx;
+        const nextIds = [...f.instrumentIds];
+        nextIds.splice(insertAt, 0, draggedId);
+        return { ...f, collapsed: false, instrumentIds: nextIds };
+      })
+    : clearedFolders;
+
+  return {
+    ...col,
+    instruments: nextInstruments,
+    folders: pruneEmptyMarketFolders(updatedFolders),
+  };
+}
+
+export function moveFolderOrder(
+  col: WatchlistCollection,
+  folderId: string,
+  direction: 'up' | 'down',
+): WatchlistCollection {
+  const idx = col.folders.findIndex((f) => f.id === folderId);
+  if (idx === -1) return col;
+  const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (targetIdx < 0 || targetIdx >= col.folders.length) return col;
+
+  const nextFolders = [...col.folders];
+  const [moved] = nextFolders.splice(idx, 1);
+  nextFolders.splice(targetIdx, 0, moved);
+  return { ...col, folders: nextFolders };
+}
+
+export function getUncategorizedInstruments(
+  col: WatchlistCollection,
+): Instrument[] {
+  const categorized = new Set<string>();
+  for (const f of col.folders) {
+    for (const id of f.instrumentIds) {
+      categorized.add(id);
+    }
+  }
+  return col.instruments.filter((inst) => !categorized.has(inst.id));
+}
+
+/**
+ * Human-readable venue for an instrument. Older saved instruments may carry
+ * Eastmoney's numeric exchange code (e.g. "2"); never show a bare number.
+ */
+export function displayExchange(inst: Instrument): string {
+  const ex = (inst.exchange ?? '').trim();
+  if (ex && !/^\d+$/.test(ex)) return ex;
+  if (inst.market === 'CN_A' && inst.secid) {
+    const [mkt, code = ''] = inst.secid.split('.');
+    if (mkt === '1') return '上交所';
+    if (/^(8|4|92)/.test(code)) return '北交所';
+    return '深交所';
+  }
+  return '';
+}
+
+export interface DayRangeBar {
+  /** Percent positions (0–100) along the track; 50 is the previous close. */
+  lowPos: number;
+  highPos: number;
+  pricePos: number;
+}
+
+/**
+ * Lay out a day-range bar centred on the previous close. The scale is
+ * symmetric (the larger of the up/down excursions maps to the track edge), so
+ * moves below 昨收 extend left and moves above extend right.
+ */
+export function computeDayRangeBar(
+  prevClose: number,
+  low: number,
+  high: number,
+  price: number,
+): DayRangeBar {
+  const lo = Math.min(low, high, price);
+  const hi = Math.max(low, high, price);
+  const span = Math.max(hi - prevClose, prevClose - lo);
+  if (!(prevClose > 0) || !(span > 0)) return { lowPos: 50, highPos: 50, pricePos: 50 };
+  const pos = (v: number) => Math.max(0, Math.min(100, 50 + ((v - prevClose) / span) * 50));
+  return { lowPos: pos(lo), highPos: pos(hi), pricePos: pos(price) };
+}
