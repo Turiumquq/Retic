@@ -249,6 +249,19 @@ export function fitOrderBookLevels(
   return Math.min(limits.max, Math.max(limits.min, fit));
 }
 
+/** Height the fitted ladder leaves unused, handed to the section below it. */
+export function orderBookSpareHeight(
+  availableHeight: number,
+  rowHeight: number,
+  stripHeight: number,
+  mode: 'both' | 'single',
+  levels: number,
+): number {
+  if (!(availableHeight > 0) || !(rowHeight > 0)) return 0;
+  const used = levels * rowHeight * (mode === 'both' ? 2 : 1) + Math.max(0, stripHeight);
+  return Math.max(0, Math.floor(availableHeight - used));
+}
+
 export function formatBookVolume(
   vol: number,
   unitLabel: string,

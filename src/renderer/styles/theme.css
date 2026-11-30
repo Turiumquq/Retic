@@ -6851,7 +6851,8 @@ html[data-motion='reduced'] .fund-trend-line-draw {
   flex-direction: column;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-surface);
-  height: 196px;
+  /* --ob-trades-extra: room the order book ladder leaves below its last row. */
+  height: calc(196px + var(--ob-trades-extra, 0px));
   flex-shrink: 0;
 }
 
@@ -7058,7 +7059,7 @@ html[data-density='compact'] .ob-trade-row {
 }
 
 html[data-density='compact'] .ob-trades-section {
-  height: 176px;
+  height: calc(176px + var(--ob-trades-extra, 0px));
 }
 
 @container (max-width: 268px) {

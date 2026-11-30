@@ -4,6 +4,7 @@ import {
   computeBookMetrics,
   computeCumulativeLevels,
   fitOrderBookLevels,
+  orderBookSpareHeight,
   formatBookPrice,
   formatBookVolume,
   type CumulativeBookLevel,
@@ -25,6 +26,8 @@ interface OrderBookLadderProps {
   layoutMode: OrderBookLayoutMode;
   barMode: OrderBookBarMode;
   tickStep: number;
+  /** Receives the height left below the last row, so the section below can take it. */
+  onSpareHeight?: (px: number) => void;
 }
 
 function getDecimalsFromStep(step: number, fallbackPrecision: number): number {
@@ -43,28 +46,46 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
   layoutMode,
   barMode,
   tickStep,
+  onSpareHeight,
 }) => {
   const isFiveLevel = snapshot.depthKind === 'l1_5';
   const fitMode = layoutMode === 'both' ? 'both' : 'single';
 
-  // L2 books show as many levels as fit the panel, so there is no scrollbar.
+  // L2 books show as many levels as fit the panel; whatever is left under the
+  // last row goes to the trades section below, so there is no gap and no scrollbar.
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [fittedLevels, setFittedLevels] = useState(() => fitOrderBookLevels(0, 0, 0, fitMode));
+  const spareRef = useRef(0);
+  const onSpareRef = useRef(onSpareHeight);
+  onSpareRef.current = onSpareHeight;
+  const givesSpare = Boolean(onSpareHeight);
   useLayoutEffect(() => {
     const body = bodyRef.current;
     if (!body) return;
+    if (!givesSpare) spareRef.current = 0;
     const measure = () => {
       const row = body.querySelector<HTMLElement>('.ob-row');
       const strip = body.querySelector<HTMLElement>('.ob-center-strip');
-      const rowHeight = row?.offsetHeight ?? 22;
-      const stripHeight = layoutMode === 'both' ? (strip?.offsetHeight ?? 32) : 0;
-      setFittedLevels(fitOrderBookLevels(body.clientHeight, rowHeight, stripHeight, fitMode));
+      const rowHeight = row?.offsetHeight || 22;
+      const stripHeight = strip?.offsetHeight ?? 32;
+      // Count the height already handed below, so giving it away doesn't change the fit.
+      const available = body.clientHeight + spareRef.current;
+      const levels = isFiveLevel
+        ? 5
+        : fitOrderBookLevels(available, rowHeight, stripHeight, fitMode);
+      setFittedLevels(levels);
+      if (!onSpareRef.current) return;
+      const spare = orderBookSpareHeight(available, rowHeight, stripHeight, fitMode, levels);
+      if (spare !== spareRef.current) {
+        spareRef.current = spare;
+        onSpareRef.current(spare);
+      }
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(body);
     return () => ro.disconnect();
-  }, [layoutMode, fitMode]);
+  }, [layoutMode, fitMode, isFiveLevel, givesSpare]);
   const maxLevels = isFiveLevel ? 5 : fittedLevels;
 
   const displayPrecision =

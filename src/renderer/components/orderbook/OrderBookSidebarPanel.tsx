@@ -84,6 +84,7 @@ export const OrderBookSidebarPanel: React.FC = () => {
   const [layoutMode, setLayoutMode] = useState<OrderBookLayoutMode>('both');
   const [barMode, setBarMode] = useState<OrderBookBarMode>('cumulative');
   const [tradesCollapsed, setTradesCollapsed] = useState(false);
+  const [tradesExtra, setTradesExtra] = useState(0);
 
   const refPrice = snapshot?.lastPrice ?? activeQuote?.price ?? snapshot?.bids[0]?.price;
   const tickSteps = useMemo(
@@ -279,6 +280,9 @@ export const OrderBookSidebarPanel: React.FC = () => {
             layoutMode={layoutMode}
             barMode={barMode}
             tickStep={effectiveStep}
+            onSpareHeight={
+              snapshot.supportsTrades && !tradesCollapsed ? setTradesExtra : undefined
+            }
           />
 
           {snapshot.supportsTrades && (
@@ -288,7 +292,12 @@ export const OrderBookSidebarPanel: React.FC = () => {
               unitLabel={snapshot.unitLabel}
               volumePrecision={activeInst.volumePrecision}
               collapsed={tradesCollapsed}
-              onToggleCollapsed={() => setTradesCollapsed((v) => !v)}
+              onToggleCollapsed={() => {
+                // The ladder re-measures from scratch when the section opens or closes.
+                setTradesExtra(0);
+                setTradesCollapsed((v) => !v);
+              }}
+              extraHeight={tradesExtra}
             />
           )}
         </>

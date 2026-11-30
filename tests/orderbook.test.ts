@@ -6,6 +6,7 @@ import {
   computeBookMetrics,
   computeCumulativeLevels,
   fitOrderBookLevels,
+  orderBookSpareHeight,
   computeTickSteps,
   filterUsableTickSteps,
   formatBookPrice,
@@ -378,5 +379,18 @@ describe('fitOrderBookLevels', () => {
   it('falls back before the ladder is measured', () => {
     assert.equal(fitOrderBookLevels(0, 22, 32, 'both'), 8);
     assert.equal(fitOrderBookLevels(400, 0, 32, 'single'), 20);
+  });
+});
+
+describe('orderBookSpareHeight', () => {
+  it('returns what is left below whole rows', () => {
+    // 455px, 32px strip, 9 rows a side at 22px: 455 - 428 = 27
+    assert.equal(orderBookSpareHeight(455, 22, 32, 'both', 9), 27);
+    assert.equal(orderBookSpareHeight(300, 22, 32, 'single', 12), 4);
+  });
+
+  it('is never negative', () => {
+    assert.equal(orderBookSpareHeight(100, 22, 32, 'both', 3), 0);
+    assert.equal(orderBookSpareHeight(0, 22, 32, 'both', 8), 0);
   });
 });

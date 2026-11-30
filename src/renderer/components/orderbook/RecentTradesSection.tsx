@@ -13,6 +13,8 @@ interface RecentTradesSectionProps {
   volumePrecision?: number;
   collapsed: boolean;
   onToggleCollapsed: () => void;
+  /** Extra height taken from the order book above (its unused space). */
+  extraHeight?: number;
 }
 
 function formatTickTime(tick: TradeTick): string {
@@ -31,6 +33,7 @@ export const RecentTradesSection: React.FC<RecentTradesSectionProps> = ({
   volumePrecision,
   collapsed,
   onToggleCollapsed,
+  extraHeight = 0,
 }) => {
   const medianVol = useMemo(() => {
     if (trades.length < 4) return 0;
@@ -39,7 +42,14 @@ export const RecentTradesSection: React.FC<RecentTradesSectionProps> = ({
   }, [trades]);
 
   return (
-    <div className={`ob-trades-section ${collapsed ? 'is-collapsed' : ''}`}>
+    <div
+      className={`ob-trades-section ${collapsed ? 'is-collapsed' : ''}`}
+      style={
+        extraHeight > 0 && !collapsed
+          ? ({ '--ob-trades-extra': `${extraHeight}px` } as React.CSSProperties)
+          : undefined
+      }
+    >
       <button
         type="button"
         className="ob-trades-head"
