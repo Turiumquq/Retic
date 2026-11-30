@@ -17,6 +17,7 @@ import type {
   Quote,
   SavedDrawing,
   Timeframe,
+  UsSessionFilter,
   WatchlistCollection,
   WatchlistFolder,
   WatchlistItemMeta,
@@ -205,6 +206,7 @@ interface AppStore extends PersistedState {
   toggleFavoriteTimeframe: (timeframe: Timeframe) => void;
   toggleFavoriteChartKind: (kind: ChartKind) => void;
   setSlotChartType: (slotId: string, chartType: CandleChartType) => void;
+  setSlotAreaSessionFilter: (slotId: string, filter: UsSessionFilter) => void;
   setSlotYAxisMode: (slotId: string, mode: YAxisScaleMode) => void;
 
   addBuiltinIndicator: (slotId: string, name: string) => void;
@@ -1014,6 +1016,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setSlotChartType: (slotId, chartType) => {
     set((state) =>
       updateActiveTabSlot(state, slotId, (slot) => ({ ...slot, chartType })),
+    );
+    schedulePersist(get);
+  },
+
+  setSlotAreaSessionFilter: (slotId, filter) => {
+    set((state) =>
+      updateActiveTabSlot(state, slotId, (slot) => ({
+        ...slot,
+        areaSessionFilter: filter,
+      })),
     );
     schedulePersist(get);
   },

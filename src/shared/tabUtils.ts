@@ -48,6 +48,19 @@ export function cloneIndicators(
   );
 }
 
+function sanitizeAreaSessionFilter(raw: unknown): ChartSlotState['areaSessionFilter'] {
+  if (
+    raw === 'all' ||
+    raw === 'pre' ||
+    raw === 'regular' ||
+    raw === 'post' ||
+    raw === 'overnight'
+  ) {
+    return raw;
+  }
+  return undefined;
+}
+
 export function cloneSlots(
   slots: ChartSlotState[],
   idFactory: IdFactory,
@@ -56,6 +69,7 @@ export function cloneSlots(
     ...slot,
     instrument: { ...slot.instrument },
     yAxisMode: slot.yAxisMode ?? 'normal',
+    areaSessionFilter: sanitizeAreaSessionFilter(slot.areaSessionFilter),
     indicators: cloneIndicators(slot.indicators ?? [], idFactory),
   }));
 }
@@ -108,6 +122,9 @@ export function normalizeSlots(
         : defSlot.timeframe,
       chartType: slotObj.chartType ?? defSlot.chartType,
       yAxisMode: slotObj.yAxisMode ?? 'normal',
+      areaSessionFilter: sanitizeAreaSessionFilter(
+        slotObj.areaSessionFilter ?? (slotObj as { lineSessionFilter?: unknown }).lineSessionFilter,
+      ),
       indicators: Array.isArray(slotObj.indicators)
         ? slotObj.indicators
             .map((ind) => sanitizeIndicatorInstance(ind))
@@ -255,6 +272,7 @@ export function createTabFromTemplate(params: {
     timeframe: sourceActive.timeframe,
     chartType: sourceActive.chartType,
     yAxisMode: sourceActive.yAxisMode ?? 'normal',
+    areaSessionFilter: sanitizeAreaSessionFilter(sourceActive.areaSessionFilter),
     indicators: makeSlotIndicators(primaryIndicators),
   };
 

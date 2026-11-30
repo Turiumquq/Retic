@@ -1602,6 +1602,160 @@ html[data-theme='light'] .hud-session-badge.overnight {
   color: var(--text-muted);
 }
 
+.area-session-bar {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 5px;
+  border-radius: 6px;
+  background: var(--bg-hud);
+  backdrop-filter: blur(8px);
+}
+
+.area-session-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.area-session-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-size: var(--ui-font-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.area-session-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.area-session-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.area-session-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.65;
+}
+
+.area-session-btn.pre .area-session-dot {
+  background: #f5b446;
+  opacity: 0.9;
+}
+
+.area-session-btn.regular .area-session-dot {
+  background: var(--success);
+  opacity: 0.9;
+}
+
+.area-session-btn.post .area-session-dot {
+  background: #60a5fa;
+  opacity: 0.9;
+}
+
+.area-session-btn.overnight .area-session-dot {
+  background: #a78bfa;
+  opacity: 0.9;
+}
+
+.area-day-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 4px;
+  margin-left: 2px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.area-day-nav:first-child {
+  padding-left: 0;
+  margin-left: 0;
+  border-left: none;
+}
+
+.area-day-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--text-secondary);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.area-day-nav-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.area-day-nav-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.area-day-label {
+  font-size: var(--ui-font-xs);
+  color: var(--text-secondary);
+  padding: 0 3px;
+}
+
+.area-vwap-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-size: var(--ui-font-xs);
+  color: var(--text-muted);
+  border-left: 1px solid var(--border-subtle);
+  margin-left: 2px;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.area-vwap-btn:first-child {
+  border-left: none;
+  margin-left: 0;
+}
+
+.area-vwap-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.area-vwap-btn.active {
+  color: #e5a93b;
+  font-weight: 600;
+}
+
+html[data-theme='light'] .area-vwap-btn.active {
+  color: #b45309;
+}
+
+.area-vwap-swatch {
+  width: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
 .session-empty-banner {
   gap: 8px;
 }

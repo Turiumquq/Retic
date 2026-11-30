@@ -263,6 +263,8 @@ export interface AppSettings {
   showUsExtendedHoursBg?: boolean;
   /** Filter US intraday charts to Regular Trading Hours (09:30–16:00 ET) only. */
   usRegularHoursOnly?: boolean;
+  /** Show intraday VWAP average line on area charts. */
+  areaShowVwap?: boolean;
   /** Display built-in VOL in an independent sub-pane or overlaid in the main pane background. */
   volumeDisplayMode?: VolumeDisplayMode;
 }
@@ -273,6 +275,7 @@ export interface ChartSlotState {
   timeframe: Timeframe;
   chartType: CandleChartType;
   yAxisMode?: YAxisScaleMode;
+  areaSessionFilter?: UsSessionFilter;
   indicators: IndicatorInstance[];
 }
 

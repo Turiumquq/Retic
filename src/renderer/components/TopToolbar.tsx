@@ -153,6 +153,7 @@ export const TopToolbar: React.FC = () => {
   const canUndo = (history?.past.length ?? 0) > 0;
   const canRedo = (history?.future.length ?? 0) > 0;
   const replayActive = replaySlotId === activeSlot.slotId;
+  const isAreaMode = activeSlot.chartType === 'area';
   const detailCardVisible =
     !uiState.focusMode && uiState.watchlistOpen && !uiState.watchlistDetailsCollapsed;
   const quote = activeQuote;
@@ -226,7 +227,8 @@ export const TopToolbar: React.FC = () => {
 
         <div className="toolbar-sep" />
 
-        {/* Favorite Timeframes + Dropdown */}
+        {/* Favorite Timeframes + Dropdown (intraday area chart is fixed at 1m) */}
+        {!isAreaMode && (
         <div className="dropdown-anchor" ref={tfAnchorRef}>
           <div className="segmented-group" aria-label="周期切换">
             {favList.map((tf) => (
@@ -370,8 +372,9 @@ export const TopToolbar: React.FC = () => {
             </>
           )}
         </div>
+        )}
 
-        <div className="toolbar-sep" />
+        {!isAreaMode && <div className="toolbar-sep" />}
 
         {/* Chart kinds: pinned icons + full menu behind the chevron */}
         <div className="dropdown-anchor tb-kind-row" ref={chartAnchorRef}>
@@ -450,13 +453,15 @@ export const TopToolbar: React.FC = () => {
 
         <AlertsMenu instrument={inst} />
 
-        <button
-          type="button"
-          className={`tb-btn tb-btn-soft ${replayActive ? 'active' : ''}`}
-          onClick={() => setReplaySlotId(replayActive ? null : activeSlot.slotId)}
-        >
-          回放
-        </button>
+        {!isAreaMode && (
+          <button
+            type="button"
+            className={`tb-btn tb-btn-soft ${replayActive ? 'active' : ''}`}
+            onClick={() => setReplaySlotId(replayActive ? null : activeSlot.slotId)}
+          >
+            回放
+          </button>
+        )}
 
         <div className="toolbar-sep" />
 

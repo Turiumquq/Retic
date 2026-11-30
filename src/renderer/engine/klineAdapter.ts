@@ -41,7 +41,10 @@ import { registerAllCustomOverlays } from './overlays/index.js';
 import { APP_FONT_STACK } from '../../shared/defaults.js';
 import {
   classifyUsSeriesSessions,
+  computeIntradayVwapSeries,
+  getAreaTradingDayKey,
   US_SESSION_LABELS,
+  type IntradaySessionTimeline,
   type UsTradingSession,
 } from '../../shared/sessionUtils.js';
 import { parseTimeframe, countBarsInRecentMonths } from '../../shared/timeframeUtils.js';
@@ -54,6 +57,7 @@ import type {
   CustomScript,
   IndicatorInstance,
   IndicatorLineStyleConfig,
+  Instrument,
   SavedDrawing,
   Timeframe,
   VolumeDisplayMode,
@@ -161,6 +165,7 @@ export function buildChartStyles(
   /** The bar countdown is showing under the last price: draw both as one tag. */
   countdownShown = false,
   overrides?: ThemeLabChartOverrides,
+  areaOptions?: { trend?: 'up' | 'down' | 'neutral'; live?: boolean },
 ): DeepPartial<Styles> {
   const isDark = resolvedTheme === 'dark';
   const baseMarket = getMarketUpDownColors(settings.colorScheme, isDark);
@@ -215,6 +220,17 @@ export function buildChartStyles(
   const overlayColor = settings.drawingColor || accentHex;
   const overlayLineWidth = settings.drawingLineWidth || 1.5;
   const isLine = chartType === 'line';
+  const isArea = chartType === 'area';
+  const areaTrend = areaOptions?.trend ?? 'neutral';
+  const areaColor =
+    areaTrend === 'up'
+      ? upColor
+      : areaTrend === 'down'
+        ? downColor
+        : isDark
+          ? '#4c8dff'
+          : '#2563eb';
+  const areaLive = areaOptions?.live !== false;
 
   return {
     grid: {
@@ -260,35 +276,35 @@ export function buildChartStyles(
             point: { show: false },
           }
         : {
-            lineSize: 2,
-            lineColor: accentHex,
+            lineSize: 1.8,
+            lineColor: areaColor,
             value: 'close',
-            smooth: true,
+            smooth: false,
             backgroundColor: [
-              { offset: 0, color: hexToRgba(accentHex, isDark ? 0.01 : 0.01) },
-              { offset: 1, color: hexToRgba(accentHex, isDark ? 0.22 : 0.16) },
+              { offset: 0, color: hexToRgba(areaColor, 0.01) },
+              { offset: 1, color: hexToRgba(areaColor, isDark ? 0.14 : 0.11) },
             ],
             point: {
-              show: true,
-              color: accentHex,
+              show: areaLive,
+              color: areaColor,
               radius: 3,
-              rippleColor: hexToRgba(accentHex, 0.3),
-              rippleRadius: 8,
-              animation: true,
-              animationDuration: 1000,
+              rippleColor: hexToRgba(areaColor, isDark ? 0.3 : 0.24),
+              rippleRadius: 7,
+              animation: settings.animationsEnabled !== false,
+              animationDuration: 1600,
             },
           },
       priceMark: {
         show: settings.showHighLowMark || settings.showLastPriceLine,
         high: {
-          show: settings.showHighLowMark,
+          show: settings.showHighLowMark && !isArea,
           color: highColor,
           textOffset: 4,
           textSize: axisFontSize,
           textFamily: monoFont,
         },
         low: {
-          show: settings.showHighLowMark,
+          show: settings.showHighLowMark && !isArea,
           color: lowColor,
           textOffset: 4,
           textSize: axisFontSize,
@@ -550,6 +566,164 @@ export function applyVisibleRangePreset(
   chart.scrollToRealTime(options?.animateMs ?? 160);
 }
 
+export const AREA_SINGLE_DAY_RIGHT_OFFSET_PX = 4;
+const CANDLE_MIN_BAR_SPACE = 1;
+const AREA_MIN_BAR_SPACE = 0.05;
+
+interface AreaXAxisRuntime {
+  timeline: IntradaySessionTimeline;
+  displayTimezone: string;
+}
+
+const areaXAxisRuntimeMap = new Map<string, AreaXAxisRuntime>();
+const areaXAxisInstalledCharts = new Set<string>();
+const hhmmFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function formatHHmmInTimezone(timestampMs: number, timeZone: string): string {
+  let fmt = hhmmFormatters.get(timeZone);
+  if (!fmt) {
+    try {
+      fmt = new Intl.DateTimeFormat('en-GB', {
+        timeZone,
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      });
+    } catch {
+      fmt = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'UTC',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      });
+    }
+    hhmmFormatters.set(timeZone, fmt);
+  }
+  return fmt.format(new Date(timestampMs));
+}
+
+/**
+ * Configure (or clear) fixed full-session X-axis time ticks for intraday area mode,
+ * rendering ticks across the entire session width including unreached blank future space.
+ */
+export function syncAreaSessionXAxis(
+  chart: Chart,
+  config: { timeline: IntradaySessionTimeline; displayTimezone: string } | null,
+): void {
+  if (!config) {
+    areaXAxisRuntimeMap.delete(chart.id);
+    if (areaXAxisInstalledCharts.has(chart.id)) {
+      chart.overrideXAxis({
+        createTicks: ({ defaultTicks }) => defaultTicks,
+      });
+      areaXAxisInstalledCharts.delete(chart.id);
+    }
+    return;
+  }
+
+  areaXAxisRuntimeMap.set(chart.id, config);
+  areaXAxisInstalledCharts.add(chart.id);
+  const chartId = chart.id;
+  chart.overrideXAxis({
+    createTicks: ({ bounding, defaultTicks }) => {
+      const runtime = areaXAxisRuntimeMap.get(chartId);
+      if (!runtime) return defaultTicks;
+      const { timeline, displayTimezone } = runtime;
+      const width = bounding.width;
+      const totalSlots = timeline.totalSlots;
+      if (width <= 0 || totalSlots <= 0 || timeline.anchorTicks.length === 0) {
+        return defaultTicks;
+      }
+
+      const rawTicks: AxisTick[] = [];
+      const minGapPx = 56;
+      for (let i = 0; i < timeline.anchorTicks.length; i++) {
+        const anchor = timeline.anchorTicks[i];
+        const primaryText = formatHHmmInTimezone(anchor.timestamp, displayTimezone);
+        const text =
+          anchor.secondaryTimestamp !== undefined
+            ? `${primaryText}/${formatHHmmInTimezone(anchor.secondaryTimestamp, displayTimezone)}`
+            : primaryText;
+        const halfLabelW = Math.max(16, text.length * 3.4);
+        const slotCoord = ((anchor.slotIndex + 0.5) / totalSlots) * width;
+        const coord = Math.max(halfLabelW + 4, Math.min(width - halfLabelW - 4, slotCoord));
+
+        if (rawTicks.length > 0) {
+          const prev = rawTicks[rawTicks.length - 1];
+          const isLast = i === timeline.anchorTicks.length - 1;
+          if (coord - prev.coord < minGapPx) {
+            if (isLast && rawTicks.length >= 2) {
+              // Prefer keeping the session-end label cleanly at the right edge
+              rawTicks[rawTicks.length - 1] = { coord, value: anchor.timestamp, text };
+            }
+            continue;
+          }
+        }
+        rawTicks.push({ coord, value: anchor.timestamp, text });
+      }
+      return rawTicks;
+    },
+  });
+}
+
+/**
+ * Lock the intraday area chart to the full fixed session width (`totalSlots` 1m slots):
+ * - Bar `firstSlot + i` sits at `(firstSlot + i + 0.5) / totalSlots * width`.
+ * - Unreached future minutes `(lastSlot + 1 .. totalSlots - 1)` stay blank on the right.
+ * - Existing points never stretch or shift as new minutes arrive.
+ */
+export function fitFixedSessionAreaViewport(
+  chart: Chart,
+  params: {
+    totalSlots: number;
+    lastSlot: number;
+    endInset?: number;
+  },
+): void {
+  const fit = () => {
+    try {
+      const dataLen = chart.getDataList().length;
+      if (dataLen === 0 || params.totalSlots <= 0) return;
+      const width = chart.getSize('candle_pane', 'main')?.width ?? 0;
+      if (width <= 0) return;
+
+      const totalSlots = Math.max(1, params.totalSlots);
+      const clampedLastSlot = Math.max(0, Math.min(totalSlots - 1, params.lastSlot));
+      const remainingSlots = Math.max(0, totalSlots - 1 - clampedLastSlot);
+      const endInset = remainingSlots === 0 ? Math.max(0, params.endInset ?? 0) : 0;
+      const barSpace = Math.min(
+        600,
+        Math.max(AREA_MIN_BAR_SPACE, (width - endInset) / totalSlots),
+      );
+      const offset = remainingSlots * barSpace + endInset;
+
+      chart.setLayoutOptions({
+        barSpaceLimit: { min: AREA_MIN_BAR_SPACE, max: 600 },
+      });
+      chart.setLeftMinVisibleBarCount(1);
+      chart.setBarSpace(barSpace);
+      chart.setOffsetRightDistance(offset);
+      resetChartYAxisAutoScale(chart);
+    } catch {
+      // Chart was disposed before the deferred refit ran.
+    }
+  };
+  fit();
+  if (typeof requestAnimationFrame !== 'function') return;
+  requestAnimationFrame(() => {
+    fit();
+    requestAnimationFrame(fit);
+  });
+}
+
+/** Undo the fixed-session area fit when the pane returns to candles/OHLC/plain line. */
+export function restoreCandleBarSpace(chart: Chart, barSpace = 8): void {
+  syncAreaSessionXAxis(chart, null);
+  chart.setLayoutOptions({ barSpaceLimit: { min: CANDLE_MIN_BAR_SPACE, max: 600 } });
+  chart.setLeftMinVisibleBarCount(2);
+  chart.setBarSpace(barSpace);
+}
+
 /** Fit the last `months` months of loaded data; returns false if history is too short. */
 export function applyTimeRangePreset(chart: Chart, months: number): boolean {
   const list = chart.getDataList();
@@ -793,6 +967,9 @@ function getWarmupWrappedBuiltinCalc(
 
 export function cleanupChartCustomRuntimes(chart: Chart): void {
   sessionBgRuntimeMap.delete(chart.id);
+  areaOverlayRuntimeMap.delete(chart.id);
+  areaXAxisRuntimeMap.delete(chart.id);
+  areaXAxisInstalledCharts.delete(chart.id);
   axisExtremesListeners.delete(chart.id);
   chartIndicatorWarmupMap.delete(chart.id);
   const prefix = `${chart.id}::`;
@@ -806,6 +983,322 @@ export function cleanupChartCustomRuntimes(chart: Chart): void {
       chartBuiltinCalcWrapperMap.delete(key);
     }
   }
+}
+
+export const AREA_OVERLAY_INDICATOR_ID = '__area_chart_overlay__';
+const AREA_OVERLAY_INDICATOR_NAME = 'ANTITRADE_AREA_OVERLAY';
+
+export interface AreaOverlayRuntimeConfig {
+  enabled: boolean;
+  instrument: Pick<Instrument, 'market' | 'symbol' | 'secid'>;
+  fallbackTimezone: string;
+  showVwap: boolean;
+  showHighLowMark: boolean;
+  baseline: { price: number; label: string } | null;
+  precision: number;
+  yAxisPosition: 'left' | 'right';
+  resolvedTheme: 'dark' | 'light';
+  axisFontSize?: number;
+  fontFamily?: string;
+}
+
+interface AreaOverlayRuntimeEntry extends AreaOverlayRuntimeConfig {
+  ticker?: string;
+  vwap: Array<number | null>;
+  dayKeys: string[];
+  lastDataSig: string;
+}
+
+const areaOverlayRuntimeMap = new Map<string, AreaOverlayRuntimeEntry>();
+
+function refreshAreaOverlayCache(
+  runtime: AreaOverlayRuntimeEntry,
+  dataList: readonly KLineData[],
+  ticker?: string,
+): void {
+  const resolvedTicker = ticker ?? runtime.ticker;
+  const sig = `${getDataListSignature(dataList, resolvedTicker)}:${runtime.instrument.market}:${runtime.fallbackTimezone}`;
+  if (sig === runtime.lastDataSig && runtime.vwap.length === dataList.length) {
+    return;
+  }
+  const candles: Candle[] = dataList.map((d) => ({
+    timestamp: d.timestamp,
+    open: d.open,
+    high: d.high,
+    low: d.low,
+    close: d.close,
+    volume: d.volume ?? 0,
+    turnover: d.turnover ?? 0,
+  }));
+  runtime.ticker = resolvedTicker;
+  runtime.vwap = computeIntradayVwapSeries(candles, runtime.instrument, runtime.fallbackTimezone);
+  runtime.dayKeys = candles.map((c) =>
+    getAreaTradingDayKey(c.timestamp, runtime.instrument, runtime.fallbackTimezone),
+  );
+  runtime.lastDataSig = sig;
+}
+
+function ensureAreaOverlayIndicatorRegistered(): string {
+  if (getSupportedIndicators().includes(AREA_OVERLAY_INDICATOR_NAME)) {
+    return AREA_OVERLAY_INDICATOR_NAME;
+  }
+
+  registerIndicator<Record<string, number | null>, unknown, unknown>({
+    name: AREA_OVERLAY_INDICATOR_NAME,
+    shortName: '',
+    series: 'normal',
+    shouldOhlc: false,
+    shouldFormatBigNumber: false,
+    zLevel: 10,
+    figures: [],
+    shouldUpdate: () => ({ calc: true, draw: true }),
+    calc: (dataList: KLineData[], indicator: Indicator<Record<string, number | null>>) => {
+      const chartId = extractChartIdFromSessionExtendData(indicator.extendData);
+      const runtime = chartId ? areaOverlayRuntimeMap.get(chartId) : undefined;
+      if (runtime?.enabled) {
+        refreshAreaOverlayCache(runtime, dataList, runtime.ticker);
+      }
+      return [];
+    },
+    draw: ({ ctx, chart, indicator, bounding, xAxis, yAxis }) => {
+      if (!indicator.visible) return true;
+      const chartId = extractChartIdFromSessionExtendData(indicator.extendData);
+      const runtime = chartId ? areaOverlayRuntimeMap.get(chartId) : undefined;
+      if (!runtime?.enabled) return true;
+
+      const dataList = chart.getDataList();
+      if (dataList.length === 0) return true;
+
+      refreshAreaOverlayCache(runtime, dataList, chart.getSymbol()?.ticker);
+
+      const visibleRange = chart.getVisibleRange();
+      const from = Math.max(0, Math.floor(visibleRange.from) - 1);
+      const to = Math.min(dataList.length - 1, Math.ceil(visibleRange.to) + 1);
+      if (from > to) return true;
+
+      const isDark = runtime.resolvedTheme === 'dark';
+      const labelFontSize = Math.max(11, runtime.axisFontSize ?? 11);
+      const labelFontFamily = runtime.fontFamily || APP_FONT_STACK.num;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(bounding.left, bounding.top, bounding.width, bounding.height);
+      ctx.clip();
+
+      // 1. Baseline reference dashed line + pill tag (spans full session width including blank future)
+      if (runtime.baseline && Number.isFinite(runtime.baseline.price)) {
+        const rawY = yAxis.convertToPixel(runtime.baseline.price);
+        if (
+          Number.isFinite(rawY) &&
+          rawY >= bounding.top - 2 &&
+          rawY <= bounding.top + bounding.height + 2
+        ) {
+          const y = Math.round(rawY) + 0.5;
+          ctx.save();
+          ctx.strokeStyle = isDark
+            ? 'rgba(161, 161, 170, 0.42)'
+            : 'rgba(100, 116, 139, 0.42)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(bounding.left, y);
+          ctx.lineTo(bounding.left + bounding.width, y);
+          ctx.stroke();
+
+          const tagText = `${runtime.baseline.label} ${runtime.baseline.price.toFixed(runtime.precision)}`;
+          ctx.font = `500 ${labelFontSize}px ${labelFontFamily}`;
+          const textW = ctx.measureText(tagText).width;
+          const pillW = textW + 10;
+          const pillH = labelFontSize + 6;
+          const pillX =
+            runtime.yAxisPosition === 'left'
+              ? bounding.left + bounding.width - pillW - 6
+              : bounding.left + 6;
+          const pillY = Math.max(
+            bounding.top + 4,
+            Math.min(bounding.top + bounding.height - pillH - 4, y - pillH / 2),
+          );
+          ctx.setLineDash([]);
+          ctx.fillStyle = isDark ? 'rgba(26, 26, 30, 0.9)' : 'rgba(255, 255, 255, 0.94)';
+          ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.14)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(pillX, pillY, pillW, pillH, 3);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = isDark ? '#b4b4ba' : '#4b5563';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(tagText, pillX + 5, pillY + pillH / 2 + 0.5);
+          ctx.restore();
+        }
+      }
+
+      // 2. Intraday VWAP average line
+      if (runtime.showVwap && runtime.vwap.length === dataList.length) {
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = isDark ? 'rgba(245, 180, 65, 0.85)' : 'rgba(217, 119, 6, 0.85)';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        let started = false;
+        let prevDayKey: string | null = null;
+        for (let i = from; i <= to; i++) {
+          const val = runtime.vwap[i];
+          const dKey = runtime.dayKeys[i];
+          if (val === null || !Number.isFinite(val)) {
+            started = false;
+            prevDayKey = dKey;
+            continue;
+          }
+          const x = xAxis.convertToPixel(i);
+          const y = yAxis.convertToPixel(val);
+          if (!started || (prevDayKey !== null && dKey !== prevDayKey)) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+          prevDayKey = dKey;
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 3. Viewport High / Low close markers
+      if (runtime.showHighLowMark) {
+        let maxIdx = -1;
+        let minIdx = -1;
+        let maxVal = -Infinity;
+        let minVal = Infinity;
+        for (let i = from; i <= to; i++) {
+          const c = dataList[i]?.close;
+          if (!Number.isFinite(c)) continue;
+          if (c > maxVal) {
+            maxVal = c;
+            maxIdx = i;
+          }
+          if (c < minVal) {
+            minVal = c;
+            minIdx = i;
+          }
+        }
+        const markerColor = isDark ? '#9c9ca0' : '#5a606d';
+        const drawExtremum = (idx: number, val: number, isHigh: boolean) => {
+          const x = xAxis.convertToPixel(idx);
+          const y = yAxis.convertToPixel(val);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+          ctx.save();
+          ctx.fillStyle = markerColor;
+          ctx.beginPath();
+          ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          const text = val.toFixed(runtime.precision);
+          ctx.font = `500 ${labelFontSize}px ${labelFontFamily}`;
+          const tw = ctx.measureText(text).width;
+          const clampedX = Math.max(
+            bounding.left + tw / 2 + 4,
+            Math.min(bounding.left + bounding.width - tw / 2 - 4, x),
+          );
+          ctx.textAlign = 'center';
+          if (isHigh) {
+            const ty = Math.max(bounding.top + labelFontSize + 3, y - 5);
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(text, clampedX, ty);
+          } else {
+            const ty = Math.min(bounding.top + bounding.height - labelFontSize - 4, y + 5);
+            ctx.textBaseline = 'top';
+            ctx.fillText(text, clampedX, ty);
+          }
+          ctx.restore();
+        };
+        if (maxIdx !== -1) drawExtremum(maxIdx, maxVal, true);
+        if (minIdx !== -1 && minIdx !== maxIdx) drawExtremum(minIdx, minVal, false);
+      }
+
+      ctx.restore();
+      return true;
+    },
+  });
+
+  return AREA_OVERLAY_INDICATOR_NAME;
+}
+
+export function syncAreaChartOverlay(
+  chart: Chart,
+  options: AreaOverlayRuntimeConfig,
+): void {
+  if (!options.enabled) {
+    areaOverlayRuntimeMap.delete(chart.id);
+    if (chart.getIndicators({ id: AREA_OVERLAY_INDICATOR_ID }).length > 0) {
+      chart.removeIndicator({ id: AREA_OVERLAY_INDICATOR_ID });
+    }
+    return;
+  }
+
+  const regName = ensureAreaOverlayIndicatorRegistered();
+  const prev = areaOverlayRuntimeMap.get(chart.id);
+  const ticker = chart.getSymbol()?.ticker;
+  const tickerChanged = prev !== undefined && prev.ticker !== ticker;
+  const next: AreaOverlayRuntimeEntry = {
+    ...options,
+    ticker,
+    vwap: tickerChanged ? [] : (prev?.vwap ?? []),
+    dayKeys: tickerChanged ? [] : (prev?.dayKeys ?? []),
+    lastDataSig: tickerChanged ? '' : (prev?.lastDataSig ?? ''),
+  };
+  refreshAreaOverlayCache(next, chart.getDataList(), ticker);
+  areaOverlayRuntimeMap.set(chart.id, next);
+
+  const extendData = JSON.stringify({
+    chartId: chart.id,
+    ticker: ticker ?? '',
+    theme: options.resolvedTheme,
+    showVwap: options.showVwap,
+    showHighLowMark: options.showHighLowMark,
+    baseline: options.baseline,
+    precision: options.precision,
+    yAxisPosition: options.yAxisPosition,
+    axisFontSize: options.axisFontSize,
+    fontFamily: options.fontFamily,
+  });
+
+  const exists = chart.getIndicators({ id: AREA_OVERLAY_INDICATOR_ID }).length > 0;
+  if (!exists) {
+    chart.createIndicator(
+      {
+        id: AREA_OVERLAY_INDICATOR_ID,
+        name: regName,
+        shortName: '',
+        paneId: 'candle_pane',
+        zLevel: 10,
+        visible: true,
+        extendData,
+        createTooltipDataSource: SUPPRESS_OVERLAY_TOOLTIP,
+      },
+      true,
+    );
+  } else {
+    chart.overrideIndicator({
+      id: AREA_OVERLAY_INDICATOR_ID,
+      name: regName,
+      zLevel: 10,
+      visible: true,
+      extendData,
+      createTooltipDataSource: SUPPRESS_OVERLAY_TOOLTIP,
+    });
+  }
+}
+
+export function getAreaChartVwapAtIndex(chart: Chart, dataIndex: number): number | null {
+  const runtime = areaOverlayRuntimeMap.get(chart.id);
+  if (!runtime?.enabled || !runtime.showVwap) return null;
+  const dataList = chart.getDataList();
+  refreshAreaOverlayCache(runtime, dataList, chart.getSymbol()?.ticker);
+  if (dataIndex < 0 || dataIndex >= runtime.vwap.length) return null;
+  const val = runtime.vwap[dataIndex];
+  return typeof val === 'number' && Number.isFinite(val) ? val : null;
 }
 
 export const US_SESSION_BG_INDICATOR_ID = '__us_session_bg__';
@@ -1789,6 +2282,7 @@ export function syncIndicatorsOnChart(
   for (const ind of existing) {
     if (
       ind.id === US_SESSION_BG_INDICATOR_ID ||
+      ind.id === AREA_OVERLAY_INDICATOR_ID ||
       ind.id === AXIS_EXTREMES_INDICATOR_ID
     ) {
       continue;

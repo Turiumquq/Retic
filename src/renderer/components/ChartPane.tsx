@@ -9,6 +9,7 @@ import {
 } from 'klinecharts';
 import {
   ArrowRightToLine,
+  ChevronLeft,
   ChevronRight,
   Maximize2,
   Minimize2,
@@ -29,13 +30,20 @@ import {
 } from './IndicatorIcons.js';
 import { useShallow } from 'zustand/react/shallow';
 import {
+  alignBarsToSessionTimeline,
+  buildIntradaySessionTimeline,
   classifyUsSession,
   doesBarMatchUsSessionFilter,
+  getAreaTradingDayKey,
   isCloseStampedRthOnlySeries,
   isIntradayTimeframe,
   isUsSessionInstrument,
+  resolveAreaBaseline,
+  resolveSlotIndexForTimestamp,
+  sliceBarsToTradingDay,
   US_SESSION_FILTER_OPTIONS,
   US_SESSION_LABELS,
+  type IntradaySessionTimeline,
   type UsSessionFilter,
   type UsTradingSession,
 } from '../../shared/sessionUtils.js';
@@ -47,7 +55,9 @@ import {
 } from '../../shared/indicatorLayoutUtils.js';
 import { formatTimeframeLabel } from '../../shared/timeframeUtils.js';
 import { formatBarCountdown, isMarketTradingAt } from '../../shared/marketHours.js';
-import type { Candle, ChartSlotState, IndicatorInstance } from '../../shared/types.js';
+import type { Candle, ChartSlotState, IndicatorInstance, Timeframe } from '../../shared/types.js';
+
+const AREA_CHART_TIMEFRAME: Timeframe = '1m';
 
 import {
   applyChartViewportSettings,
@@ -55,20 +65,26 @@ import {
   applySubPaneLayoutOnChart,
   applyTimeRangePreset,
   applyVisibleRangePreset,
+  AREA_SINGLE_DAY_RIGHT_OFFSET_PX,
   buildChartStyles,
   captureSubPaneHeights,
   cleanupChartCustomRuntimes,
   exportChartDrawings,
+  fitFixedSessionAreaViewport,
+  getAreaChartVwapAtIndex,
   getChartDrawingSnapshot,
   getIndicatorLegendValues,
   isChartYAxisAutoScale,
   measureSubPaneRects,
   removeInProgressDrawings,
   resetChartYAxisAutoScale,
+  restoreCandleBarSpace,
   restoreChartDrawings,
   setChartIndicatorWarmupBars,
   overlayRightClickedRecently,
   startInteractiveDrawing,
+  syncAreaChartOverlay,
+  syncAreaSessionXAxis,
   syncIndicatorsOnChart,
   syncAxisExtremes,
   syncUsSessionBackground,
@@ -136,12 +152,24 @@ interface HudBarInfo {
 
 export const ChartPane: React.FC<ChartPaneProps> = ({
   tabId,
-  slot,
+  slot: storedSlot,
   isActive,
   showActiveRing,
   canMaximize,
   isMaximized,
 }) => {
+  // Intraday area mode is fixed at 1m and hides main-pane overlay indicators
+  // (keeping its own prev-close baseline, VWAP line, and sub-pane indicators).
+  // The stored timeframe and indicators are left untouched when returning to candles/line.
+  const slot = useMemo(() => {
+    if (storedSlot.chartType !== 'area') return storedSlot;
+    return {
+      ...storedSlot,
+      timeframe: AREA_CHART_TIMEFRAME,
+      indicators: storedSlot.indicators.filter((ind) => ind.paneType === 'sub'),
+    };
+  }, [storedSlot]);
+
   const hostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
   const liveCbRef = useRef<((data: KLineData) => void) | null>(null);
@@ -207,15 +235,26 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const setActiveDrawingTool = useAppStore((s) => s.setActiveDrawingTool);
   const saveDrawingsForKey = useAppStore((s) => s.saveDrawingsForKey);
   const setSlotYAxisAuto = useAppStore((s) => s.setSlotYAxisAuto);
+  const setSlotAreaSessionFilter = useAppStore((s) => s.setSlotAreaSessionFilter);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setSlotTimeframe = useAppStore((s) => s.setSlotTimeframe);
   const showToast = useAppStore((s) => s.showToast);
+  const slotQuote = useAppStore((s) => s.quotes[slot.instrument.id]);
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [emptySessionNotice, setEmptySessionNotice] = useState<UsSessionFilter | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [dataRev, setDataRev] = useState(0);
+  const [areaDayOffset, setAreaDayOffset] = useState(0);
+  const [areaDayInfo, setAreaDayInfo] = useState<{
+    dayKey: string | null;
+    availableDays: string[];
+    dayOffset: number;
+    prevDayClose?: number;
+    sameDayRthClose?: number;
+    isLatestTradingDay?: boolean;
+  }>({ dayKey: null, availableDays: [], dayOffset: 0 });
   const [drawRestartSeq, setDrawRestartSeq] = useState(0);
   const [hudBar, setHudBar] = useState<HudBarInfo | null>(null);
   const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number } | null>(null);
@@ -264,13 +303,38 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const axisHighTagRef = useRef<HTMLDivElement | null>(null);
   const axisLowTagRef = useRef<HTMLDivElement | null>(null);
 
+  const isAreaChart = slot.chartType === 'area';
   const isUsSession = isUsSessionInstrument(slot.instrument);
   const isIntraday = isIntradayTimeframe(slot.timeframe);
   const isUsIntraday = isUsSession && isIntraday;
-  const effectiveSessionFilter: UsSessionFilter =
-    isUsIntraday && settings.usRegularHoursOnly ? 'regular' : 'all';
+  const areaSessionFilter: UsSessionFilter = isUsSession ? (slot.areaSessionFilter ?? 'all') : 'all';
+  const effectiveSessionFilter: UsSessionFilter = !isUsIntraday
+    ? 'all'
+    : isAreaChart
+      ? areaSessionFilter
+      : settings.usRegularHoursOnly
+        ? 'regular'
+        : 'all';
   const effectiveSessionFilterRef = useRef<UsSessionFilter>(effectiveSessionFilter);
   effectiveSessionFilterRef.current = effectiveSessionFilter;
+  const isAreaChartRef = useRef(isAreaChart);
+  isAreaChartRef.current = isAreaChart;
+  const areaEndInsetRef = useRef(AREA_SINGLE_DAY_RIGHT_OFFSET_PX);
+  const areaDayOffsetRef = useRef(areaDayOffset);
+  areaDayOffsetRef.current = areaDayOffset;
+  const areaDayInfoRef = useRef(areaDayInfo);
+  areaDayInfoRef.current = areaDayInfo;
+  const areaTimelineStateRef = useRef<{
+    timeline: IntradaySessionTimeline;
+    firstSlot: number;
+    lastSlot: number;
+    closeStamped: boolean;
+  } | null>(null);
+  const rawAreaBarsCacheRef = useRef<{
+    key: string;
+    bars: Candle[];
+    warmupByDay: Map<string, Candle[]>;
+  } | null>(null);
 
   const loadSeqRef = useRef(0);
   const emptyRetryRef = useRef<{
@@ -289,6 +353,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const prevPrecRef = useRef(effectivePrecision);
   const prevTfRef = useRef(slot.timeframe);
   const prevSessionFilterRef = useRef(effectiveSessionFilter);
+  const prevIsAreaChartRef = useRef(isAreaChart);
+  const prevAreaDayOffsetRef = useRef(areaDayOffset);
   const prevReloadNonceRef = useRef(reloadNonce);
   const lastScreenshotSeqRef = useRef(screenshotCommand?.seq ?? 0);
   const lastRangeSeqRef = useRef(rangePresetCommand?.seq ?? 0);
@@ -567,6 +633,84 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         }
         const curSlot = slotRef.current;
         const filter = effectiveSessionFilterRef.current;
+        if (isAreaChartRef.current) {
+          const curSettings = settingsRef.current;
+          const cache = rawAreaBarsCacheRef.current;
+          if (cache && cache.bars.length > 0) {
+            const lastIdx = cache.bars.length - 1;
+            if (cache.bars[lastIdx].timestamp === candle.timestamp) {
+              cache.bars[lastIdx] = candle;
+            } else if (candle.timestamp > cache.bars[lastIdx].timestamp) {
+              cache.bars.push(candle);
+            }
+          }
+          if (
+            isUsSessionInstrument(curSlot.instrument) &&
+            filter !== 'all' &&
+            !doesBarMatchUsSessionFilter(candle.timestamp, curSlot.timeframe, filter)
+          ) {
+            return;
+          }
+          if (areaDayOffsetRef.current > 0) return;
+          const activeDay = areaDayInfoRef.current.dayKey;
+          const tickDay = getAreaTradingDayKey(
+            candle.timestamp,
+            curSlot.instrument,
+            curSettings.timezone,
+          );
+          if (activeDay && tickDay !== activeDay) {
+            rawAreaBarsCacheRef.current = null;
+            setReloadNonce((n) => n + 1);
+            return;
+          }
+          const tlState = areaTimelineStateRef.current;
+          if (!tlState) {
+            liveCbRef.current(candle);
+            syncLastBarHud(chart);
+            setDataRev((n) => n + 1);
+            return;
+          }
+          const slotIdx = resolveSlotIndexForTimestamp(
+            candle.timestamp,
+            tlState.timeline,
+            tlState.closeStamped,
+          );
+          if (slotIdx < 0 || slotIdx >= tlState.timeline.totalSlots) return;
+          if (slotIdx < tlState.lastSlot) return;
+
+          const dataList = chart.getDataList();
+          const prevClose = dataList[dataList.length - 1]?.close ?? candle.close;
+          if (slotIdx > tlState.lastSlot) {
+            for (let gap = tlState.lastSlot + 1; gap < slotIdx; gap++) {
+              liveCbRef.current({
+                timestamp: tlState.timeline.slotTimestamps[gap],
+                open: prevClose,
+                high: prevClose,
+                low: prevClose,
+                close: prevClose,
+                volume: 0,
+              });
+            }
+            liveCbRef.current({
+              ...candle,
+              timestamp: tlState.timeline.slotTimestamps[slotIdx],
+            });
+            tlState.lastSlot = slotIdx;
+            fitFixedSessionAreaViewport(chart, {
+              totalSlots: tlState.timeline.totalSlots,
+              lastSlot: slotIdx,
+              endInset: areaEndInsetRef.current,
+            });
+          } else {
+            liveCbRef.current({
+              ...candle,
+              timestamp: tlState.timeline.slotTimestamps[slotIdx],
+            });
+          }
+          syncLastBarHud(chart);
+          setDataRev((n) => n + 1);
+          return;
+        }
         if (
           filter !== 'all' &&
           !doesBarMatchUsSessionFilter(candle.timestamp, curSlot.timeframe, filter)
@@ -583,7 +727,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       getBars: async ({ type, timestamp, callback }) => {
         const curSlot = slotRef.current;
         const curSettings = settingsRef.current;
-        if (type === 'backward') {
+        const isArea = isAreaChartRef.current;
+        if (type === 'backward' || (isArea && type === 'forward')) {
           callback([], { forward: false, backward: false });
           return;
         }
@@ -623,6 +768,201 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         }
 
         try {
+          if (isArea) {
+            const isUs = isUsSessionInstrument(curSlot.instrument);
+            const fetchLimit = isUs
+              ? 3000
+              : curSlot.instrument.market === 'CRYPTO'
+                ? 2000
+                : 1500;
+            const cacheKey = `${curSlot.instrument.id}|${curSlot.timeframe}|all|${curSettings.defaultFqt}|${curSettings.cryptoProvider}`;
+            let rawBars: Candle[];
+            if (rawAreaBarsCacheRef.current?.key === cacheKey) {
+              rawBars = rawAreaBarsCacheRef.current.bars;
+            } else {
+              rawBars = await window.tradingAPI.getKlines({
+                instrument: curSlot.instrument,
+                timeframe: curSlot.timeframe,
+                limit: fetchLimit,
+                fqt: curSettings.defaultFqt,
+                sessionFilter: 'all',
+              });
+              if (seq !== loadSeqRef.current) {
+                return;
+              }
+              if (rawBars.length > 0) {
+                rawAreaBarsCacheRef.current = {
+                  key: cacheKey,
+                  bars: rawBars,
+                  warmupByDay: new Map<string, Candle[]>(),
+                };
+              }
+            }
+
+            if (rawBars.length === 0) {
+              areaTimelineStateRef.current = null;
+              syncAreaSessionXAxis(chart, null);
+              setChartIndicatorWarmupBars(chart, []);
+              callback([], { forward: false, backward: false });
+              const retryKey = `area|${curSlot.instrument.id}|${filter}`;
+              const attempt =
+                emptyRetryRef.current.key === retryKey ? emptyRetryRef.current.count : 0;
+              const retryDelay = resolveEmptyInitRetryDelayMs(attempt, {
+                isLocal: curSlot.instrument.source === 'local',
+                hasSessionFilter: false,
+              });
+              if (retryDelay !== null) {
+                clearEmptyRetry();
+                emptyRetryRef.current.key = retryKey;
+                emptyRetryRef.current.count = attempt + 1;
+                setLoading(true);
+                setEmptySessionNotice(null);
+                emptyRetryRef.current.timer = setTimeout(() => {
+                  emptyRetryRef.current.timer = null;
+                  if (seq === loadSeqRef.current && chartRef.current === chart) {
+                    chart.resetData();
+                  }
+                }, retryDelay);
+              } else {
+                clearEmptyRetry();
+                setLoading(false);
+                if (curSlot.instrument.source !== 'local') {
+                  setErrorMsg('暂无分时数据');
+                }
+              }
+              syncLastBarHud(chart);
+              setDataRev((n) => n + 1);
+              return;
+            }
+
+            clearEmptyRetry();
+            emptyRetryRef.current.count = 0;
+
+            const sliced = sliceBarsToTradingDay(rawBars, curSlot.instrument, {
+              dayOffsetFromLatest: areaDayOffsetRef.current,
+              maxWarmupBars: 250,
+              timeframe: curSlot.timeframe,
+              sessionFilter: filter,
+              fallbackTimezone: curSettings.timezone,
+            });
+            const nextDayInfo = {
+              dayKey: sliced.dayKey,
+              availableDays: sliced.availableDays,
+              dayOffset: sliced.dayOffset,
+              prevDayClose: sliced.prevDayClose,
+              sameDayRthClose: sliced.sameDayRthClose,
+              isLatestTradingDay: sliced.isLatestTradingDay,
+            };
+            areaDayInfoRef.current = nextDayInfo;
+            setAreaDayInfo(nextDayInfo);
+
+            let warmupBars = sliced.warmupBars;
+            if (
+              warmupBars.length < 250 &&
+              sliced.bars.length > 0 &&
+              sliced.dayKey
+            ) {
+              const cachedWarmup = rawAreaBarsCacheRef.current?.warmupByDay.get(sliced.dayKey);
+              if (cachedWarmup !== undefined) {
+                warmupBars = cachedWarmup;
+              } else {
+                try {
+                  const continuousPrior = await window.tradingAPI.getKlines({
+                    instrument: curSlot.instrument,
+                    timeframe: curSlot.timeframe,
+                    limit: 250,
+                    endTime: sliced.bars[0].timestamp,
+                    fqt: curSettings.defaultFqt,
+                    sessionFilter: 'all',
+                  });
+                  if (seq !== loadSeqRef.current) {
+                    return;
+                  }
+                  const strictPrior = continuousPrior.filter(
+                    (b) => b.timestamp < sliced.bars[0].timestamp,
+                  );
+                  if (strictPrior.length > warmupBars.length) {
+                    warmupBars = strictPrior.slice(-250);
+                  }
+                  rawAreaBarsCacheRef.current?.warmupByDay.set(sliced.dayKey, warmupBars);
+                } catch {
+                  // Graceful fallback to sliced.warmupBars
+                }
+              }
+            }
+
+            if (sliced.bars.length === 0 || !sliced.dayKey) {
+              areaTimelineStateRef.current = null;
+              syncAreaSessionXAxis(chart, null);
+              setChartIndicatorWarmupBars(chart, []);
+              callback([], { forward: false, backward: false });
+              setLoading(false);
+              setEmptySessionNotice(filter !== 'all' ? filter : null);
+              syncLastBarHud(chart);
+              setDataRev((n) => n + 1);
+              return;
+            }
+
+            const timeline = buildIntradaySessionTimeline({
+              instrument: curSlot.instrument,
+              dayKey: sliced.dayKey,
+              sessionFilter: filter,
+              hasOvernightBars: sliced.hasOvernightBars,
+              hasExtendedBars: sliced.hasExtendedBars,
+              fallbackTimezone: curSettings.timezone,
+            });
+            const aligned = alignBarsToSessionTimeline(sliced.bars, timeline);
+            areaTimelineStateRef.current = {
+              timeline: aligned.timeline,
+              firstSlot: aligned.firstSlot,
+              lastSlot: aligned.lastSlot,
+              closeStamped: aligned.closeStamped,
+            };
+
+            setChartIndicatorWarmupBars(chart, warmupBars);
+            syncAreaSessionXAxis(chart, {
+              timeline: aligned.timeline,
+              displayTimezone: curSettings.timezone,
+            });
+            callback(aligned.bars, { forward: false, backward: false });
+            setLoading(false);
+            setErrorMsg(null);
+            setEmptySessionNotice(null);
+            syncLastBarHud(chart);
+            setDataRev((n) => n + 1);
+
+            if (aligned.bars.length > 0) {
+              const targetTotal = aligned.totalSlots;
+              const targetLast = aligned.lastSlot;
+              requestAnimationFrame(() => {
+                if (chartRef.current === chart && isAreaChartRef.current) {
+                  fitFixedSessionAreaViewport(chart, {
+                    totalSlots: targetTotal,
+                    lastSlot: targetLast,
+                    endInset: areaEndInsetRef.current,
+                  });
+                  syncYAxisAutoState();
+                }
+              });
+            }
+
+            const drawKey = getDrawingKey(curSlot);
+            const saved = drawingsRef.current[drawKey] ?? [];
+            restoreChartDrawings(chart, saved, stableDrawingCallbacks, {
+              lock: drawingsLockedRef.current,
+              visible: drawingsVisibleRef.current,
+            });
+            return;
+          }
+
+          if (type === 'init') {
+            areaTimelineStateRef.current = null;
+            syncAreaSessionXAxis(chart, null);
+            const emptyInfo = { dayKey: null, availableDays: [], dayOffset: 0 };
+            areaDayInfoRef.current = emptyInfo;
+            setAreaDayInfo(emptyInfo);
+          }
+
           const initLimit = 500;
           const fetchBars = () =>
             window.tradingAPI.getKlines({
@@ -745,7 +1085,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           curSlot.instrument,
           curSlot.timeframe,
           settingsRef.current.defaultFqt,
-          effectiveSessionFilterRef.current,
+          isAreaChartRef.current ? 'all' : effectiveSessionFilterRef.current,
         );
       },
       unsubscribeBar: () => {
@@ -794,6 +1134,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       enabled:
         isUsSessionInstrument(inst) &&
         isIntradayTimeframe(slotRef.current.timeframe) &&
+        slotRef.current.chartType !== 'area' &&
         settingsRef.current.showUsExtendedHoursBg !== false &&
         effectiveSessionFilterRef.current === 'all',
       resolvedTheme: resolvedThemeRef.current,
@@ -835,12 +1176,16 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       placeAxisTag(axisLowTagRef.current, extremes.low, extremes);
     });
 
-    // Under the last-price tag: time left in the bar while the market trades.
+    // Under the last-price tag: time left in the bar while the market trades; hidden on past area days.
     chart.setFormatter({
       formatExtendText: ({ data }) => {
         if (!data) return '';
+        if (isAreaChartRef.current && areaDayOffsetRef.current > 0) return '';
         const cur = slotRef.current;
-        const regularOnly = Boolean(settingsRef.current.usRegularHoursOnly);
+        const regularOnly =
+          cur.chartType === 'area'
+            ? effectiveSessionFilterRef.current === 'regular'
+            : Boolean(settingsRef.current.usRegularHoursOnly);
         const now = Date.now();
         const trading = isMarketTradingAt(cur.instrument, now, { usRegularOnly: regularOnly });
         if (trading === false) return '';
@@ -849,9 +1194,28 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     });
 
     let lastContainerHeight = el.clientHeight;
+    let lastContainerWidth = el.clientWidth;
     const ro = new ResizeObserver(() => {
       chart.resize();
       const nextHeight = el.clientHeight;
+      const nextWidth = el.clientWidth;
+      if (
+        isAreaChartRef.current &&
+        nextWidth > 0 &&
+        Math.abs(nextWidth - lastContainerWidth) >= 2
+      ) {
+        lastContainerWidth = nextWidth;
+        const tlState = areaTimelineStateRef.current;
+        if (tlState && chart.getDataList().length > 0) {
+          fitFixedSessionAreaViewport(chart, {
+            totalSlots: tlState.timeline.totalSlots,
+            lastSlot: tlState.lastSlot,
+            endInset: areaEndInsetRef.current,
+          });
+        }
+      } else if (nextWidth > 0) {
+        lastContainerWidth = nextWidth;
+      }
       if (
         nextHeight > 0 &&
         Math.abs(nextHeight - lastContainerHeight) >= 2 &&
@@ -901,12 +1265,50 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     };
   }, [subId]);
 
-  // Re-checked every 30s so a session close hides the bar countdown.
+  const chartDataList = (() => {
+    void dataRev;
+    return chartRef.current?.getDataList() ?? [];
+  })();
+
+  const areaBaseline = isAreaChart
+    ? resolveAreaBaseline(chartDataList, {
+        instrument: slot.instrument,
+        sessionFilter: effectiveSessionFilter,
+        fallbackTimezone: settings.timezone,
+        prevDayClose: areaDayInfo.prevDayClose,
+        sameDayRthClose: areaDayInfo.sameDayRthClose,
+        quotePrevClose: areaDayInfo.isLatestTradingDay ? slotQuote?.prevClose : undefined,
+      })
+    : null;
+
+  const areaTrend: 'up' | 'down' | 'neutral' = (() => {
+    if (!isAreaChart || chartDataList.length === 0) return 'neutral';
+    const latest = chartDataList[chartDataList.length - 1]?.close;
+    const refPrice = areaBaseline?.price ?? chartDataList[0]?.open;
+    if (!Number.isFinite(latest) || !Number.isFinite(refPrice)) return 'neutral';
+    if (latest > refPrice) return 'up';
+    if (latest < refPrice) return 'down';
+    return 'neutral';
+  })();
+
+  // Re-checked every 30s so a session close hides the bar countdown and live pulsing dot.
   const [clockMs, setClockMs] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setClockMs(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, []);
+
+  const areaLive = (() => {
+    if (!isAreaChart) return false;
+    if (areaDayInfo.dayOffset !== 0 || !areaDayInfo.dayKey) return false;
+    const nowDayKey = getAreaTradingDayKey(clockMs, slot.instrument, settings.timezone);
+    if (nowDayKey !== areaDayInfo.dayKey) return false;
+    if (isUsSession && effectiveSessionFilter !== 'all') {
+      return doesBarMatchUsSessionFilter(clockMs, AREA_CHART_TIMEFRAME, effectiveSessionFilter);
+    }
+    return isMarketTradingAt(slot.instrument, clockMs, { usRegularOnly: false }) !== false;
+  })();
+  areaEndInsetRef.current = areaLive ? AREA_SINGLE_DAY_RIGHT_OFFSET_PX : 0;
 
   // Mirrors the formatExtendText rule set up with the chart, so the price tag knows
   // whether to join with the countdown row underneath.
@@ -914,8 +1316,11 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     settings.showLastPriceLine &&
     settings.showBarCountdown !== false &&
     formatBarCountdown(slot.timeframe, clockMs, clockMs) !== null &&
+    !(isAreaChart && areaDayOffset > 0) &&
     isMarketTradingAt(slot.instrument, clockMs, {
-      usRegularOnly: Boolean(settings.usRegularHoursOnly),
+      usRegularOnly: isAreaChart
+        ? effectiveSessionFilter === 'regular'
+        : Boolean(settings.usRegularHoursOnly),
     }) !== false;
 
   // Apply chart styles dynamically without destroying chart data
@@ -929,9 +1334,70 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         slot.chartType,
         countdownShown,
         resolveActiveChartOverrides(loadThemeLabState(), resolvedTheme),
+        isAreaChart ? { trend: areaTrend, live: areaLive } : undefined,
       ),
     );
-  }, [settings, resolvedTheme, slot.chartType, countdownShown, themeLabRev]);
+  }, [
+    settings,
+    resolvedTheme,
+    slot.chartType,
+    countdownShown,
+    themeLabRev,
+    isAreaChart,
+    areaTrend,
+    areaLive,
+  ]);
+
+  // Fixed-session area mode locks zoom and horizontal scrolling so the full trading
+  // session stays mapped edge-to-edge and unreached time remains blank on the right.
+  useEffect(() => {
+    chartRef.current?.setZoomEnabled(!isAreaChart);
+    chartRef.current?.setScrollEnabled(!isAreaChart);
+  }, [isAreaChart]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const tlState = areaTimelineStateRef.current;
+    if (!chart || !isAreaChart || !tlState || chart.getDataList().length === 0) return;
+    fitFixedSessionAreaViewport(chart, {
+      totalSlots: tlState.timeline.totalSlots,
+      lastSlot: tlState.lastSlot,
+      endInset: areaEndInsetRef.current,
+    });
+  }, [areaLive, isAreaChart]);
+
+  // Sync area-chart overlay (baseline reference, intraday VWAP, high/low close markers)
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const labOverrides = resolveActiveChartOverrides(loadThemeLabState(), resolvedTheme);
+    syncAreaChartOverlay(chart, {
+      enabled: isAreaChart,
+      instrument: slot.instrument,
+      fallbackTimezone: settings.timezone,
+      showVwap: settings.areaShowVwap !== false,
+      showHighLowMark: settings.showHighLowMark,
+      baseline: areaBaseline,
+      precision: effectivePrecision,
+      yAxisPosition: settings.yAxisPosition,
+      resolvedTheme,
+      axisFontSize: labOverrides?.axisTextSize,
+      fontFamily: labOverrides?.fontFamily,
+    });
+  }, [
+    isAreaChart,
+    slot.instrument,
+    settings.timezone,
+    settings.areaShowVwap,
+    settings.showHighLowMark,
+    settings.yAxisPosition,
+    areaBaseline?.price,
+    areaBaseline?.label,
+    effectivePrecision,
+    resolvedTheme,
+    themeLabRev,
+    dataRev,
+  ]);
 
   const activeIndicators = useMemo(
     () => slot.indicators.filter((ind) => isIndicatorVisibleOnTimeframe(ind, slot.timeframe)),
@@ -951,9 +1417,23 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       chart,
       settings,
       slot.yAxisMode ?? 'normal',
-      undefined,
+      isAreaChart ? AREA_SINGLE_DAY_RIGHT_OFFSET_PX : undefined,
       hasOverlayVolume,
     );
+    if (isAreaChart && areaTimelineStateRef.current) {
+      const tlState = areaTimelineStateRef.current;
+      syncAreaSessionXAxis(chart, {
+        timeline: tlState.timeline,
+        displayTimezone: settings.timezone,
+      });
+      if (chart.getDataList().length > 0) {
+        fitFixedSessionAreaViewport(chart, {
+          totalSlots: tlState.timeline.totalSlots,
+          lastSlot: tlState.lastSlot,
+          endInset: areaEndInsetRef.current,
+        });
+      }
+    }
     syncSubPaneRects();
     requestAnimationFrame(() => syncSubPaneRects());
   }, [
@@ -961,6 +1441,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     settings.rightOffsetPx,
     settings.timezone,
     slot.yAxisMode,
+    isAreaChart,
     hasOverlayVolume,
   ]);
 
@@ -976,6 +1457,18 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       return;
     }
     lastRangeSeqRef.current = rangePresetCommand.seq;
+    if (isAreaChartRef.current) {
+      const tlState = areaTimelineStateRef.current;
+      if (tlState && chart.getDataList().length > 0) {
+        fitFixedSessionAreaViewport(chart, {
+          totalSlots: tlState.timeline.totalSlots,
+          lastSlot: tlState.lastSlot,
+          endInset: areaEndInsetRef.current,
+        });
+      }
+      syncYAxisAutoState();
+      return;
+    }
     const { months } = rangePresetCommand;
     if (months) {
       const covered = applyTimeRangePreset(chart, months);
@@ -1030,7 +1523,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       });
   }, [screenshotCommand, slot.slotId, showToast]);
 
-  // Sync symbol, precision, timeframe, session filter, or forced reload
+  // Sync symbol, precision, timeframe, session filter, area single-day mode, day offset, or forced reload
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -1038,11 +1531,15 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     const precChanged = prevPrecRef.current !== effectivePrecision;
     const tfChanged = prevTfRef.current !== slot.timeframe;
     const filterChanged = prevSessionFilterRef.current !== effectiveSessionFilter;
+    const areaModeChanged = prevIsAreaChartRef.current !== isAreaChart;
+    const dayOffsetChanged = prevAreaDayOffsetRef.current !== areaDayOffset;
     const reloadTriggered = prevReloadNonceRef.current !== reloadNonce;
     prevInstIdRef.current = slot.instrument.id;
     prevPrecRef.current = effectivePrecision;
     prevTfRef.current = slot.timeframe;
     prevSessionFilterRef.current = effectiveSessionFilter;
+    prevIsAreaChartRef.current = isAreaChart;
+    prevAreaDayOffsetRef.current = areaDayOffset;
     prevReloadNonceRef.current = reloadNonce;
 
     if (
@@ -1050,13 +1547,15 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       !precChanged &&
       !tfChanged &&
       !filterChanged &&
+      !areaModeChanged &&
+      !dayOffsetChanged &&
       !reloadTriggered
     ) {
       return;
     }
 
     if (
-      (instChanged || tfChanged || filterChanged) &&
+      (instChanged || tfChanged || filterChanged || areaModeChanged) &&
       (replayDataRef.current || replayUiRef.current)
     ) {
       replayDataRef.current = null;
@@ -1065,11 +1564,24 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       if (useAppStore.getState().replaySlotId === slot.slotId) setReplaySlotId(null);
     }
 
-    if (instChanged || tfChanged || filterChanged || reloadTriggered) {
+    if (instChanged || tfChanged || filterChanged || areaModeChanged || reloadTriggered) {
       clearEmptyRetry();
       emptyRetryRef.current.count = 0;
     }
-    if (instChanged || tfChanged || filterChanged) {
+    if (instChanged || tfChanged || filterChanged || areaModeChanged) {
+      if (instChanged || tfChanged || areaModeChanged) {
+        rawAreaBarsCacheRef.current = null;
+      }
+      if (areaModeChanged && !isAreaChart) {
+        areaTimelineStateRef.current = null;
+        restoreCandleBarSpace(chart);
+        chart.setOffsetRightDistance(settingsRef.current.rightOffsetPx);
+      }
+      if (areaDayOffsetRef.current !== 0) {
+        areaDayOffsetRef.current = 0;
+        prevAreaDayOffsetRef.current = 0;
+        setAreaDayOffset(0);
+      }
       setSelectedOverlayId(null);
       setEditingOverlayId(null);
       setHoverTooltip(null);
@@ -1078,6 +1590,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         resetChartYAxisAutoScale(chart);
         syncYAxisAutoState();
       }
+    } else if (reloadTriggered) {
+      rawAreaBarsCacheRef.current = null;
     }
 
     if (instChanged || precChanged) {
@@ -1095,7 +1609,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     if (
       !instChanged &&
       !tfChanged &&
-      (filterChanged || reloadTriggered)
+      (filterChanged || areaModeChanged || dayOffsetChanged || reloadTriggered)
     ) {
       chart.resetData();
     }
@@ -1106,6 +1620,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     effectivePrecision,
     slot.timeframe,
     effectiveSessionFilter,
+    isAreaChart,
+    areaDayOffset,
     reloadNonce,
   ]);
 
@@ -1159,6 +1675,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
   const shouldShowSessionBg =
     isUsIntraday &&
+    !isAreaChart &&
     settings.showUsExtendedHoursBg !== false &&
     effectiveSessionFilter === 'all';
 
@@ -1516,7 +2033,22 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     }
     return s;
   };
-  const hudSession = hudBar ? resolveBarSession(hudBar.timestamp) : null;
+  const hudSession = hudBar && !isAreaChart ? resolveBarSession(hudBar.timestamp) : null;
+  const hudVwap =
+    chartRef.current && isAreaChart && settings.areaShowVwap !== false && hudBar
+      ? getAreaChartVwapAtIndex(chartRef.current, hudBar.dataIndex)
+      : null;
+  const hudRefPrice =
+    isAreaChart && areaBaseline ? areaBaseline.price : (hudBar?.prevClose ?? 0);
+  const hudDiff = hudBar ? hudBar.close - hudRefPrice : 0;
+  const hudDiffPct = hudRefPrice > 0 ? (hudDiff / hudRefPrice) * 100 : 0;
+  const areaBarColor = !hudBar
+    ? 'var(--text-secondary)'
+    : hudDiff > 0
+      ? 'var(--up-color)'
+      : hudDiff < 0
+        ? 'var(--down-color)'
+        : 'var(--text-primary)';
   const rthOnly = Boolean(settings.usRegularHoursOnly);
   const canvasMenuNodes: ContextMenuNode[] = [
     {
@@ -1660,7 +2192,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           // A drawing already used this right-click (cancel / delete), or a tool is armed.
           if (overlayRightClickedRecently() || replay) return;
           if ((e.target as HTMLElement).closest('button, input, .chart-hud')) return;
-          if (!isUsSession) return;
+          if (!isUsSession || isAreaChart) return;
           setCanvasMenu({ x: e.clientX, y: e.clientY });
         }}
         onMouseLeave={() => {
@@ -1788,7 +2320,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           <div className="chart-watermark">
             <div className="chart-watermark-symbol mono">{slot.instrument.symbol}</div>
             <div className="chart-watermark-sub">
-              {slot.instrument.name} · {formatTimeframeLabel(slot.timeframe)}
+              {slot.instrument.name} · {isAreaChart ? '分时' : formatTimeframeLabel(slot.timeframe)}
             </div>
           </div>
         )}
@@ -1826,18 +2358,20 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               自动适配
             </button>
           )}
-          <button
-            type="button"
-            className="chart-scroll-latest"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              chartRef.current?.scrollToRealTime(180);
-            }}
-            data-tip="回到最新 K 线"
-          >
-            <ArrowRightToLine size={13} />
-          </button>
+          {!isAreaChart && (
+            <button
+              type="button"
+              className="chart-scroll-latest"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                chartRef.current?.scrollToRealTime(180);
+              }}
+              data-tip="回到最新 K 线"
+            >
+              <ArrowRightToLine size={13} />
+            </button>
+          )}
         </div>
 
         <div ref={axisHighTagRef} className="axis-extreme-tag" aria-hidden="true" />
@@ -1850,10 +2384,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               {slot.instrument.name}
             </strong>
             <span className="mono" style={{ fontSize: 'var(--axis-font-size)', color: 'var(--text-muted)' }}>
-              {slot.instrument.symbol} · {formatTimeframeLabel(slot.timeframe)}
+              {slot.instrument.symbol} · {isAreaChart ? '分时' : formatTimeframeLabel(slot.timeframe)}
             </span>
             <FeedStatusDot instrument={slot.instrument} />
-            {effectiveSessionFilter === 'regular' && (
+            {!isAreaChart && effectiveSessionFilter === 'regular' && (
               <span className="hud-rth-hint">仅常规时段</span>
             )}
 
@@ -1867,7 +2401,29 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                     {US_SESSION_LABELS[hudSession]}
                   </span>
                 )}
-                {(
+                {isAreaChart ? (
+                  <>
+                    <span>
+                      价{' '}
+                      <span style={{ color: areaBarColor, fontWeight: 600 }}>
+                        {hudBar.close.toFixed(effectivePrecision)}
+                      </span>
+                    </span>
+                    <span style={{ color: areaBarColor, fontWeight: 600 }}>
+                      {hudDiff >= 0 ? '+' : ''}
+                      {hudDiff.toFixed(effectivePrecision)} ({hudDiffPct >= 0 ? '+' : ''}
+                      {hudDiffPct.toFixed(2)}%)
+                    </span>
+                    {hudVwap !== null && (
+                      <span style={{ color: '#e5a93b' }}>
+                        均 {hudVwap.toFixed(effectivePrecision)}
+                      </span>
+                    )}
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      量 {formatVolumeCompact(hudBar.volume)}
+                    </span>
+                  </>
+                ) : (
                   <>
                     <span>
                       开 <span style={{ color: barColor }}>{hudBar.open.toFixed(effectivePrecision)}</span>
@@ -1893,6 +2449,79 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               </div>
             )}
           </div>
+
+          {isAreaChart && (
+            <div
+              className="area-session-bar"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              {isUsSession && (
+                <div className="area-session-tabs" role="tablist" aria-label="分时图美股时段">
+                  {US_SESSION_FILTER_OPTIONS.map((opt) => {
+                    const active = areaSessionFilter === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        className={`area-session-btn ${opt.value} ${active ? 'active' : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSlotAreaSessionFilter(slot.slotId, opt.value);
+                        }}
+                      >
+                        <span className="area-session-dot" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {areaDayInfo.dayKey && (
+                <div className="area-day-nav" aria-label="切换交易日">
+                  <button
+                    type="button"
+                    className="area-day-nav-btn"
+                    aria-label="上一交易日"
+                    disabled={areaDayInfo.dayOffset >= areaDayInfo.availableDays.length - 1}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setAreaDayOffset(areaDayInfo.dayOffset + 1);
+                    }}
+                  >
+                    <ChevronLeft size={12} />
+                  </button>
+                  <span className="area-day-label mono">{areaDayInfo.dayKey}</span>
+                  <button
+                    type="button"
+                    className="area-day-nav-btn"
+                    aria-label="下一交易日"
+                    disabled={areaDayInfo.dayOffset <= 0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setAreaDayOffset(Math.max(0, areaDayInfo.dayOffset - 1));
+                    }}
+                  >
+                    <ChevronRight size={12} />
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                className={`area-vwap-btn ${settings.areaShowVwap !== false ? 'active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateSettings({ areaShowVwap: settings.areaShowVwap === false });
+                }}
+              >
+                <span className="area-vwap-swatch" />
+                <span>均价线</span>
+              </button>
+            </div>
+          )}
 
           {overlayIndicators.length > 0 && (
             <button
@@ -2122,7 +2751,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                   : diff < 0
                     ? 'var(--down-color)'
                     : 'var(--text-primary)';
-              const hoverSession = resolveBarSession(b.timestamp);
+              const hoverSession = isAreaChart ? null : resolveBarSession(b.timestamp);
               return (
                 <>
                   <div className="kline-tooltip-time mono">
@@ -2246,10 +2875,28 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               type="button"
               className="tb-btn tb-btn-primary"
               style={{ height: 22, padding: '0 8px' }}
-              onClick={() => updateSettings({ usRegularHoursOnly: false })}
+              onClick={() => {
+                if (isAreaChart) {
+                  setSlotAreaSessionFilter(slot.slotId, 'all');
+                } else {
+                  updateSettings({ usRegularHoursOnly: false });
+                }
+              }}
             >
               切回全天
             </button>
+            {isAreaChart && emptySessionNotice !== 'regular' && (
+              <button
+                type="button"
+                className="tb-btn tb-btn-soft"
+                style={{ height: 22, padding: '0 8px' }}
+                onClick={() => {
+                  setSlotAreaSessionFilter(slot.slotId, 'regular');
+                }}
+              >
+                查看盘中
+              </button>
+            )}
           </div>
         )}
       </div>

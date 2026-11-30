@@ -102,6 +102,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   animationsEnabled: true,
   showUsExtendedHoursBg: true,
   usRegularHoursOnly: false,
+  areaShowVwap: true,
   volumeDisplayMode: 'sub',
 };
 

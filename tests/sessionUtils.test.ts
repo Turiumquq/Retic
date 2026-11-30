@@ -3,13 +3,18 @@ import assert from 'node:assert/strict';
 import { DEFAULT_SETTINGS } from '../src/shared/defaults.js';
 import {
   aggregateUsRthCandles,
+  alignBarsToSessionTimeline,
+  buildIntradaySessionTimeline,
   canResampleUsRthFrom30m,
   classifyUsSeriesSessions,
   classifyUsSession,
+  computeIntradayVwapSeries,
   filterCandlesByUsSession,
   filterUsRegularCandles,
   isIntradayTimeframe,
   isUsSessionInstrument,
+  resolveAreaBaseline,
+  sliceBarsToTradingDay,
 } from '../src/shared/sessionUtils.js';
 import type { Candle } from '../src/shared/types.js';
 
@@ -255,12 +260,22 @@ describe('US Session Utilities & Line Chart Styles', () => {
       assert.equal(lineStyle.candle?.area?.backgroundColor, 'rgba(0, 0, 0, 0)');
       assert.equal(lineStyle.candle?.area?.point?.show, false);
 
-      const areaStyle = buildChartStyles(DEFAULT_SETTINGS, 'dark', 'area');
-      assert.equal(areaStyle.candle?.type, 'area');
-      assert.equal(areaStyle.candle?.area?.smooth, true);
-      assert.ok(Array.isArray(areaStyle.candle?.area?.backgroundColor));
-      assert.equal(areaStyle.candle?.area?.point?.show, true);
-      assert.equal(areaStyle.candle?.area?.lineColor, lineStyle.candle?.area?.lineColor);
+      const areaUpStyle = buildChartStyles(DEFAULT_SETTINGS, 'dark', 'area', false, undefined, {
+        trend: 'up',
+        live: true,
+      });
+      assert.equal(areaUpStyle.candle?.type, 'area');
+      assert.equal(areaUpStyle.candle?.area?.smooth, false);
+      assert.ok(Array.isArray(areaUpStyle.candle?.area?.backgroundColor));
+      assert.equal(areaUpStyle.candle?.area?.point?.show, true);
+      assert.notEqual(areaUpStyle.candle?.area?.lineColor, lineStyle.candle?.area?.lineColor);
+
+      const areaClosedStyle = buildChartStyles(DEFAULT_SETTINGS, 'dark', 'area', false, undefined, {
+        trend: 'down',
+        live: false,
+      });
+      assert.equal(areaClosedStyle.candle?.area?.point?.show, false);
+      assert.notEqual(areaClosedStyle.candle?.area?.lineColor, areaUpStyle.candle?.area?.lineColor);
 
       const mockChart = { id: 'test-warmup-chart' };
 
@@ -349,5 +364,175 @@ describe('US Session Utilities & Line Chart Styles', () => {
         g.window = prevWindow;
       }
     }
+  });
+
+  it('builds fixed-width session timelines across US, CN_A, HK, and CRYPTO markets', () => {
+    const usInst = { market: 'US' as const, symbol: 'NVDA', secid: '105.NVDA' };
+    assert.equal(
+      buildIntradaySessionTimeline({ instrument: usInst, dayKey: '2026-07-15', sessionFilter: 'pre' }).totalSlots,
+      330,
+    );
+    assert.equal(
+      buildIntradaySessionTimeline({ instrument: usInst, dayKey: '2026-07-15', sessionFilter: 'regular' }).totalSlots,
+      390,
+    );
+    assert.equal(
+      buildIntradaySessionTimeline({ instrument: usInst, dayKey: '2026-07-15', sessionFilter: 'post' }).totalSlots,
+      240,
+    );
+    assert.equal(
+      buildIntradaySessionTimeline({ instrument: usInst, dayKey: '2026-07-15', sessionFilter: 'overnight' }).totalSlots,
+      480,
+    );
+    assert.equal(
+      buildIntradaySessionTimeline({
+        instrument: usInst,
+        dayKey: '2026-07-15',
+        sessionFilter: 'all',
+        hasOvernightBars: true,
+        hasExtendedBars: true,
+      }).totalSlots,
+      1440,
+    );
+    assert.equal(
+      buildIntradaySessionTimeline({
+        instrument: usInst,
+        dayKey: '2026-07-15',
+        sessionFilter: 'all',
+        hasOvernightBars: false,
+        hasExtendedBars: true,
+      }).totalSlots,
+      960,
+    );
+
+    const cnTl = buildIntradaySessionTimeline({
+      instrument: { market: 'CN_A', symbol: '600519', secid: '1.600519' },
+      dayKey: '2026-11-30',
+    });
+    assert.equal(cnTl.totalSlots, 240);
+    assert.ok(cnTl.anchorTicks.some((t) => t.slotIndex === 120 && t.secondaryTimestamp !== undefined));
+
+    const hkTl = buildIntradaySessionTimeline({
+      instrument: { market: 'HK', symbol: '00700', secid: '116.00700' },
+      dayKey: '2026-11-30',
+    });
+    assert.equal(hkTl.totalSlots, 330);
+    assert.ok(hkTl.anchorTicks.some((t) => t.slotIndex === 150 && t.secondaryTimestamp !== undefined));
+
+    const cryptoTl = buildIntradaySessionTimeline({
+      instrument: { market: 'CRYPTO', symbol: 'BTCUSDT' },
+      dayKey: '2026-11-30',
+    });
+    assert.equal(cryptoTl.totalSlots, 1440);
+  });
+
+  it('aligns partial, delayed, sparse, and close-stamped sessions onto fixed timelines without stretching', () => {
+    const usInst = { market: 'US' as const, symbol: 'NVDA', secid: '105.NVDA' };
+
+    // Partial US RTH session: 09:30..10:59 (90 bars out of 390 -> 300 slots blank on the right)
+    const rthTl = buildIntradaySessionTimeline({
+      instrument: usInst,
+      dayKey: '2026-07-15',
+      sessionFilter: 'regular',
+    });
+    const partialBars: Candle[] = Array.from({ length: 90 }, (_, i) => ({
+      timestamp: etEdt('2026-07-15T09:30:00') + i * 60_000,
+      open: 150 + i * 0.1,
+      high: 150.5 + i * 0.1,
+      low: 149.5 + i * 0.1,
+      close: 150.2 + i * 0.1,
+      volume: 1000,
+    }));
+    const alignedRth = alignBarsToSessionTimeline(partialBars, rthTl);
+    assert.equal(alignedRth.firstSlot, 0);
+    assert.equal(alignedRth.lastSlot, 89);
+    assert.equal(alignedRth.totalSlots, 390);
+    assert.equal(alignedRth.bars.length, 90);
+
+    // Delayed + sparse US pre-market: trades at 04:10 and 04:13 -> firstSlot=10, lastSlot=13, 2 interior flat gaps
+    const preTl = buildIntradaySessionTimeline({
+      instrument: usInst,
+      dayKey: '2026-07-15',
+      sessionFilter: 'pre',
+    });
+    const sparsePre: Candle[] = [
+      { timestamp: etEdt('2026-07-15T04:10:00'), open: 100, high: 101, low: 99, close: 100.5, volume: 500 },
+      { timestamp: etEdt('2026-07-15T04:13:00'), open: 101, high: 102, low: 100.5, close: 101.5, volume: 300 },
+    ];
+    const alignedPre = alignBarsToSessionTimeline(sparsePre, preTl);
+    assert.equal(alignedPre.firstSlot, 10);
+    assert.equal(alignedPre.lastSlot, 13);
+    assert.equal(alignedPre.bars.length, 4);
+    assert.equal(alignedPre.bars[1].close, 100.5);
+    assert.equal(alignedPre.bars[1].volume, 0);
+    assert.equal(alignedPre.bars[2].volume, 0);
+    assert.equal(alignedPre.bars[3].close, 101.5);
+
+    // Zero-volume interior gap bars must not skew intraday VWAP
+    const vwap = computeIntradayVwapSeries(alignedPre.bars, usInst);
+    assert.equal(vwap[1], vwap[0]);
+    assert.equal(vwap[2], vwap[0]);
+
+    // Close-stamped CN_A feed (09:31..11:30, 13:01..15:00) aligns cleanly to all 240 slots [0..239]
+    const cnInst = { market: 'CN_A' as const, symbol: '600519', secid: '1.600519' };
+    const cnTl = buildIntradaySessionTimeline({ instrument: cnInst, dayKey: '2026-11-30' });
+    const cnCloseStamped: Candle[] = [];
+    for (let i = 1; i <= 120; i++) {
+      cnCloseStamped.push({
+        timestamp: Date.parse('2026-11-30T09:30:00+08:00') + i * 60_000,
+        open: 1460,
+        high: 1462,
+        low: 1459,
+        close: 1461,
+        volume: 100,
+      });
+    }
+    for (let i = 1; i <= 120; i++) {
+      cnCloseStamped.push({
+        timestamp: Date.parse('2026-11-30T13:00:00+08:00') + i * 60_000,
+        open: 1461,
+        high: 1466,
+        low: 1460,
+        close: 1465,
+        volume: 100,
+      });
+    }
+    const alignedCn = alignBarsToSessionTimeline(cnCloseStamped, cnTl);
+    assert.equal(alignedCn.closeStamped, true);
+    assert.equal(alignedCn.firstSlot, 0);
+    assert.equal(alignedCn.lastSlot, 239);
+    assert.equal(alignedCn.bars.length, 240);
+
+    // Trading day slicing and baseline resolution (post uses same-day RTH close)
+    const twoDayUs: Candle[] = [
+      { timestamp: etEdt('2026-07-14T15:59:00'), open: 140, high: 141, low: 139, close: 140.5, volume: 100 },
+      { timestamp: etEdt('2026-07-15T09:30:00'), open: 142, high: 143, low: 141, close: 142.5, volume: 100 },
+      { timestamp: etEdt('2026-07-15T15:59:00'), open: 144, high: 145, low: 143, close: 144.8, volume: 100 },
+      { timestamp: etEdt('2026-07-15T16:10:00'), open: 145, high: 146, low: 144.5, close: 145.6, volume: 50 },
+    ];
+    const postSlice = sliceBarsToTradingDay(twoDayUs, usInst, {
+      sessionFilter: 'post',
+      timeframe: '1m',
+    });
+    assert.equal(postSlice.dayKey, '2026-07-15');
+    assert.equal(postSlice.prevDayClose, 140.5);
+    assert.equal(postSlice.sameDayRthClose, 144.8);
+    assert.equal(postSlice.bars.length, 1);
+
+    const postBaseline = resolveAreaBaseline(postSlice.bars, {
+      instrument: usInst,
+      sessionFilter: 'post',
+      prevDayClose: postSlice.prevDayClose,
+      sameDayRthClose: postSlice.sameDayRthClose,
+    });
+    assert.deepEqual(postBaseline, { price: 144.8, label: '盘中收' });
+
+    const rthBaseline = resolveAreaBaseline(postSlice.bars, {
+      instrument: usInst,
+      sessionFilter: 'regular',
+      prevDayClose: postSlice.prevDayClose,
+      sameDayRthClose: postSlice.sameDayRthClose,
+    });
+    assert.deepEqual(rthBaseline, { price: 140.5, label: '昨收' });
   });
 });
