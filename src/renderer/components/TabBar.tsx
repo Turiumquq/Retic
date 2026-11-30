@@ -415,7 +415,7 @@ export const TabBar: React.FC = () => {
                     value={listQuery}
                     onChange={(e) => setListQuery(e.target.value)}
                     placeholder="筛选已打开标签页..."
-                    style={{ width: '100%', padding: '5px 8px', fontSize: 12 }}
+                    style={{ width: '100%', padding: '5px 8px', fontSize: 'var(--ui-font-sm)' }}
                     onKeyDown={(e) => {
                       if (e.key === 'Escape') {
                         setListOpen(false);
@@ -434,7 +434,7 @@ export const TabBar: React.FC = () => {
                     style={{
                       padding: '16px 12px',
                       textAlign: 'center',
-                      fontSize: 12,
+                      fontSize: 'var(--ui-font-sm)',
                       color: 'var(--text-muted)',
                     }}
                   >
@@ -477,7 +477,7 @@ export const TabBar: React.FC = () => {
                               <span>{instrument.name}</span>
                               <span
                                 className="mono"
-                                style={{ fontSize: 11, color: 'var(--text-muted)' }}
+                                style={{ fontSize: 'var(--ui-font-xs)', color: 'var(--text-muted)' }}
                               >
                                 {instrument.symbol}
                               </span>
@@ -496,7 +496,7 @@ export const TabBar: React.FC = () => {
                           {quote && (
                             <span
                               className="mono"
-                              style={{ fontSize: 11, color: pctColor, whiteSpace: 'nowrap' }}
+                              style={{ fontSize: 'var(--ui-font-xs)', color: pctColor, whiteSpace: 'nowrap' }}
                             >
                               {quote.price.toFixed(prec)} ({pct >= 0 ? '+' : ''}
                               {pct.toFixed(2)}%)

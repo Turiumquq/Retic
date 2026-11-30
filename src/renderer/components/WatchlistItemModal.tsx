@@ -57,7 +57,7 @@ export const WatchlistItemModal: React.FC<WatchlistItemModalProps> = ({
         <div className="modal-header">
           <span>
             品种设置 — {instrument.name}{' '}
-            <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            <span className="mono" style={{ fontSize: 'var(--ui-font-sm)', color: 'var(--text-muted)' }}>
               {instrument.symbol}
             </span>
           </span>
@@ -68,7 +68,7 @@ export const WatchlistItemModal: React.FC<WatchlistItemModalProps> = ({
 
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+            <div style={{ fontSize: 'var(--ui-font-sm)', color: 'var(--text-secondary)', marginBottom: 6 }}>
               价格小数位数 · 默认 {instrument.pricePrecision ?? 2} 位
             </div>
             <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
@@ -85,7 +85,7 @@ export const WatchlistItemModal: React.FC<WatchlistItemModalProps> = ({
           </div>
 
           <div>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+            <div style={{ fontSize: 'var(--ui-font-sm)', color: 'var(--text-secondary)', marginBottom: 6 }}>
               盯盘备注
             </div>
             <textarea
@@ -94,7 +94,7 @@ export const WatchlistItemModal: React.FC<WatchlistItemModalProps> = ({
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="备注"
-              style={{ width: '100%', padding: '7px 9px', fontSize: 12.5, resize: 'none' }}
+              style={{ width: '100%', padding: '7px 9px', fontSize: 'var(--ui-font-size)', resize: 'none' }}
             />
           </div>
         </div>

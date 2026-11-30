@@ -213,7 +213,7 @@ export const ScriptEditorDrawer: React.FC = () => {
 
       <div className="editor-topbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <strong style={{ fontSize: 12, color: 'var(--text-secondary)' }}>脚本</strong>
+          <strong style={{ fontSize: 'var(--ui-font-sm)', color: 'var(--text-secondary)' }}>脚本</strong>
           {activeScript && (
             <>
               <input
@@ -222,13 +222,13 @@ export const ScriptEditorDrawer: React.FC = () => {
                   setDraftName(e.target.value);
                   setDirty(true);
                 }}
-                style={{ width: 170, padding: '3px 8px', fontSize: 12 }}
+                style={{ width: 170, padding: '3px 8px', fontSize: 'var(--ui-font-sm)' }}
                 placeholder="指标名称"
               />
               <div style={{ display: 'flex', gap: 4 }}>
                 <button
                   className={`pill-btn ${draftPaneType === 'overlay' ? 'active' : ''}`}
-                  style={{ padding: '2px 8px', fontSize: 11 }}
+                  style={{ padding: '2px 8px', fontSize: 'var(--ui-font-xs)' }}
                   onClick={() => {
                     setDraftPaneType('overlay');
                     setDirty(true);
@@ -238,7 +238,7 @@ export const ScriptEditorDrawer: React.FC = () => {
                 </button>
                 <button
                   className={`pill-btn ${draftPaneType === 'sub' ? 'active' : ''}`}
-                  style={{ padding: '2px 8px', fontSize: 11 }}
+                  style={{ padding: '2px 8px', fontSize: 'var(--ui-font-xs)' }}
                   onClick={() => {
                     setDraftPaneType('sub');
                     setDirty(true);
@@ -294,7 +294,7 @@ export const ScriptEditorDrawer: React.FC = () => {
           >
             <button
               className="tb-btn tb-btn-soft"
-              style={{ height: 24, fontSize: 11, flex: 1, justifyContent: 'center' }}
+              style={{ height: 24, fontSize: 'var(--ui-font-xs)', flex: 1, justifyContent: 'center' }}
               onClick={() => createScript('overlay')}
               aria-label="新建脚本"
             >
@@ -339,7 +339,7 @@ export const ScriptEditorDrawer: React.FC = () => {
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div
                       style={{
-                        fontSize: 12,
+                        fontSize: 'var(--ui-font-sm)',
                         whiteSpace: 'nowrap',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
@@ -382,7 +382,7 @@ export const ScriptEditorDrawer: React.FC = () => {
                 setDraftCode(val);
                 setDirty(true);
               }}
-              style={{ height: '100%', fontSize: 12.5 }}
+              style={{ height: '100%', fontSize: 'var(--ui-font-size)' }}
             />
           ) : (
             <div style={{ padding: 20, color: 'var(--text-muted)' }}>未选择脚本</div>

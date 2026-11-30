@@ -8,6 +8,7 @@ import {
   parseCssColor,
   parseThemeLabImportJson,
   resolveActiveChartOverrides,
+  resolveUiFontScale,
   sanitizeThemeLabState,
 } from '../src/renderer/utils/themeLab.js';
 
@@ -80,5 +81,21 @@ describe('Theme Lab Utilities', () => {
     assert.deepEqual(parsed, state);
     assert.equal(parseThemeLabImportJson('not-json'), null);
     assert.equal(parseThemeLabImportJson('[]'), null);
+  });
+
+  it('resolves discrete UI font scale tiers without sub-11px or forbidden half-steps', () => {
+    const forbidden = new Set(['9px', '10px', '10.5px', '11.5px', '13.5px']);
+    for (const sz of [12, 12.5, 13, 14]) {
+      const scale = resolveUiFontScale(sz);
+      for (const val of Object.values(scale)) {
+        assert.ok(!forbidden.has(val), `unexpected size ${val} for preset ${sz}`);
+        assert.ok(parseFloat(val) >= 11, `size ${val} below 11px for preset ${sz}`);
+      }
+    }
+    assert.equal(resolveUiFontScale(12.5).base, '12.5px');
+    assert.equal(resolveUiFontScale(12.5).sm, '12px');
+    assert.equal(resolveUiFontScale(12.5).xs, '11px');
+    assert.equal(resolveUiFontScale(14).sm, '14px');
+    assert.ok(parseFloat(resolveUiFontScale(13).sm) > parseFloat(resolveUiFontScale(12).sm));
   });
 });

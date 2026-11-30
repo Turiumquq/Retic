@@ -308,6 +308,8 @@ export const ThemeLabPanel: React.FC = () => {
   const [tab, setTab] = useState<LabTab>('ui');
   const [collapsed, setCollapsed] = useState(false);
   const [labState, setLabState] = useState<ThemeLabState>(() => loadThemeLabState());
+  const labStateRef = useRef(labState);
+  labStateRef.current = labState;
   const [systemFonts, setSystemFonts] = useState<string[]>([]);
   const [fontFilter, setFontFilter] = useState('');
   const [fontTarget, setFontTarget] = useState<'cjkFont' | 'latinFont' | 'numFont'>('cjkFont');
@@ -337,10 +339,13 @@ export const ThemeLabPanel: React.FC = () => {
 
   useEffect(() => {
     if (!themeLabOpen) return;
-    setLabState(loadThemeLabState());
+    const loaded = loadThemeLabState();
+    labStateRef.current = loaded;
+    setLabState(loaded);
   }, [themeLabOpen]);
 
   const commit = (next: ThemeLabState) => {
+    labStateRef.current = next;
     setLabState(next);
     saveThemeLabState(next);
     applyThemeLabToDocument(next, resolvedTheme);
@@ -351,12 +356,14 @@ export const ThemeLabPanel: React.FC = () => {
   const isDark = resolvedTheme === 'dark';
 
   const setCssToken = (key: string, val: string | null) => {
-    const nextCss = { ...layer.css };
+    const cur = labStateRef.current;
+    const curLayer = cur[resolvedTheme];
+    const nextCss = { ...curLayer.css };
     if (val === null) delete nextCss[key];
     else nextCss[key] = val;
     commit({
-      ...labState,
-      [resolvedTheme]: { ...layer, css: nextCss },
+      ...cur,
+      [resolvedTheme]: { ...curLayer, css: nextCss },
     });
   };
 
@@ -364,12 +371,14 @@ export const ThemeLabPanel: React.FC = () => {
     key: K,
     val: ThemeLabChartOverrides[K] | undefined,
   ) => {
-    const nextChart: ThemeLabChartOverrides = { ...layer.chart };
+    const cur = labStateRef.current;
+    const curLayer = cur[resolvedTheme];
+    const nextChart: ThemeLabChartOverrides = { ...curLayer.chart };
     if (val === undefined) delete nextChart[key];
     else nextChart[key] = val;
     commit({
-      ...labState,
-      [resolvedTheme]: { ...layer, chart: nextChart },
+      ...cur,
+      [resolvedTheme]: { ...curLayer, chart: nextChart },
     });
   };
 
@@ -377,15 +386,17 @@ export const ThemeLabPanel: React.FC = () => {
     key: K,
     val: ThemeLabFontOverrides[K] | undefined,
   ) => {
-    const nextFonts: ThemeLabFontOverrides = { ...labState.fonts };
+    const cur = labStateRef.current;
+    const nextFonts: ThemeLabFontOverrides = { ...cur.fonts };
     if (val === undefined || val === '') delete nextFonts[key];
     else nextFonts[key] = val;
-    commit({ ...labState, fonts: nextFonts });
+    commit({ ...cur, fonts: nextFonts });
   };
 
   const handleResetTheme = () => {
+    const cur = labStateRef.current;
     commit({
-      ...labState,
+      ...cur,
       [resolvedTheme]: { css: {}, chart: {} },
       fonts: {},
     });
@@ -622,14 +633,16 @@ export const ThemeLabPanel: React.FC = () => {
                         type="button"
                         className={`dm-seg-btn tl-seg-text ${countdownMode === 'custom' ? 'active' : ''}`}
                         onClick={() => {
+                          const cur = labStateRef.current;
+                          const curLayer = cur[resolvedTheme];
                           const nextChart: ThemeLabChartOverrides = {
-                            ...layer.chart,
+                            ...curLayer.chart,
                             countdownMode: 'custom',
-                            countdownBg: layer.chart.countdownBg ?? chartDefaults.countdownBg,
+                            countdownBg: curLayer.chart.countdownBg ?? chartDefaults.countdownBg,
                           };
                           commit({
-                            ...labState,
-                            [resolvedTheme]: { ...layer, chart: nextChart },
+                            ...cur,
+                            [resolvedTheme]: { ...curLayer, chart: nextChart },
                           });
                         }}
                       >
@@ -741,22 +754,29 @@ export const ThemeLabPanel: React.FC = () => {
                   <div className="tl-row">
                     <span className="tl-label">界面正文</span>
                     <div className="dm-seg">
-                      {[12, 12.5, 13].map((sz) => (
-                        <button
-                          key={sz}
-                          type="button"
-                          className={`dm-seg-btn tl-seg-text mono ${(labState.fonts.uiFontSize ?? 12.5) === sz ? 'active' : ''}`}
-                          onClick={() => setFontField('uiFontSize', sz === 12.5 ? undefined : sz)}
-                        >
-                          {sz}
-                        </button>
-                      ))}
+                      {[12, 12.5, 13, 14].map((sz) => {
+                        const baseDefault =
+                          settings.uiScale === 90 ? 12 : settings.uiScale === 110 ? 13 : 12.5;
+                        const activeSize = labState.fonts.uiFontSize ?? baseDefault;
+                        return (
+                          <button
+                            key={sz}
+                            type="button"
+                            className={`dm-seg-btn tl-seg-text mono ${activeSize === sz ? 'active' : ''}`}
+                            onClick={() =>
+                              setFontField('uiFontSize', sz === baseDefault ? undefined : sz)
+                            }
+                          >
+                            {sz}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                   <div className="tl-row">
                     <span className="tl-label">K线刻度</span>
                     <div className="dm-seg">
-                      {[11, 12, 13].map((sz) => (
+                      {[11, 12, 13, 14].map((sz) => (
                         <button
                           key={sz}
                           type="button"

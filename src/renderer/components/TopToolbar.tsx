@@ -213,7 +213,7 @@ export const TopToolbar: React.FC = () => {
           {/* Price lives in the watchlist detail card; only repeat it here when
               that card is not on screen. */}
           {quote && !detailCardVisible && (
-            <span className="mono" style={{ fontSize: 12, color: quoteColor, marginLeft: 2 }}>
+            <span className="mono" style={{ fontSize: 'var(--ui-font-sm)', color: quoteColor, marginLeft: 2 }}>
               {quote.price.toFixed(precision)}{' '}
               <span style={{ opacity: 0.9 }}>
                 {pct >= 0 ? '+' : ''}

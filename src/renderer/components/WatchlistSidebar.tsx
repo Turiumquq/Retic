@@ -51,6 +51,7 @@ import type {
 } from '../../shared/types.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore.js';
+import { loadThemeLabState, resolveUiFontScale } from '../utils/themeLab.js';
 import {
   computeDayRangeBar,
   computeWatchlistColumnWidths,
@@ -122,6 +123,7 @@ export const WatchlistSidebar: React.FC = () => {
     showToast,
     sidebarTab,
     setSidebarTab,
+    themeLabRev,
   } = useAppStore(
     useShallow((s) => ({
       watchlist: s.watchlist,
@@ -158,6 +160,7 @@ export const WatchlistSidebar: React.FC = () => {
       showToast: s.showToast,
       sidebarTab: s.sidebarTab,
       setSidebarTab: s.setSidebarTab,
+      themeLabRev: s.themeLabRev,
     })),
   );
 
@@ -316,6 +319,13 @@ export const WatchlistSidebar: React.FC = () => {
     folders.length > 0 && folders.every((f) => Boolean(f.collapsed));
 
   const showChangeCol = Boolean(uiState.watchlistShowChange);
+  const wlFontScale = useMemo(() => {
+    const labSize = loadThemeLabState().fonts.uiFontSize;
+    const baseSize =
+      labSize ?? (settings.uiScale === 90 ? 12 : settings.uiScale === 110 ? 13 : 12.5);
+    const smPx = parseFloat(resolveUiFontScale(baseSize).sm);
+    return Number.isFinite(smPx) && smPx > 12 ? smPx / 12 : 1;
+  }, [settings.uiScale, themeLabRev]);
   const colWidths = useMemo(
     () =>
       computeWatchlistColumnWidths(
@@ -323,8 +333,9 @@ export const WatchlistSidebar: React.FC = () => {
         watchlistMeta,
         quotes,
         showChangeCol,
+        wlFontScale,
       ),
-    [visibleById, watchlistMeta, quotes, showChangeCol],
+    [visibleById, watchlistMeta, quotes, showChangeCol, wlFontScale],
   );
 
   useEffect(() => {
@@ -911,7 +922,7 @@ export const WatchlistSidebar: React.FC = () => {
                               setRenamingListId(null);
                             }
                           }}
-                          style={{ flex: 1, padding: '2px 6px', fontSize: 12 }}
+                          style={{ flex: 1, padding: '2px 6px', fontSize: 'var(--ui-font-sm)' }}
                         />
                       ) : (
                         <>
@@ -975,7 +986,7 @@ export const WatchlistSidebar: React.FC = () => {
                     value={newListName}
                     onChange={(e) => setNewListName(e.target.value)}
                     placeholder="新建自选表名称..."
-                    style={{ flex: 1, padding: '4px 7px', fontSize: 12 }}
+                    style={{ flex: 1, padding: '4px 7px', fontSize: 'var(--ui-font-sm)' }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && newListName.trim()) {
                         createWatchlist(newListName);
@@ -986,7 +997,7 @@ export const WatchlistSidebar: React.FC = () => {
                   />
                   <button
                     className="tb-btn tb-btn-primary"
-                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                    style={{ height: 24, padding: '0 8px', fontSize: 'var(--ui-font-xs)' }}
                     aria-label="新建自选表"
                     onClick={() => {
                       if (!newListName.trim()) return;
@@ -1007,7 +1018,7 @@ export const WatchlistSidebar: React.FC = () => {
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     padding: '3px 6px',
-                    fontSize: 11,
+                    fontSize: 'var(--ui-font-xs)',
                     color: 'var(--text-muted)',
                   }}
                 >
@@ -1023,7 +1034,7 @@ export const WatchlistSidebar: React.FC = () => {
                       <button
                         key={opt.val}
                         className={`segment-inline-btn ${(uiState.watchlistLabelMode ?? 'smart') === opt.val ? 'active' : ''}`}
-                        style={{ padding: '2px 6px', fontSize: 11 }}
+                        style={{ padding: '2px 6px', fontSize: 'var(--ui-font-xs)' }}
                         onClick={() => updateUiState({ watchlistLabelMode: opt.val })}
                       >
                         {opt.label}
@@ -1041,7 +1052,7 @@ export const WatchlistSidebar: React.FC = () => {
                       <button
                         key={opt.label}
                         className={`segment-inline-btn ${Boolean(uiState.watchlistShowChange) === opt.val ? 'active' : ''}`}
-                        style={{ padding: '2px 6px', fontSize: 11 }}
+                        style={{ padding: '2px 6px', fontSize: 'var(--ui-font-xs)' }}
                         onClick={() => updateUiState({ watchlistShowChange: opt.val })}
                       >
                         {opt.label}
@@ -1262,7 +1273,7 @@ export const WatchlistSidebar: React.FC = () => {
               padding: 28,
               textAlign: 'center',
               color: 'var(--text-muted)',
-              fontSize: 12,
+              fontSize: 'var(--ui-font-sm)',
             }}
           >
             暂无品种
@@ -1339,7 +1350,7 @@ export const WatchlistSidebar: React.FC = () => {
                               setRenamingFolderId(null);
                             }
                           }}
-                          style={{ width: 110, padding: '1px 5px', fontSize: 12 }}
+                          style={{ width: 110, padding: '1px 5px', fontSize: 'var(--ui-font-sm)' }}
                         />
                       ) : (
                         <span
@@ -1385,7 +1396,7 @@ export const WatchlistSidebar: React.FC = () => {
                         <div
                           style={{
                             padding: '7px 10px',
-                            fontSize: 11,
+                            fontSize: 'var(--ui-font-xs)',
                             color: 'var(--text-muted)',
                             borderBottom: '1px solid var(--border-row)',
                           }}
@@ -1407,7 +1418,7 @@ export const WatchlistSidebar: React.FC = () => {
                   padding: 24,
                   textAlign: 'center',
                   color: 'var(--text-muted)',
-                  fontSize: 12,
+                  fontSize: 'var(--ui-font-sm)',
                 }}
               >
                 无匹配品种
@@ -1433,7 +1444,7 @@ export const WatchlistSidebar: React.FC = () => {
             <SymbolIcon instrument={activeInst} size={uiState.watchlistDetailsCollapsed ? 18 : 24} />
             <strong
               style={{
-                fontSize: 12.5,
+                fontSize: 'var(--ui-font-size)',
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -1441,7 +1452,7 @@ export const WatchlistSidebar: React.FC = () => {
             >
               {activeInst.name}
             </strong>
-            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            <span className="mono" style={{ fontSize: 'var(--ui-font-xs)', color: 'var(--text-muted)' }}>
               {activeInst.symbol}
             </span>
           </div>
@@ -1449,7 +1460,7 @@ export const WatchlistSidebar: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
             {uiState.watchlistDetailsCollapsed && activeQuote && (
               <>
-                <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: activeColor }}>
+                <span className="mono" style={{ fontSize: 'var(--ui-font-sm)', fontWeight: 700, color: activeColor }}>
                   {activeQuote.price.toFixed(activePrec)}
                 </span>
                 <span
@@ -1481,7 +1492,7 @@ export const WatchlistSidebar: React.FC = () => {
                 {activeQuote ? activeQuote.price.toFixed(activePrec) : '--'}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span className="mono" style={{ fontSize: 12, color: activeColor }}>
+                <span className="mono" style={{ fontSize: 'var(--ui-font-sm)', color: activeColor }}>
                   {activeQuote
                     ? `${activeQuote.change >= 0 ? '+' : ''}${activeQuote.change.toFixed(activePrec)}`
                     : '--'}
@@ -1495,7 +1506,7 @@ export const WatchlistSidebar: React.FC = () => {
             {activeMeta?.note && (
               <div
                 style={{
-                  fontSize: 11,
+                  fontSize: 'var(--ui-font-xs)',
                   color: 'var(--text-secondary)',
                   borderLeft: '2px solid var(--amber)',
                   paddingLeft: 8,
@@ -1512,7 +1523,7 @@ export const WatchlistSidebar: React.FC = () => {
                     style={{
                       display: 'flex',
                       justifyContent: 'space-between',
-                      fontSize: 11,
+                      fontSize: 'var(--ui-font-xs)',
                       color: 'var(--text-muted)',
                       marginBottom: 4,
                     }}
@@ -1566,7 +1577,7 @@ export const WatchlistSidebar: React.FC = () => {
                     display: 'grid',
                     gridTemplateColumns: '1fr 1fr',
                     gap: '4px 12px',
-                    fontSize: 11,
+                    fontSize: 'var(--ui-font-xs)',
                     color: 'var(--text-secondary)',
                     paddingTop: 2,
                   }}
@@ -1600,7 +1611,7 @@ export const WatchlistSidebar: React.FC = () => {
             {!activeInWatchlist && (
               <button
                 className="pill-btn"
-                style={{ justifyContent: 'center', fontSize: 12 }}
+                style={{ justifyContent: 'center', fontSize: 'var(--ui-font-sm)' }}
                 onClick={() => addToWatchlist(activeInst)}
               >
                 <span>加入当前自选表</span>

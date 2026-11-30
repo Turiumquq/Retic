@@ -147,7 +147,7 @@ export const SymbolSearchModal: React.FC = () => {
           {loading && results.length > 0 && (
             <span
               className="search-modal-loading"
-              style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}
+              style={{ fontSize: 'var(--ui-font-xs)', color: 'var(--text-muted)', flexShrink: 0 }}
             >
               搜索中…
             </span>

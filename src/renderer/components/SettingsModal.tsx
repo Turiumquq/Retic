@@ -339,7 +339,7 @@ export const SettingsModal: React.FC = () => {
                 <div className="settings-group">
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>界面主题</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>界面主题</div>
                     </div>
                     <InlineSegment
                       options={[
@@ -354,7 +354,7 @@ export const SettingsModal: React.FC = () => {
 
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>界面强调色</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>界面强调色</div>
                     </div>
                     <div className="accent-swatch-row">
                       {ACCENT_OPTIONS.map((a) => (
@@ -372,7 +372,7 @@ export const SettingsModal: React.FC = () => {
 
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>涨跌颜色习惯</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>涨跌颜色习惯</div>
                     </div>
                     <InlineSegment
                       options={COLOR_SCHEME_OPTIONS}
@@ -383,7 +383,7 @@ export const SettingsModal: React.FC = () => {
 
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>界面动效</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>界面动效</div>
                       <div className="settings-row-sub">系统开启"减少动态效果"时自动关闭</div>
                     </div>
                     <ToggleSwitch
@@ -393,7 +393,7 @@ export const SettingsModal: React.FC = () => {
                   </div>
 
                   <div className="settings-row">
-                    <span style={{ fontSize: 12.5 }}>实时调色盘</span>
+                    <span style={{ fontSize: 'var(--ui-font-size)' }}>实时调色盘</span>
                     <button
                       type="button"
                       className="pill-btn"
@@ -410,7 +410,7 @@ export const SettingsModal: React.FC = () => {
                 <div className="settings-section-title">排版与密度</div>
                 <div className="settings-group">
                   <div className="settings-row">
-                    <span style={{ fontSize: 12 }}>列表行距密度</span>
+                    <span style={{ fontSize: 'var(--ui-font-sm)' }}>列表行距密度</span>
                     <InlineSegment
                       options={[
                         { value: 'comfortable', label: '标准' },
@@ -421,7 +421,7 @@ export const SettingsModal: React.FC = () => {
                     />
                   </div>
                   <div className="settings-row">
-                    <span style={{ fontSize: 12 }}>界面字号缩放</span>
+                    <span style={{ fontSize: 'var(--ui-font-sm)' }}>界面字号缩放</span>
                     <InlineSegment
                       mono
                       options={[
@@ -442,7 +442,7 @@ export const SettingsModal: React.FC = () => {
                 <div className="settings-group">
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>最新价水平参考线</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>最新价水平参考线</div>
                     </div>
                     <ToggleSwitch
                       checked={settings.showLastPriceLine}
@@ -453,7 +453,7 @@ export const SettingsModal: React.FC = () => {
                   {settings.showLastPriceLine && (
                     <div className="settings-row">
                       <div>
-                        <div style={{ fontSize: 12.5 }}>K 线倒计时</div>
+                        <div style={{ fontSize: 'var(--ui-font-size)' }}>K 线倒计时</div>
                       </div>
                       <ToggleSwitch
                         checked={settings.showBarCountdown !== false}
@@ -464,7 +464,7 @@ export const SettingsModal: React.FC = () => {
 
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>图内高低点标注</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>图内高低点标注</div>
                     </div>
                     <ToggleSwitch
                       checked={settings.showHighLowMark}
@@ -474,7 +474,7 @@ export const SettingsModal: React.FC = () => {
 
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>画布居中水印</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>画布居中水印</div>
                     </div>
                     <ToggleSwitch
                       checked={settings.showWatermark}
@@ -484,7 +484,7 @@ export const SettingsModal: React.FC = () => {
 
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>悬停详情卡</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>悬停详情卡</div>
                     </div>
                     <ToggleSwitch
                       checked={Boolean(settings.showHoverCard)}
@@ -493,7 +493,7 @@ export const SettingsModal: React.FC = () => {
                   </div>
 
                   <div className="settings-row">
-                    <span style={{ fontSize: 12.5 }}>K线样式</span>
+                    <span style={{ fontSize: 'var(--ui-font-size)' }}>K线样式</span>
                     <InlineSegment<CandleStyle>
                       options={[
                         { value: 'candle_solid', label: '实心' },
@@ -507,7 +507,7 @@ export const SettingsModal: React.FC = () => {
 
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>成交量显示位置</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>成交量显示位置</div>
                     </div>
                     <InlineSegment<VolumeDisplayMode>
                       options={[
@@ -521,7 +521,7 @@ export const SettingsModal: React.FC = () => {
 
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>美股盘前/盘后背景提示</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>美股盘前/盘后背景提示</div>
                     </div>
                     <ToggleSwitch
                       checked={settings.showUsExtendedHoursBg !== false}
@@ -532,7 +532,7 @@ export const SettingsModal: React.FC = () => {
                   </div>
 
                   <div className="settings-row">
-                    <span style={{ fontSize: 12.5 }}>价格坐标轴位置</span>
+                    <span style={{ fontSize: 'var(--ui-font-size)' }}>价格坐标轴位置</span>
                     <InlineSegment
                       options={[
                         { value: 'right', label: '右侧' },
@@ -547,21 +547,21 @@ export const SettingsModal: React.FC = () => {
                 <div className="settings-section-title">网格与光标</div>
                 <div className="settings-group">
                   <div className="settings-row">
-                    <span style={{ fontSize: 12 }}>水平网格线</span>
+                    <span style={{ fontSize: 'var(--ui-font-sm)' }}>水平网格线</span>
                     <ToggleSwitch
                       checked={settings.showGridHorizontal}
                       onChange={(showGridHorizontal) => updateSettings({ showGridHorizontal })}
                     />
                   </div>
                   <div className="settings-row">
-                    <span style={{ fontSize: 12 }}>垂直网格线</span>
+                    <span style={{ fontSize: 'var(--ui-font-sm)' }}>垂直网格线</span>
                     <ToggleSwitch
                       checked={settings.showGridVertical}
                       onChange={(showGridVertical) => updateSettings({ showGridVertical })}
                     />
                   </div>
                   <div className="settings-row">
-                    <span style={{ fontSize: 12 }}>网格线型</span>
+                    <span style={{ fontSize: 'var(--ui-font-sm)' }}>网格线型</span>
                     <InlineSegment
                       options={[
                         { value: 'solid', label: '实线' },
@@ -572,7 +572,7 @@ export const SettingsModal: React.FC = () => {
                     />
                   </div>
                   <div className="settings-row">
-                    <span style={{ fontSize: 12 }}>十字光标线型</span>
+                    <span style={{ fontSize: 'var(--ui-font-sm)' }}>十字光标线型</span>
                     <InlineSegment
                       options={[
                         { value: 'dashed', label: '虚线' },
@@ -583,7 +583,7 @@ export const SettingsModal: React.FC = () => {
                     />
                   </div>
                   <div className="settings-row">
-                    <span style={{ fontSize: 12 }}>右侧未来空间留白</span>
+                    <span style={{ fontSize: 'var(--ui-font-sm)' }}>右侧未来空间留白</span>
                     <InlineSegment
                       mono
                       options={[
@@ -677,7 +677,7 @@ export const SettingsModal: React.FC = () => {
               <>
                 <div className="settings-group">
                   <div className="settings-row">
-                    <span style={{ fontSize: 12.5 }}>股票默认复权</span>
+                    <span style={{ fontSize: 'var(--ui-font-size)' }}>股票默认复权</span>
                     <InlineSegment
                       options={[
                         { value: 1 as const, label: '前复权' },
@@ -690,7 +690,7 @@ export const SettingsModal: React.FC = () => {
                   </div>
 
                   <div className="settings-row">
-                    <span style={{ fontSize: 12.5 }}>图表与底栏时区</span>
+                    <span style={{ fontSize: 'var(--ui-font-size)' }}>图表与底栏时区</span>
                     <InlineSegment
                       options={[
                         { value: 'Asia/Shanghai' as TimezoneId, label: '北京 UTC+8' },
@@ -703,7 +703,7 @@ export const SettingsModal: React.FC = () => {
                   </div>
 
                   <div className="settings-row">
-                    <span style={{ fontSize: 12.5 }}>自选行情刷新间隔</span>
+                    <span style={{ fontSize: 'var(--ui-font-size)' }}>自选行情刷新间隔</span>
                     <InlineSegment
                       options={[
                         { value: 2000, label: '2s' },
@@ -719,7 +719,7 @@ export const SettingsModal: React.FC = () => {
 
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>价格跳动高亮闪烁</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>价格跳动高亮闪烁</div>
                     </div>
                     <ToggleSwitch
                       checked={settings.priceFlashEnabled}
@@ -731,7 +731,7 @@ export const SettingsModal: React.FC = () => {
                 <div className="settings-section-title">画线工具默认样式</div>
                 <div className="settings-group">
                   <div className="settings-row">
-                    <span style={{ fontSize: 12 }}>默认画线颜色</span>
+                    <span style={{ fontSize: 'var(--ui-font-sm)' }}>默认画线颜色</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
                       {DRAWING_COLORS.map((hex) => (
                         <button
@@ -744,7 +744,7 @@ export const SettingsModal: React.FC = () => {
                     </div>
                   </div>
                   <div className="settings-row">
-                    <span style={{ fontSize: 12 }}>默认线宽</span>
+                    <span style={{ fontSize: 'var(--ui-font-sm)' }}>默认线宽</span>
                     <InlineSegment
                       mono
                       options={[
@@ -766,7 +766,7 @@ export const SettingsModal: React.FC = () => {
                 <div className="settings-group">
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>加密货币主数据源</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>加密货币主数据源</div>
                       <div className="settings-row-sub">不可用时自动切换备源</div>
                     </div>
                     <InlineSegment
@@ -780,7 +780,7 @@ export const SettingsModal: React.FC = () => {
                   </div>
 
                   <div className="settings-row">
-                    <div style={{ fontSize: 12.5 }}>加密货币涨跌幅起算</div>
+                    <div style={{ fontSize: 'var(--ui-font-size)' }}>加密货币涨跌幅起算</div>
                     <InlineSegment
                       options={[
                         { value: 'utc0', label: 'UTC 0 点' },
@@ -793,7 +793,7 @@ export const SettingsModal: React.FC = () => {
 
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>多源连通性探测</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>多源连通性探测</div>
                     </div>
                     <button
                       className="pill-btn"
@@ -810,7 +810,7 @@ export const SettingsModal: React.FC = () => {
                         <div
                           key={item.id}
                           className="settings-row"
-                          style={{ padding: '6px 0 6px 12px', fontSize: 12 }}
+                          style={{ padding: '6px 0 6px 12px', fontSize: 'var(--ui-font-sm)' }}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                             {item.ok ? (
@@ -835,7 +835,7 @@ export const SettingsModal: React.FC = () => {
 
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>导入本地 CSV K 线</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>导入本地 CSV K 线</div>
                       <div className="settings-row-sub">需含 OHLCV 列</div>
                     </div>
                     <button className="tb-btn tb-btn-soft" onClick={() => void handleImportCsv()}>
@@ -843,7 +843,7 @@ export const SettingsModal: React.FC = () => {
                     </button>
                   </div>
                   {csvMsg && (
-                    <div style={{ fontSize: 12, color: 'var(--accent-text)', paddingBottom: 8 }}>
+                    <div style={{ fontSize: 'var(--ui-font-sm)', color: 'var(--accent-text)', paddingBottom: 8 }}>
                       {csvMsg}
                     </div>
                   )}
@@ -853,7 +853,7 @@ export const SettingsModal: React.FC = () => {
                 <div className="settings-group">
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>启用 MT5 本地网关</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>启用 MT5 本地网关</div>
                       <div className="settings-row-sub">未连接时回退免费源</div>
                     </div>
                     <ToggleSwitch
@@ -865,7 +865,7 @@ export const SettingsModal: React.FC = () => {
                     <>
                       <div className="settings-row">
                         <div>
-                          <div style={{ fontSize: 12.5 }}>随终端自动启动网关</div>
+                          <div style={{ fontSize: 'var(--ui-font-size)' }}>随终端自动启动网关</div>
                           <div className="settings-row-sub">退出时一并关闭</div>
                         </div>
                         <ToggleSwitch
@@ -874,31 +874,31 @@ export const SettingsModal: React.FC = () => {
                         />
                       </div>
                       <div className="settings-row">
-                        <span style={{ fontSize: 12.5 }}>网关地址</span>
+                        <span style={{ fontSize: 'var(--ui-font-size)' }}>网关地址</span>
                         <input
                           value={settings.mt5GatewayUrl}
                           onChange={(e) => updateSettings({ mt5GatewayUrl: e.target.value })}
                           placeholder="http://127.0.0.1:18765"
                           className="mono"
-                          style={{ width: 300, padding: '5px 8px', fontSize: 12 }}
+                          style={{ width: 300, padding: '5px 8px', fontSize: 'var(--ui-font-sm)' }}
                         />
                       </div>
                       <div className="settings-row">
-                        <span style={{ fontSize: 12.5 }}>随终端自动打开 MT5</span>
+                        <span style={{ fontSize: 'var(--ui-font-size)' }}>随终端自动打开 MT5</span>
                         <ToggleSwitch
                           checked={settings.mt5AutoLaunchTerminal}
                           onChange={(mt5AutoLaunchTerminal) => updateSettings({ mt5AutoLaunchTerminal })}
                         />
                       </div>
                       <div className="settings-row">
-                        <span style={{ fontSize: 12.5 }}>MT5 客户端</span>
+                        <span style={{ fontSize: 'var(--ui-font-size)' }}>MT5 客户端</span>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           <input
                             value={settings.mt5TerminalPath}
                             onChange={(e) => updateSettings({ mt5TerminalPath: e.target.value })}
                             placeholder="留空自动检测 terminal64.exe"
                             className="mono"
-                            style={{ width: 200, padding: '5px 8px', fontSize: 12 }}
+                            style={{ width: 200, padding: '5px 8px', fontSize: 'var(--ui-font-sm)' }}
                           />
                           <button
                             type="button"
@@ -925,7 +925,7 @@ export const SettingsModal: React.FC = () => {
                 <div className="settings-group">
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>启用富途 OpenD</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>启用富途 OpenD</div>
                       <div className="settings-row-sub">未连接时回退免费源</div>
                     </div>
                     <ToggleSwitch
@@ -936,17 +936,17 @@ export const SettingsModal: React.FC = () => {
                   {settings.futuEnabled && (
                     <>
                       <div className="settings-row">
-                        <span style={{ fontSize: 12.5 }}>OpenD 地址</span>
+                        <span style={{ fontSize: 'var(--ui-font-size)' }}>OpenD 地址</span>
                         <input
                           value={settings.futuHost}
                           onChange={(e) => updateSettings({ futuHost: e.target.value })}
                           placeholder="127.0.0.1"
                           className="mono"
-                          style={{ width: 300, padding: '5px 8px', fontSize: 12 }}
+                          style={{ width: 300, padding: '5px 8px', fontSize: 'var(--ui-font-sm)' }}
                         />
                       </div>
                       <div className="settings-row">
-                        <span style={{ fontSize: 12.5 }}>WebSocket 端口</span>
+                        <span style={{ fontSize: 'var(--ui-font-size)' }}>WebSocket 端口</span>
                         <input
                           type="text"
                           inputMode="numeric"
@@ -963,23 +963,23 @@ export const SettingsModal: React.FC = () => {
                           }}
                           onBlur={() => setFutuPortDraft(String(settings.futuPort))}
                           className="mono"
-                          style={{ width: 300, padding: '5px 8px', fontSize: 12 }}
+                          style={{ width: 300, padding: '5px 8px', fontSize: 'var(--ui-font-sm)' }}
                         />
                       </div>
                       <div className="settings-row">
-                        <span style={{ fontSize: 12.5 }}>WebSocket 密钥</span>
+                        <span style={{ fontSize: 'var(--ui-font-size)' }}>WebSocket 密钥</span>
                         <input
                           type="password"
                           value={settings.futuWsKey}
                           onChange={(e) => updateSettings({ futuWsKey: e.target.value })}
                           placeholder="选填，与 FutuOpenD 配置一致"
                           className="mono"
-                          style={{ width: 300, padding: '5px 8px', fontSize: 12 }}
+                          style={{ width: 300, padding: '5px 8px', fontSize: 'var(--ui-font-sm)' }}
                         />
                       </div>
                       <div className="settings-row">
                         <div>
-                          <div style={{ fontSize: 12.5 }}>启用 WSS 加密</div>
+                          <div style={{ fontSize: 'var(--ui-font-size)' }}>启用 WSS 加密</div>
                           <div className="settings-row-sub">需在 FutuOpenD 开启 WebSocket 端口（默认 33333）</div>
                         </div>
                         <ToggleSwitch
@@ -999,7 +999,7 @@ export const SettingsModal: React.FC = () => {
                     onClick={() => setEndpointsOpen(!endpointsOpen)}
                     aria-expanded={endpointsOpen}
                   >
-                    <span style={{ fontSize: 12.5, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontSize: 'var(--ui-font-size)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                       {endpointsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                       Binance / Gate.io 节点
                     </span>
@@ -1010,30 +1010,30 @@ export const SettingsModal: React.FC = () => {
                   {endpointsOpen && (
                     <>
                       <div className="settings-row">
-                        <span style={{ fontSize: 12.5 }}>Binance REST</span>
+                        <span style={{ fontSize: 'var(--ui-font-size)' }}>Binance REST</span>
                         <input
                           value={settings.binanceRestUrl}
                           onChange={(e) => updateSettings({ binanceRestUrl: e.target.value })}
                           className="mono"
-                          style={{ width: 300, padding: '5px 8px', fontSize: 12 }}
+                          style={{ width: 300, padding: '5px 8px', fontSize: 'var(--ui-font-sm)' }}
                         />
                       </div>
                       <div className="settings-row">
-                        <span style={{ fontSize: 12.5 }}>Binance WS</span>
+                        <span style={{ fontSize: 'var(--ui-font-size)' }}>Binance WS</span>
                         <input
                           value={settings.binanceWsUrl}
                           onChange={(e) => updateSettings({ binanceWsUrl: e.target.value })}
                           className="mono"
-                          style={{ width: 300, padding: '5px 8px', fontSize: 12 }}
+                          style={{ width: 300, padding: '5px 8px', fontSize: 'var(--ui-font-sm)' }}
                         />
                       </div>
                       <div className="settings-row">
-                        <span style={{ fontSize: 12.5 }}>Gate.io REST</span>
+                        <span style={{ fontSize: 'var(--ui-font-size)' }}>Gate.io REST</span>
                         <input
                           value={settings.gateRestUrl}
                           onChange={(e) => updateSettings({ gateRestUrl: e.target.value })}
                           className="mono"
-                          style={{ width: 300, padding: '5px 8px', fontSize: 12 }}
+                          style={{ width: 300, padding: '5px 8px', fontSize: 'var(--ui-font-sm)' }}
                         />
                       </div>
                     </>
@@ -1044,7 +1044,7 @@ export const SettingsModal: React.FC = () => {
                 <div className="settings-group">
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontSize: 12.5 }}>导出或导入工作区 JSON</div>
+                      <div style={{ fontSize: 'var(--ui-font-size)' }}>导出或导入工作区 JSON</div>
                     </div>
                     <div style={{ display: 'flex', gap: 6 }}>
                       <button className="pill-btn" onClick={() => void handleExportWorkspace()}>
@@ -1056,7 +1056,7 @@ export const SettingsModal: React.FC = () => {
                     </div>
                   </div>
                   <div className="settings-row">
-                    <span style={{ fontSize: 12.5 }}>重置所有设置</span>
+                    <span style={{ fontSize: 'var(--ui-font-size)' }}>重置所有设置</span>
                     <button
                       className="pill-btn danger-hover"
                       onClick={resetSettingsToDefault}

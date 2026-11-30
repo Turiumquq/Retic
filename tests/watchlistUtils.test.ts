@@ -299,5 +299,15 @@ describe('Watchlist Utilities', () => {
     assert.ok(expanded.price > withChange.price);
     assert.ok(expanded.change > withChange.change);
     assert.ok(expanded.pct > withChange.pct);
+
+    const enlarged = computeWatchlistColumnWidths(
+      [...ITEMS, tinyCrypto],
+      {},
+      wideQuotes,
+      true,
+      14 / 12,
+    );
+    assert.ok(enlarged.price > expanded.price);
+    assert.ok(enlarged.pct > expanded.pct);
   });
 });

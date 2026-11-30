@@ -432,7 +432,7 @@ const WL_NAME_COL_MIN_WIDTH = 92;
 const WL_COL_GAP = 6;
 const WL_ROW_PADDING_X = 20;
 
-function estimateNumericCellWidth(text: string): number {
+function estimateNumericCellWidth(text: string, fontScale = 1): number {
   let w = 0;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -440,7 +440,7 @@ function estimateNumericCellWidth(text: string): number {
     else if (ch === '%') w += 10.5;
     else w += 7.8;
   }
-  return Math.ceil(w) + 6;
+  return Math.ceil(w * fontScale) + 6;
 }
 
 /**
@@ -452,25 +452,27 @@ export function computeWatchlistColumnWidths(
   metaMap: Record<string, WatchlistItemMeta>,
   quotes: Record<string, Quote>,
   showChange: boolean,
+  fontScale = 1,
 ): WatchlistColumnWidths {
-  let price = 64;
-  let change = 54;
-  let pct = 58;
+  const s = Number.isFinite(fontScale) && fontScale > 1 ? fontScale : 1;
+  let price = Math.ceil(64 * s);
+  let change = Math.ceil(54 * s);
+  let pct = Math.ceil(58 * s);
 
   for (const item of items) {
     const q = quotes[item.id];
     if (!q) continue;
     const prec = getEffectivePrecision(item, metaMap[item.id]);
-    price = Math.max(price, estimateNumericCellWidth(q.price.toFixed(prec)));
+    price = Math.max(price, estimateNumericCellWidth(q.price.toFixed(prec), s));
     if (showChange) {
       const chg = q.change;
       change = Math.max(
         change,
-        estimateNumericCellWidth(`${chg >= 0 ? '+' : ''}${chg.toFixed(prec)}`),
+        estimateNumericCellWidth(`${chg >= 0 ? '+' : ''}${chg.toFixed(prec)}`, s),
       );
     }
     const p = q.changePercent;
-    pct = Math.max(pct, estimateNumericCellWidth(`${p >= 0 ? '+' : ''}${p.toFixed(2)}%`));
+    pct = Math.max(pct, estimateNumericCellWidth(`${p >= 0 ? '+' : ''}${p.toFixed(2)}%`, s));
   }
 
   const numTotal = showChange

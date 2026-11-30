@@ -800,7 +800,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     });
 
     // Price-axis high / low tags: positioned on every redraw of the main pane.
-    const AXIS_TAG_HALF_HEIGHT = 9;
     const placeAxisTag = (
       tag: HTMLDivElement | null,
       point: { price: number; y: number } | null,
@@ -809,16 +808,17 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       if (!tag) return;
       const main = chart.getSize('candle_pane', 'main');
       const axis = chart.getSize('candle_pane', 'yAxis');
+      const tagHalfH = Math.max(9, (tag.offsetHeight || 18) / 2);
       const hidden =
         !point ||
         !main ||
         !axis ||
-        point.y < AXIS_TAG_HALF_HEIGHT ||
-        point.y > extremes.paneHeight - AXIS_TAG_HALF_HEIGHT ||
+        point.y < tagHalfH ||
+        point.y > extremes.paneHeight - tagHalfH ||
         // The last-price tag already shows this price.
         (settingsRef.current.showLastPriceLine &&
           extremes.lastY !== null &&
-          Math.abs(point.y - extremes.lastY) < AXIS_TAG_HALF_HEIGHT * 2);
+          Math.abs(point.y - extremes.lastY) < tagHalfH * 2);
       if (hidden) {
         tag.style.display = 'none';
         return;
@@ -828,7 +828,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       tag.style.display = 'block';
       tag.style.left = `${axis.left}px`;
       tag.style.width = `${axis.width}px`;
-      tag.style.top = `${main.top + point.y - AXIS_TAG_HALF_HEIGHT}px`;
+      tag.style.top = `${main.top + point.y}px`;
     };
     syncAxisExtremes(chart, (extremes) => {
       placeAxisTag(axisHighTagRef.current, extremes.high, extremes);
@@ -1846,10 +1846,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         {/* Floating Chart HUD */}
         <div className="chart-hud">
           <div className="hud-top-row">
-            <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
+            <strong style={{ fontSize: 'var(--ui-font-size)', color: 'var(--text-primary)' }}>
               {slot.instrument.name}
             </strong>
-            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            <span className="mono" style={{ fontSize: 'var(--axis-font-size)', color: 'var(--text-muted)' }}>
               {slot.instrument.symbol} · {formatTimeframeLabel(slot.timeframe)}
             </span>
             <FeedStatusDot instrument={slot.instrument} />
@@ -1948,13 +1948,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                     <span>{ind.title}</span>
                     {isOverlayVol ? (
                       hudBar && (
-                        <span className="mono" style={{ color: barColor, fontSize: 11 }}>
+                        <span className="mono" style={{ color: barColor, fontSize: 'var(--axis-font-size)' }}>
                           {formatVolumeCompact(hudBar.volume)}
                         </span>
                       )
                     ) : (
                       paramVals.length > 0 && (
-                        <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
+                        <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 'var(--axis-font-size)' }}>
                           {paramVals.join(', ')}
                         </span>
                       )
@@ -2018,7 +2018,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                 )}
                 <span>{ind.title}</span>
                 {paramVals.length > 0 && (
-                  <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
+                  <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 'var(--axis-font-size)' }}>
                     {paramVals.join(', ')}
                   </span>
                 )}
@@ -2081,7 +2081,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                 {paramVals.length > 0 && (
                   <span
                     className="mono"
-                    style={{ color: 'var(--text-muted)', fontSize: 11, flexShrink: 0 }}
+                    style={{ color: 'var(--text-muted)', fontSize: 'var(--axis-font-size)', flexShrink: 0 }}
                   >
                     {paramVals.join(', ')}
                   </span>

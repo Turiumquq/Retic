@@ -120,7 +120,7 @@ export const IndicatorModal: React.FC = () => {
           >
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <strong style={{ fontSize: 13 }}>{b.title}</strong>
+                <strong style={{ fontSize: 'var(--ui-font-lg)' }}>{b.title}</strong>
               </div>
             </div>
             <span className="pill-btn icon-only" aria-label="叠加">
@@ -165,7 +165,7 @@ export const IndicatorModal: React.FC = () => {
               border: 'none',
               background: 'transparent',
               boxShadow: 'none',
-              fontSize: 13,
+              fontSize: 'var(--ui-font-lg)',
             }}
           />
         </div>
@@ -194,7 +194,7 @@ export const IndicatorModal: React.FC = () => {
                   justifyContent: 'space-between',
                   padding: '8px 10px',
                   borderRadius: 7,
-                  fontSize: 12.5,
+                  fontSize: 'var(--ui-font-size)',
                   color: tab === n.key ? 'var(--accent-text)' : 'var(--text-secondary)',
                   background: tab === n.key ? 'var(--accent-soft)' : 'transparent',
                   fontWeight: tab === n.key ? 600 : 400,
@@ -239,7 +239,7 @@ export const IndicatorModal: React.FC = () => {
                   return (
                     <div key={script.id} className="flat-list-row">
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <strong style={{ fontSize: 13 }}>{script.name}</strong>
+                        <strong style={{ fontSize: 'var(--ui-font-lg)' }}>{script.name}</strong>
                       </div>
 
                       <div style={{ display: 'flex', gap: 6 }}>
@@ -287,11 +287,11 @@ export const IndicatorModal: React.FC = () => {
                           <strong style={{ opacity: ind.visible && visibleInTf ? 1 : 0.45 }}>
                             {ind.title}
                           </strong>
-                          <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          <span className="mono" style={{ fontSize: 'var(--ui-font-xs)', color: 'var(--text-muted)' }}>
                             {Object.values(ind.params).join(', ')}
                           </span>
                           {!visibleInTf && (
-                            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            <span style={{ fontSize: 'var(--ui-font-xs)', color: 'var(--text-muted)' }}>
                               当前周期隐藏
                             </span>
                           )}

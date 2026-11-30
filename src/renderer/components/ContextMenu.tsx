@@ -112,7 +112,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, nodes, onClose }
           if (node.type === 'flags') {
             return (
               <div key={node.key} className="flag-dots-row">
-                <span style={{ fontSize: 11, color: 'var(--text-muted)', marginRight: 4 }}>
+                <span style={{ fontSize: 'var(--ui-font-xs)', color: 'var(--text-muted)', marginRight: 4 }}>
                   旗标
                 </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -174,7 +174,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, nodes, onClose }
                       <button
                         key={sub.key}
                         className="context-menu-item"
-                        style={{ padding: '5px 8px', fontSize: 12 }}
+                        style={{ padding: '5px 8px', fontSize: 'var(--ui-font-sm)' }}
                         onClick={() => {
                           sub.onClick();
                           onClose();
@@ -204,7 +204,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, nodes, onClose }
                 <span>{node.label}</span>
               </span>
               {node.rightHint && (
-                <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                <span className="mono" style={{ fontSize: 'var(--ui-font-xs)', color: 'var(--text-muted)' }}>
                   {node.rightHint}
                 </span>
               )}

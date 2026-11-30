@@ -97,7 +97,39 @@ const MANAGED_CSS_VARS = [
   '--font-sans',
   '--font-mono',
   '--ui-font-size',
+  '--ui-font-sm',
+  '--ui-font-xs',
+  '--ui-font-lg',
+  '--ui-font-title',
+  '--ui-font-xl',
+  '--axis-font-size',
 ] as const;
+
+export interface UiFontScaleTokens {
+  base: string;
+  sm: string;
+  xs: string;
+  lg: string;
+  title: string;
+  xl: string;
+}
+
+/**
+ * Maps a body font size preset (12 / 12.5 / 13 / 14) to discrete integer/half-step
+ * tokens that never fall below 11px and never produce 11.5px / 13.5px half-steps.
+ */
+export function resolveUiFontScale(uiFontSize: number): UiFontScaleTokens {
+  if (uiFontSize <= 12) {
+    return { base: '12px', sm: '11px', xs: '11px', lg: '12px', title: '13px', xl: '14px' };
+  }
+  if (uiFontSize < 13) {
+    return { base: '12.5px', sm: '12px', xs: '11px', lg: '13px', title: '14px', xl: '15px' };
+  }
+  if (uiFontSize < 14) {
+    return { base: '13px', sm: '13px', xs: '12px', lg: '14px', title: '15px', xl: '16px' };
+  }
+  return { base: '14px', sm: '14px', xs: '12px', lg: '15px', title: '16px', xl: '17px' };
+}
 
 export function createEmptyThemeLabState(): ThemeLabState {
   return {
@@ -349,7 +381,16 @@ export function applyThemeLabToDocument(
   if (stacks.sans) toApply.set('--font-sans', stacks.sans);
   if (stacks.mono) toApply.set('--font-mono', stacks.mono);
   if (state.fonts.uiFontSize) {
-    toApply.set('--ui-font-size', `${state.fonts.uiFontSize}px`);
+    const scale = resolveUiFontScale(state.fonts.uiFontSize);
+    toApply.set('--ui-font-size', scale.base);
+    toApply.set('--ui-font-sm', scale.sm);
+    toApply.set('--ui-font-xs', scale.xs);
+    toApply.set('--ui-font-lg', scale.lg);
+    toApply.set('--ui-font-title', scale.title);
+    toApply.set('--ui-font-xl', scale.xl);
+  }
+  if (state.fonts.axisTextSize) {
+    toApply.set('--axis-font-size', `${state.fonts.axisTextSize}px`);
   }
 
   for (const key of MANAGED_CSS_VARS) {

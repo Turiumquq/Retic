@@ -580,7 +580,7 @@ export const IndicatorParamsModal: React.FC = () => {
                   key={preset.label}
                   type="button"
                   className={`pill-btn ${presetsMatch(preset.periods) ? 'active' : ''}`}
-                  style={{ padding: '2px 8px', fontSize: 11 }}
+                  style={{ padding: '2px 8px', fontSize: 'var(--ui-font-xs)' }}
                   onClick={() => handleApplyPreset(preset.periods)}
                 >
                   {preset.label}
@@ -707,7 +707,7 @@ export const IndicatorParamsModal: React.FC = () => {
             key={preset.key}
             type="button"
             className={`pill-btn ${visibilityMatchesPreset(visibility, preset.units) ? 'active' : ''}`}
-            style={{ padding: '2px 9px', fontSize: 11 }}
+            style={{ padding: '2px 9px', fontSize: 'var(--ui-font-xs)' }}
             onClick={() => handleApplyVisibilityPreset(preset.units)}
           >
             {preset.label}
