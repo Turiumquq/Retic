@@ -6,15 +6,10 @@ import {
   canResampleUsRthFrom30m,
   classifyUsSeriesSessions,
   classifyUsSession,
-  computeIntradayVwapSeries,
-  countBarsInLatestUsSessionBlock,
   filterCandlesByUsSession,
   filterUsRegularCandles,
-  getUsTradingDayKey,
   isIntradayTimeframe,
   isUsSessionInstrument,
-  resolveLineBaseline,
-  sliceBarsToUsTradingDay,
 } from '../src/shared/sessionUtils.js';
 import type { Candle } from '../src/shared/types.js';
 
@@ -220,10 +215,6 @@ describe('US Session Utilities & Line Chart Styles', () => {
       { timestamp: etEdt('2026-07-14T17:00:00'), open: 104, high: 105, low: 103, close: 104.5, volume: 15 }, // Tue post
     ];
 
-    assert.equal(getUsTradingDayKey(bars[0].timestamp), '2026-07-13');
-    assert.equal(getUsTradingDayKey(bars[1].timestamp), '2026-07-14');
-    assert.equal(getUsTradingDayKey(bars[5].timestamp), '2026-07-14');
-
     assert.equal(filterCandlesByUsSession(bars, '5m', 'all').length, 6);
     assert.deepEqual(
       filterCandlesByUsSession(bars, '5m', 'pre').map((b) => b.timestamp),
@@ -241,277 +232,9 @@ describe('US Session Utilities & Line Chart Styles', () => {
       filterCandlesByUsSession(bars, '5m', 'overnight').map((b) => b.timestamp),
       [etEdt('2026-07-13T20:00:00'), etEdt('2026-07-14T02:00:00')],
     );
-
-    // 5 bars belong to 2026-07-14 cycle when filtered to a non-all session
-    assert.equal(
-      countBarsInLatestUsSessionBlock(
-        bars.map((b) => b.timestamp),
-        'regular',
-      ),
-      5,
-    );
-    // Right after 20:00 ET rollover with < 20 bars in 'all', include previous day too
-    assert.equal(
-      countBarsInLatestUsSessionBlock(
-        bars.map((b) => b.timestamp),
-        'all',
-      ),
-      6,
-    );
   });
 
-  it('computes intraday VWAP resetting across trading days and resolves line baselines', () => {
-    const day1Bar1: Candle = {
-      timestamp: etEdt('2026-07-14T09:30:00'),
-      open: 100,
-      high: 102,
-      low: 99,
-      close: 102, // typical = 101
-      volume: 10,
-    };
-    const day1Bar2: Candle = {
-      timestamp: etEdt('2026-07-14T10:00:00'),
-      open: 102,
-      high: 106,
-      low: 102,
-      close: 104, // typical = 104
-      volume: 30,
-    };
-    const day2ZeroVol: Candle = {
-      timestamp: etEdt('2026-07-15T09:30:00'),
-      open: 105,
-      high: 107,
-      low: 104,
-      close: 106,
-      volume: 0,
-    };
-    const day2ZeroVol2: Candle = {
-      timestamp: etEdt('2026-07-15T10:00:00'),
-      open: 106,
-      high: 108,
-      low: 105,
-      close: 108,
-      volume: 0,
-    };
-
-    const vwap = computeIntradayVwapSeries(
-      [day1Bar1, day1Bar2, day2ZeroVol, day2ZeroVol2],
-      true,
-    );
-    assert.equal(vwap[0], 101);
-    assert.equal(vwap[1], (101 * 10 + 104 * 30) / 40);
-    // Resets on day 2 and falls back to cumulative close average when volume is 0
-    assert.equal(vwap[2], 106);
-    assert.equal(vwap[3], 107);
-
-    const multiDayBaseline = resolveLineBaseline(
-      [day1Bar1, day1Bar2, day2ZeroVol, day2ZeroVol2],
-      { isUsSession: true, isIntraday: true, sessionFilter: 'all', quotePrevClose: 999 },
-    );
-    assert.deepEqual(multiDayBaseline, { price: 104, label: '昨收' });
-
-    const singleDayQuoteBaseline = resolveLineBaseline([day2ZeroVol, day2ZeroVol2], {
-      isUsSession: true,
-      isIntraday: true,
-      sessionFilter: 'pre',
-      quotePrevClose: 103.5,
-    });
-    assert.deepEqual(singleDayQuoteBaseline, { price: 103.5, label: '昨收' });
-
-    const postOpenBaseline = resolveLineBaseline([day2ZeroVol, day2ZeroVol2], {
-      isUsSession: true,
-      isIntraday: true,
-      sessionFilter: 'post',
-      quotePrevClose: 103.5,
-    });
-    assert.deepEqual(postOpenBaseline, { price: 105, label: '盘后开' });
-
-    assert.equal(
-      resolveLineBaseline([day2ZeroVol], {
-        isUsSession: true,
-        isIntraday: false,
-        sessionFilter: 'all',
-      }),
-      null,
-    );
-  });
-
-  it('slices US intraday bars to strictly one trading day and preserves prevDayClose', () => {
-    const multiDayRth: Candle[] = [
-      { timestamp: etEdt('2026-07-13T09:30:00'), open: 90, high: 92, low: 89, close: 91, volume: 10 },
-      { timestamp: etEdt('2026-07-13T15:55:00'), open: 91, high: 93, low: 90, close: 92.5, volume: 15 },
-      { timestamp: etEdt('2026-07-14T09:30:00'), open: 93, high: 95, low: 92, close: 94, volume: 12 },
-      { timestamp: etEdt('2026-07-14T15:55:00'), open: 94, high: 96, low: 93, close: 95.25, volume: 20 },
-      { timestamp: etEdt('2026-07-15T09:30:00'), open: 96, high: 97, low: 95, close: 96.5, volume: 18 },
-      { timestamp: etEdt('2026-07-15T12:00:00'), open: 96.5, high: 98, low: 96, close: 97.5, volume: 25 },
-    ];
-
-    // Latest day (offset 0): strictly 2026-07-15, prevDayClose from 2026-07-14 close
-    const latest = sliceBarsToUsTradingDay(multiDayRth, 0);
-    assert.equal(latest.dayKey, '2026-07-15');
-    assert.deepEqual(latest.availableDays, ['2026-07-13', '2026-07-14', '2026-07-15']);
-    assert.equal(latest.dayOffset, 0);
-    assert.equal(latest.bars.length, 2);
-    assert.equal(latest.warmupBars.length, 4);
-    assert.equal(latest.warmupBars[latest.warmupBars.length - 1].close, 95.25);
-    assert.equal(latest.prevDayClose, 95.25);
-
-    const cappedWarmup = sliceBarsToUsTradingDay(multiDayRth, 0, 2);
-    assert.equal(cappedWarmup.warmupBars.length, 2);
-    assert.equal(cappedWarmup.warmupBars[0].timestamp, etEdt('2026-07-14T09:30:00'));
-
-    const latestBaseline = resolveLineBaseline(latest.bars, {
-      isUsSession: true,
-      isIntraday: true,
-      sessionFilter: 'regular',
-      prevDayClose: latest.prevDayClose,
-    });
-    assert.deepEqual(latestBaseline, { price: 95.25, label: '昨收' });
-
-    // Step back 1 day (offset 1): strictly 2026-07-14, prevDayClose from 2026-07-13 close
-    const prev = sliceBarsToUsTradingDay(multiDayRth, 1);
-    assert.equal(prev.dayKey, '2026-07-14');
-    assert.equal(prev.dayOffset, 1);
-    assert.equal(prev.bars.length, 2);
-    assert.equal(prev.warmupBars.length, 2);
-    assert.equal(prev.prevDayClose, 92.5);
-
-    // Out-of-bounds offset clamps cleanly to earliest day (2026-07-13)
-    const oldest = sliceBarsToUsTradingDay(multiDayRth, 99);
-    assert.equal(oldest.dayKey, '2026-07-13');
-    assert.equal(oldest.dayOffset, 2);
-    assert.equal(oldest.warmupBars.length, 0);
-    assert.equal(oldest.prevDayClose, undefined);
-    assert.equal(oldest.sameDayRthClose, 92.5);
-    assert.equal(oldest.isLatestTradingDay, false);
-  });
-
-  it('resolves US single-day session baselines against RTH close across pre/regular/post/all/overnight and holidays', () => {
-    // Day 1 (2026-07-13): overnight, pre, regular (closes 140), post (closes 142)
-    // Day 2 (2026-07-14): holiday / overnight+pre only, NO RTH bars
-    // Day 3 (2026-07-15): overnight, pre, regular (closes 150), post (closes 152)
-    // Day 4 (2026-07-16): overnight, pre only (no regular/post yet)
-    const bars: Candle[] = [
-      { timestamp: etEdt('2026-07-12T21:00:00'), open: 135, high: 136, low: 134, close: 135.5, volume: 10 }, // Day1 overnight
-      { timestamp: etEdt('2026-07-13T09:25:00'), open: 137, high: 138, low: 136, close: 137.5, volume: 20 }, // Day1 pre
-      { timestamp: etEdt('2026-07-13T10:00:00'), open: 138, high: 140, low: 137, close: 139, volume: 50 }, // Day1 regular
-      { timestamp: etEdt('2026-07-13T15:55:00'), open: 139, high: 141, low: 138.5, close: 140, volume: 60 }, // Day1 regular close
-      { timestamp: etEdt('2026-07-13T19:55:00'), open: 140, high: 142.5, low: 139.5, close: 142, volume: 25 }, // Day1 post
-
-      // Day 2 (2026-07-14): no RTH bars (simulating holiday with extended-hours ticks only)
-      { timestamp: etEdt('2026-07-13T20:00:00'), open: 142, high: 143, low: 141, close: 142.5, volume: 5 }, // Day2 overnight
-      { timestamp: etEdt('2026-07-14T08:00:00'), open: 142.5, high: 144, low: 142, close: 143, volume: 8 }, // Day2 pre
-
-      // Day 3 (2026-07-15): full sessions
-      { timestamp: etEdt('2026-07-14T20:00:00'), open: 143, high: 144, low: 142, close: 143.5, volume: 10 }, // Day3 overnight
-      { timestamp: etEdt('2026-07-15T04:00:00'), open: 144, high: 145, low: 143, close: 144.5, volume: 15 }, // Day3 pre
-      { timestamp: etEdt('2026-07-15T09:25:00'), open: 144.5, high: 146, low: 144, close: 145, volume: 18 }, // Day3 pre
-      { timestamp: etEdt('2026-07-15T09:30:00'), open: 145, high: 148, low: 144.5, close: 147, volume: 80 }, // Day3 regular
-      { timestamp: etEdt('2026-07-15T15:55:00'), open: 149, high: 151, low: 148.5, close: 150, volume: 90 }, // Day3 regular close
-      { timestamp: etEdt('2026-07-15T16:00:00'), open: 150.5, high: 152, low: 150, close: 151, volume: 30 }, // Day3 post
-      { timestamp: etEdt('2026-07-15T19:55:00'), open: 151, high: 153, low: 150.5, close: 152, volume: 22 }, // Day3 post
-
-      // Day 4 (2026-07-16): latest day, pre-market in progress, no RTH yet
-      { timestamp: etEdt('2026-07-15T20:00:00'), open: 152, high: 153, low: 151.5, close: 152.5, volume: 12 }, // Day4 overnight
-      { timestamp: etEdt('2026-07-16T04:00:00'), open: 153, high: 156.8, low: 151.5, close: 151.55, volume: 40 }, // Day4 pre
-    ];
-
-    // 1. Pre-market on Day 4: prevDayClose MUST be Day 3 RTH close (150), NOT Day 3 pre-market close (145)
-    const day4Pre = sliceBarsToUsTradingDay(bars, 0, { timeframe: '5m', sessionFilter: 'pre' });
-    assert.equal(day4Pre.dayKey, '2026-07-16');
-    assert.equal(day4Pre.isLatestTradingDay, true);
-    assert.equal(day4Pre.bars.length, 1);
-    assert.equal(day4Pre.prevDayClose, 150);
-    assert.equal(day4Pre.sameDayRthClose, undefined);
-    assert.deepEqual(
-      resolveLineBaseline(day4Pre.bars, {
-        isUsSession: true,
-        isIntraday: true,
-        sessionFilter: 'pre',
-        prevDayClose: day4Pre.prevDayClose,
-        sameDayRthClose: day4Pre.sameDayRthClose,
-        quotePrevClose: 999,
-      }),
-      { price: 150, label: '昨收' },
-    );
-
-    // 2. Overnight on Day 4: prevDayClose is Day 3 RTH close (150)
-    const day4Overnight = sliceBarsToUsTradingDay(bars, 0, {
-      timeframe: '5m',
-      sessionFilter: 'overnight',
-    });
-    assert.equal(day4Overnight.dayKey, '2026-07-16');
-    assert.equal(day4Overnight.prevDayClose, 150);
-    assert.deepEqual(
-      resolveLineBaseline(day4Overnight.bars, {
-        isUsSession: true,
-        isIntraday: true,
-        sessionFilter: 'overnight',
-        prevDayClose: day4Overnight.prevDayClose,
-      }),
-      { price: 150, label: '昨收' },
-    );
-
-    // 3. All-day on Day 4: prevDayClose is Day 3 RTH close (150), NOT Day 3 post-market close (152)
-    const day4All = sliceBarsToUsTradingDay(bars, 0, { timeframe: '5m', sessionFilter: 'all' });
-    assert.equal(day4All.dayKey, '2026-07-16');
-    assert.equal(day4All.prevDayClose, 150);
-    assert.deepEqual(
-      resolveLineBaseline(day4All.bars, {
-        isUsSession: true,
-        isIntraday: true,
-        sessionFilter: 'all',
-        prevDayClose: day4All.prevDayClose,
-      }),
-      { price: 150, label: '昨收' },
-    );
-
-    // 4. Regular on Day 4 (when Day 4 has no RTH bars yet): displays Day 3 regular,
-    //    isLatestTradingDay is false (so stale Day 4 quotePrevClose won't be used),
-    //    and prevDayClose skips Day 2 holiday to Day 1 RTH close (140)!
-    const day3Reg = sliceBarsToUsTradingDay(bars, 0, { timeframe: '5m', sessionFilter: 'regular' });
-    assert.equal(day3Reg.dayKey, '2026-07-15');
-    assert.equal(day3Reg.isLatestTradingDay, false);
-    assert.equal(day3Reg.bars.length, 2);
-    assert.equal(day3Reg.prevDayClose, 140);
-    assert.equal(day3Reg.sameDayRthClose, 150);
-    assert.deepEqual(
-      resolveLineBaseline(day3Reg.bars, {
-        isUsSession: true,
-        isIntraday: true,
-        sessionFilter: 'regular',
-        prevDayClose: day3Reg.prevDayClose,
-      }),
-      { price: 140, label: '昨收' },
-    );
-
-    // 5. Post-market on Day 3: baseline is same-day RTH close (150, '盘中收')
-    const day3Post = sliceBarsToUsTradingDay(bars, 0, { timeframe: '5m', sessionFilter: 'post' });
-    assert.equal(day3Post.dayKey, '2026-07-15');
-    assert.equal(day3Post.sameDayRthClose, 150);
-    assert.deepEqual(
-      resolveLineBaseline(day3Post.bars, {
-        isUsSession: true,
-        isIntraday: true,
-        sessionFilter: 'post',
-        prevDayClose: day3Post.prevDayClose,
-        sameDayRthClose: day3Post.sameDayRthClose,
-      }),
-      { price: 150, label: '盘中收' },
-    );
-
-    // 6. Multi-day US 'all' series (non-sliced) in resolveLineBaseline picks Day 3 RTH close (150), not Day 3 post (152)
-    assert.deepEqual(
-      resolveLineBaseline(bars, {
-        isUsSession: true,
-        isIntraday: true,
-        sessionFilter: 'all',
-      }),
-      { price: 150, label: '昨收' },
-    );
-  });
-
-  it('builds dynamic trend line chart styles cleanly, distinct from area chart', async () => {
+  it('builds a plain line style distinct from the area chart', async () => {
     const g = globalThis as unknown as { window?: unknown };
     const hadWindow = 'window' in g;
     const prevWindow = g.window;
@@ -521,98 +244,25 @@ describe('US Session Utilities & Line Chart Styles', () => {
     try {
       const {
         buildChartStyles,
-        fitSingleDayLineChartViewport,
         getDataListSignature,
         setChartIndicatorWarmupBars,
         wrapIndicatorCalcWithWarmup,
       } = await import('../src/renderer/engine/klineAdapter.js');
-      const upLine = buildChartStyles(DEFAULT_SETTINGS, 'dark', 'line', 'up');
-      const downLine = buildChartStyles(DEFAULT_SETTINGS, 'dark', 'line', 'down');
-      const neutralLine = buildChartStyles(DEFAULT_SETTINGS, 'dark', 'line', 'neutral');
-
-      assert.equal(upLine.candle?.type, 'area');
-      assert.equal(upLine.candle?.area?.smooth, false);
-      assert.equal(upLine.candle?.area?.lineColor, '#e5484d'); // cn scheme upColor
-      assert.equal(downLine.candle?.area?.lineColor, '#00b578'); // cn scheme downColor
-      assert.equal(neutralLine.candle?.area?.lineColor, '#4c8dff');
-      const bg = upLine.candle?.area?.backgroundColor;
-      assert.ok(Array.isArray(bg));
-      const stop0 = bg[0];
-      assert.ok(stop0);
-      assert.equal(stop0.offset, 0);
-      assert.ok(stop0.color?.includes('0)'));
-      assert.equal(upLine.candle?.area?.point?.show, true);
+      // Line: a plain close line with no fill and no live dot, in one colour.
+      const lineStyle = buildChartStyles(DEFAULT_SETTINGS, 'dark', 'line');
+      assert.equal(lineStyle.candle?.type, 'area');
+      assert.equal(lineStyle.candle?.area?.smooth, false);
+      assert.equal(lineStyle.candle?.area?.backgroundColor, 'rgba(0, 0, 0, 0)');
+      assert.equal(lineStyle.candle?.area?.point?.show, false);
 
       const areaStyle = buildChartStyles(DEFAULT_SETTINGS, 'dark', 'area');
       assert.equal(areaStyle.candle?.type, 'area');
       assert.equal(areaStyle.candle?.area?.smooth, true);
       assert.ok(Array.isArray(areaStyle.candle?.area?.backgroundColor));
       assert.equal(areaStyle.candle?.area?.point?.show, true);
-      assert.equal(areaStyle.candle?.area?.point?.animation, true);
+      assert.equal(areaStyle.candle?.area?.lineColor, lineStyle.candle?.area?.lineColor);
 
-      let appliedBarSpace = 0;
-      let scrolledDuration = -1;
-      const mockChart = {
-        id: 'test-warmup-chart',
-        getDataList: () => new Array(10).fill({ timestamp: 1, open: 1, high: 1, low: 1, close: 1 }),
-        getSize: () => ({ width: 1000, height: 500 }),
-        setBarSpace: (space: number) => {
-          appliedBarSpace = space;
-        },
-        scrollToRealTime: (ms?: number) => {
-          scrolledDuration = ms ?? -1;
-        },
-        getYAxisOptions: () => undefined,
-        getYAxes: () => [],
-        overrideYAxis: () => {},
-        getPaneOptions: () => [],
-      };
-      fitSingleDayLineChartViewport(
-        mockChart as unknown as Parameters<typeof fitSingleDayLineChartViewport>[0],
-        10,
-      );
-      assert.ok(
-        appliedBarSpace > 90,
-        `expected barSpace > 90 for 10 bars across 1000px, got ${appliedBarSpace}`,
-      );
-      assert.equal(scrolledDuration, 0);
-
-      // Regression: the pane narrows right after the fit (resize, wider price labels).
-      // The deferred refit must use the settled width so the session start stays visible.
-      {
-        let paneWidth = 1000;
-        let lastSpace = 0;
-        const frames: Array<() => void> = [];
-        const g2 = globalThis as unknown as { requestAnimationFrame?: unknown };
-        const prevRaf = g2.requestAnimationFrame;
-        g2.requestAnimationFrame = (cb: () => void) => {
-          frames.push(cb);
-          return frames.length;
-        };
-        try {
-          const resizingChart = {
-            ...mockChart,
-            getSize: () => ({ width: paneWidth, height: 500 }),
-            setBarSpace: (space: number) => {
-              lastSpace = space;
-            },
-          };
-          fitSingleDayLineChartViewport(
-            resizingChart as unknown as Parameters<typeof fitSingleDayLineChartViewport>[0],
-            10,
-          );
-          const staleSpace = lastSpace;
-          paneWidth = 700;
-          while (frames.length > 0) frames.shift()?.();
-          assert.ok(lastSpace < staleSpace, 'refit should shrink bars to the narrower pane');
-          assert.ok(
-            lastSpace * 10 <= 700,
-            `10 bars at ${lastSpace}px must fit a 700px pane`,
-          );
-        } finally {
-          g2.requestAnimationFrame = prevRaf;
-        }
-      }
+      const mockChart = { id: 'test-warmup-chart' };
 
       // Test indicator calc warm-up wrapper (simulates MACD requiring 35 bars)
       const makeBars = (count: number, startTs: number, basePrice: number): Candle[] =>

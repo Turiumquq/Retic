@@ -10,24 +10,9 @@ import type {
   Instrument,
   LayoutMode,
   PersistedState,
-  UsSessionFilter,
   WatchlistLabelMode,
   WorkspaceTab,
 } from './types.js';
-
-const VALID_US_SESSION_FILTERS = new Set<UsSessionFilter>([
-  'all',
-  'pre',
-  'regular',
-  'post',
-  'overnight',
-]);
-
-function normalizeLineSessionFilter(raw: unknown): UsSessionFilter | undefined {
-  return typeof raw === 'string' && VALID_US_SESSION_FILTERS.has(raw as UsSessionFilter)
-    ? (raw as UsSessionFilter)
-    : undefined;
-}
 
 export type IdFactory = (prefix: string) => string;
 
@@ -71,7 +56,6 @@ export function cloneSlots(
     ...slot,
     instrument: { ...slot.instrument },
     yAxisMode: slot.yAxisMode ?? 'normal',
-    lineSessionFilter: normalizeLineSessionFilter(slot.lineSessionFilter),
     indicators: cloneIndicators(slot.indicators ?? [], idFactory),
   }));
 }
@@ -124,7 +108,6 @@ export function normalizeSlots(
         : defSlot.timeframe,
       chartType: slotObj.chartType ?? defSlot.chartType,
       yAxisMode: slotObj.yAxisMode ?? 'normal',
-      lineSessionFilter: normalizeLineSessionFilter(slotObj.lineSessionFilter) ?? 'all',
       indicators: Array.isArray(slotObj.indicators)
         ? slotObj.indicators
             .map((ind) => sanitizeIndicatorInstance(ind))
@@ -272,7 +255,6 @@ export function createTabFromTemplate(params: {
     timeframe: sourceActive.timeframe,
     chartType: sourceActive.chartType,
     yAxisMode: sourceActive.yAxisMode ?? 'normal',
-    lineSessionFilter: normalizeLineSessionFilter(sourceActive.lineSessionFilter),
     indicators: makeSlotIndicators(primaryIndicators),
   };
 

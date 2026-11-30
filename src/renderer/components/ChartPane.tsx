@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   dispose,
   init,
@@ -9,7 +9,6 @@ import {
 } from 'klinecharts';
 import {
   ArrowRightToLine,
-  ChevronLeft,
   ChevronRight,
   Maximize2,
   Minimize2,
@@ -32,12 +31,9 @@ import { useShallow } from 'zustand/react/shallow';
 import {
   classifyUsSession,
   doesBarMatchUsSessionFilter,
-  getUsTradingDayKey,
   isCloseStampedRthOnlySeries,
   isIntradayTimeframe,
   isUsSessionInstrument,
-  resolveLineBaseline,
-  sliceBarsToUsTradingDay,
   US_SESSION_FILTER_OPTIONS,
   US_SESSION_LABELS,
   type UsSessionFilter,
@@ -50,9 +46,8 @@ import {
 } from '../../shared/indicatorLayoutUtils.js';
 import { formatTimeframeLabel } from '../../shared/timeframeUtils.js';
 import { formatBarCountdown, isMarketTradingAt } from '../../shared/marketHours.js';
-import type { Candle, ChartSlotState, IndicatorInstance, Timeframe } from '../../shared/types.js';
+import type { Candle, ChartSlotState, IndicatorInstance } from '../../shared/types.js';
 
-const LINE_CHART_TIMEFRAME: Timeframe = '1m';
 import {
   applyChartViewportSettings,
   applyDrawingsOverlayState,
@@ -63,23 +58,17 @@ import {
   captureSubPaneHeights,
   cleanupChartCustomRuntimes,
   exportChartDrawings,
-  fitSingleDayLineChartViewport,
   getChartDrawingSnapshot,
   getIndicatorLegendValues,
-  getLineChartVwapAtIndex,
   isChartYAxisAutoScale,
-  LINE_ALL_DAY_MIN_BAR_SPACE_PX,
-  LINE_SINGLE_DAY_RIGHT_OFFSET_PX,
   measureSubPaneRects,
   removeInProgressDrawings,
   resetChartYAxisAutoScale,
-  restoreCandleBarSpace,
   restoreChartDrawings,
   setChartIndicatorWarmupBars,
   startInteractiveDrawing,
   syncIndicatorsOnChart,
   syncAxisExtremes,
-  syncLineChartOverlay,
   syncUsSessionBackground,
   timeframeToPeriod,
   updateChartDrawing,
@@ -138,28 +127,12 @@ interface HudBarInfo {
 
 export const ChartPane: React.FC<ChartPaneProps> = ({
   tabId,
-  slot: storedSlot,
+  slot,
   isActive,
   showActiveRing,
   canMaximize,
   isMaximized,
 }) => {
-  // The line chart is always 1m. A single US session (盘前/盘中/盘后/夜盘) is a fixed
-  // intraday view with no main-pane indicators (its own 均价线 is drawn separately);
-  // 全天 keeps them. The stored timeframe and indicators are left untouched.
-  const slot = useMemo(() => {
-    if (storedSlot.chartType !== 'line') return storedSlot;
-    const singleSession =
-      isUsSessionInstrument(storedSlot.instrument) &&
-      (storedSlot.lineSessionFilter ?? 'all') !== 'all';
-    return {
-      ...storedSlot,
-      timeframe: LINE_CHART_TIMEFRAME,
-      indicators: singleSession
-        ? storedSlot.indicators.filter((ind) => ind.paneType === 'sub')
-        : storedSlot.indicators,
-    };
-  }, [storedSlot]);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
   const liveCbRef = useRef<((data: KLineData) => void) | null>(null);
@@ -224,25 +197,14 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const setActiveDrawingTool = useAppStore((s) => s.setActiveDrawingTool);
   const saveDrawingsForKey = useAppStore((s) => s.saveDrawingsForKey);
   const setSlotYAxisAuto = useAppStore((s) => s.setSlotYAxisAuto);
-  const setSlotLineSessionFilter = useAppStore((s) => s.setSlotLineSessionFilter);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const showToast = useAppStore((s) => s.showToast);
-  const slotQuote = useAppStore((s) => s.quotes[slot.instrument.id]);
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [emptySessionNotice, setEmptySessionNotice] = useState<UsSessionFilter | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [dataRev, setDataRev] = useState(0);
-  const [lineDayOffset, setLineDayOffset] = useState(0);
-  const [lineDayInfo, setLineDayInfo] = useState<{
-    dayKey: string | null;
-    availableDays: string[];
-    dayOffset: number;
-    prevDayClose?: number;
-    sameDayRthClose?: number;
-    isLatestTradingDay?: boolean;
-  }>({ dayKey: null, availableDays: [], dayOffset: 0 });
   const [drawRestartSeq, setDrawRestartSeq] = useState(0);
   const [hudBar, setHudBar] = useState<HudBarInfo | null>(null);
   const [hoverTooltip, setHoverTooltip] = useState<{
@@ -290,45 +252,19 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const axisHighTagRef = useRef<HTMLDivElement | null>(null);
   const axisLowTagRef = useRef<HTMLDivElement | null>(null);
 
-  const isLineChart = slot.chartType === 'line';
   const isUsSession = isUsSessionInstrument(slot.instrument);
   const isIntraday = isIntradayTimeframe(slot.timeframe);
   const isUsIntraday = isUsSession && isIntraday;
-  const singleDayLineMode = isLineChart && isUsIntraday;
-  const lineSessionFilter: UsSessionFilter = slot.lineSessionFilter ?? 'all';
-  const effectiveSessionFilter: UsSessionFilter = !isUsIntraday
-    ? 'all'
-    : isLineChart
-      ? lineSessionFilter
-      : settings.usRegularHoursOnly
-        ? 'regular'
-        : 'all';
+  const effectiveSessionFilter: UsSessionFilter =
+    isUsIntraday && settings.usRegularHoursOnly ? 'regular' : 'all';
   const effectiveSessionFilterRef = useRef<UsSessionFilter>(effectiveSessionFilter);
   effectiveSessionFilterRef.current = effectiveSessionFilter;
-  const singleDayLineModeRef = useRef(singleDayLineMode);
-  /** Right-edge gap for the single-day line fit; set from `lineLive` below. */
-  const lineEndInsetRef = useRef(LINE_SINGLE_DAY_RIGHT_OFFSET_PX);
-  /** Narrowest bar spacing the single-day fit may use; set from `lineLocked` below. */
-  const lineMinBarSpaceRef = useRef(0);
-  singleDayLineModeRef.current = singleDayLineMode;
-  const lineDayOffsetRef = useRef(lineDayOffset);
-  lineDayOffsetRef.current = lineDayOffset;
-  const lineDayInfoRef = useRef(lineDayInfo);
-  lineDayInfoRef.current = lineDayInfo;
-  const rawLineBarsCacheRef = useRef<{
-    key: string;
-    bars: Candle[];
-    warmupByDay: Map<string, Candle[]>;
-  } | null>(null);
 
   const loadSeqRef = useRef(0);
   const prevInstIdRef = useRef(slot.instrument.id);
   const prevPrecRef = useRef(effectivePrecision);
   const prevTfRef = useRef(slot.timeframe);
   const prevSessionFilterRef = useRef(effectiveSessionFilter);
-  const prevSingleDayModeRef = useRef(singleDayLineMode);
-  const prevIsLineChartRef = useRef(isLineChart);
-  const prevLineDayOffsetRef = useRef(lineDayOffset);
   const prevReloadNonceRef = useRef(reloadNonce);
   const lastScreenshotSeqRef = useRef(screenshotCommand?.seq ?? 0);
   const lastRangeSeqRef = useRef(rangePresetCommand?.seq ?? 0);
@@ -591,38 +527,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       if (incomingId === subId && liveCbRef.current && chart.getDataList().length > 0) {
         const curSlot = slotRef.current;
         const filter = effectiveSessionFilterRef.current;
-        if (singleDayLineModeRef.current) {
-          const cache = rawLineBarsCacheRef.current;
-          if (cache && cache.bars.length > 0) {
-            const lastIdx = cache.bars.length - 1;
-            if (cache.bars[lastIdx].timestamp === candle.timestamp) {
-              cache.bars[lastIdx] = candle;
-            } else if (candle.timestamp > cache.bars[lastIdx].timestamp) {
-              cache.bars.push(candle);
-            }
-          }
-          if (
-            filter !== 'all' &&
-            !doesBarMatchUsSessionFilter(candle.timestamp, curSlot.timeframe, filter)
-          ) {
-            return;
-          }
-          if (lineDayOffsetRef.current > 0) return;
-          const activeDay = lineDayInfoRef.current.dayKey;
-          if (activeDay && getUsTradingDayKey(candle.timestamp) !== activeDay) {
-            rawLineBarsCacheRef.current = null;
-            setReloadNonce((n) => n + 1);
-            return;
-          }
-          const prevLen = chart.getDataList().length;
-          liveCbRef.current(candle);
-          if (chart.getDataList().length > prevLen) {
-            fitSingleDayLineChartViewport(chart, chart.getDataList().length, lineEndInsetRef.current, lineMinBarSpaceRef.current);
-          }
-          syncLastBarHud(chart);
-          setDataRev((n) => n + 1);
-          return;
-        }
         if (
           filter !== 'all' &&
           !doesBarMatchUsSessionFilter(candle.timestamp, curSlot.timeframe, filter)
@@ -639,8 +543,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       getBars: async ({ type, timestamp, callback }) => {
         const curSlot = slotRef.current;
         const curSettings = settingsRef.current;
-        const isSingleDay = singleDayLineModeRef.current;
-        if (type === 'backward' || (isSingleDay && type === 'forward')) {
+        if (type === 'backward') {
           callback([], { forward: false, backward: false });
           return;
         }
@@ -680,121 +583,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         }
 
         try {
-          if (isSingleDay) {
-            const cacheKey = `${curSlot.instrument.id}|${curSlot.timeframe}|all|${curSettings.defaultFqt}`;
-            const fetchLimit =
-              curSlot.timeframe === '1m' ? 3000 : curSlot.timeframe === '5m' ? 1500 : 1000;
-            let rawBars: Candle[];
-            if (rawLineBarsCacheRef.current?.key === cacheKey) {
-              rawBars = rawLineBarsCacheRef.current.bars;
-            } else {
-              rawBars = await window.tradingAPI.getKlines({
-                instrument: curSlot.instrument,
-                timeframe: curSlot.timeframe,
-                limit: fetchLimit,
-                fqt: curSettings.defaultFqt,
-                sessionFilter: 'all',
-              });
-              if (seq !== loadSeqRef.current) {
-                callback([], { forward: false, backward: false });
-                return;
-              }
-              rawLineBarsCacheRef.current = {
-                key: cacheKey,
-                bars: rawBars,
-                warmupByDay: new Map<string, Candle[]>(),
-              };
-            }
-
-            const sliced = sliceBarsToUsTradingDay(rawBars, lineDayOffsetRef.current, {
-              maxWarmupBars: 250,
-              timeframe: curSlot.timeframe,
-              sessionFilter: filter,
-            });
-            const nextDayInfo = {
-              dayKey: sliced.dayKey,
-              availableDays: sliced.availableDays,
-              dayOffset: sliced.dayOffset,
-              prevDayClose: sliced.prevDayClose,
-              sameDayRthClose: sliced.sameDayRthClose,
-              isLatestTradingDay: sliced.isLatestTradingDay,
-            };
-            lineDayInfoRef.current = nextDayInfo;
-            setLineDayInfo(nextDayInfo);
-
-            let warmupBars = sliced.warmupBars;
-            if (
-              warmupBars.length < 250 &&
-              sliced.bars.length > 0 &&
-              sliced.dayKey
-            ) {
-              const cachedWarmup = rawLineBarsCacheRef.current?.warmupByDay.get(sliced.dayKey);
-              if (cachedWarmup !== undefined) {
-                warmupBars = cachedWarmup;
-              } else {
-                try {
-                  const continuousPrior = await window.tradingAPI.getKlines({
-                    instrument: curSlot.instrument,
-                    timeframe: curSlot.timeframe,
-                    limit: 250,
-                    endTime: sliced.bars[0].timestamp,
-                    fqt: curSettings.defaultFqt,
-                    sessionFilter: 'all',
-                  });
-                  if (seq !== loadSeqRef.current) {
-                    callback([], { forward: false, backward: false });
-                    return;
-                  }
-                  const strictPrior = continuousPrior.filter(
-                    (b) => b.timestamp < sliced.bars[0].timestamp,
-                  );
-                  if (strictPrior.length > warmupBars.length) {
-                    warmupBars = strictPrior.slice(-250);
-                  }
-                  rawLineBarsCacheRef.current?.warmupByDay.set(sliced.dayKey, warmupBars);
-                } catch {
-                  // Graceful fallback to sliced.warmupBars
-                }
-              }
-            }
-
-            setChartIndicatorWarmupBars(chart, warmupBars);
-            callback(sliced.bars, { forward: false, backward: false });
-            setLoading(false);
-            setEmptySessionNotice(
-              sliced.bars.length === 0 && filter !== 'all' ? filter : null,
-            );
-            syncLastBarHud(chart);
-            setDataRev((n) => n + 1);
-
-            if (sliced.bars.length > 0) {
-              const targetCount = sliced.bars.length;
-              requestAnimationFrame(() => {
-                if (chartRef.current === chart) {
-                  chart.setOffsetRightDistance(LINE_SINGLE_DAY_RIGHT_OFFSET_PX);
-                  fitSingleDayLineChartViewport(chart, targetCount, lineEndInsetRef.current, lineMinBarSpaceRef.current);
-                  syncYAxisAutoState();
-                }
-              });
-            }
-
-            const drawKey = getDrawingKey(curSlot);
-            const saved = drawingsRef.current[drawKey] ?? [];
-            restoreChartDrawings(chart, saved, stableDrawingCallbacks, {
-              lock: drawingsLockedRef.current,
-              visible: drawingsVisibleRef.current,
-            });
-            return;
-          }
-
-          if (type === 'init') {
-            const emptyInfo = { dayKey: null, availableDays: [], dayOffset: 0 };
-            lineDayInfoRef.current = emptyInfo;
-            setLineDayInfo(emptyInfo);
-          }
-
-          const initLimit =
-            curSlot.chartType === 'line' && curSlot.timeframe === '1m' ? 1500 : 500;
+          const initLimit = 500;
           const fetchBars = () =>
             window.tradingAPI.getKlines({
               instrument: curSlot.instrument,
@@ -876,7 +665,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           curSlot.instrument,
           curSlot.timeframe,
           settingsRef.current.defaultFqt,
-          singleDayLineModeRef.current ? 'all' : effectiveSessionFilterRef.current,
+          effectiveSessionFilterRef.current,
         );
       },
       unsubscribeBar: () => {
@@ -898,7 +687,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       chart,
       settingsRef.current,
       slotRef.current.yAxisMode ?? 'normal',
-      singleDayLineModeRef.current ? LINE_SINGLE_DAY_RIGHT_OFFSET_PX : undefined,
+      undefined,
       hasVisibleOverlayVolume(
         slotRef.current.indicators,
         settingsRef.current.volumeDisplayMode,
@@ -923,7 +712,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       enabled:
         isUsSessionInstrument(inst) &&
         isIntradayTimeframe(slotRef.current.timeframe) &&
-        slotRef.current.chartType !== 'line' &&
         settingsRef.current.showUsExtendedHoursBg !== false &&
         effectiveSessionFilterRef.current === 'all',
       resolvedTheme: resolvedThemeRef.current,
@@ -965,17 +753,12 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       placeAxisTag(axisLowTagRef.current, extremes.low, extremes);
     });
 
-    // Under the last-price tag: time left in the bar while the market trades; nothing
-    // while it's closed or when the line chart shows a past trading day.
+    // Under the last-price tag: time left in the bar while the market trades.
     chart.setFormatter({
       formatExtendText: ({ data }) => {
         if (!data) return '';
-        if (singleDayLineModeRef.current && lineDayOffsetRef.current > 0) return '';
         const cur = slotRef.current;
-        const regularOnly =
-          cur.chartType === 'line'
-            ? effectiveSessionFilterRef.current === 'regular'
-            : Boolean(settingsRef.current.usRegularHoursOnly);
+        const regularOnly = Boolean(settingsRef.current.usRegularHoursOnly);
         const now = Date.now();
         const trading = isMarketTradingAt(cur.instrument, now, { usRegularOnly: regularOnly });
         if (trading === false) return '';
@@ -984,24 +767,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     });
 
     let lastContainerHeight = el.clientHeight;
-    let lastContainerWidth = el.clientWidth;
     const ro = new ResizeObserver(() => {
       chart.resize();
       const nextHeight = el.clientHeight;
-      const nextWidth = el.clientWidth;
-      if (
-        singleDayLineModeRef.current &&
-        nextWidth > 0 &&
-        Math.abs(nextWidth - lastContainerWidth) >= 2
-      ) {
-        lastContainerWidth = nextWidth;
-        const count = chart.getDataList().length;
-        if (count > 0) {
-          fitSingleDayLineChartViewport(chart, count, lineEndInsetRef.current, lineMinBarSpaceRef.current);
-        }
-      } else if (nextWidth > 0) {
-        lastContainerWidth = nextWidth;
-      }
       if (
         nextHeight > 0 &&
         Math.abs(nextHeight - lastContainerHeight) >= 2 &&
@@ -1050,53 +818,12 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     };
   }, [subId]);
 
-  const chartDataList = (() => {
-    void dataRev;
-    return chartRef.current?.getDataList() ?? [];
-  })();
-
-  const lineBaseline = isLineChart
-    ? resolveLineBaseline(chartDataList, {
-        isUsSession,
-        isIntraday,
-        sessionFilter: effectiveSessionFilter,
-        prevDayClose: singleDayLineMode ? lineDayInfo.prevDayClose : undefined,
-        sameDayRthClose: singleDayLineMode ? lineDayInfo.sameDayRthClose : undefined,
-        quotePrevClose:
-          !singleDayLineMode || lineDayInfo.isLatestTradingDay
-            ? slotQuote?.prevClose
-            : undefined,
-      })
-    : null;
-
-  const lineTrend: 'up' | 'down' | 'neutral' = (() => {
-    if (!isLineChart || chartDataList.length === 0) return 'neutral';
-    const latest = chartDataList[chartDataList.length - 1]?.close;
-    const refPrice = lineBaseline?.price ?? chartDataList[0]?.open;
-    if (!Number.isFinite(latest) || !Number.isFinite(refPrice)) return 'neutral';
-    if (latest > refPrice) return 'up';
-    if (latest < refPrice) return 'down';
-    return 'neutral';
-  })();
-
-  // A single-day line is "live" only while the session it shows is still trading; once
-  // it has ended (or an earlier day is shown) the pulsing end dot goes away and the line
-  // runs straight into the price axis. Re-checked every 30s so a session close shows up
-  // (the same clock decides whether the bar countdown is showing).
+  // Re-checked every 30s so a session close hides the bar countdown.
   const [clockMs, setClockMs] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setClockMs(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, []);
-  const lineLive =
-    !singleDayLineMode ||
-    (lineDayInfo.dayOffset === 0 &&
-      lineDayInfo.dayKey !== null &&
-      getUsTradingDayKey(clockMs) === lineDayInfo.dayKey &&
-      (effectiveSessionFilter === 'all' ||
-        doesBarMatchUsSessionFilter(clockMs, LINE_CHART_TIMEFRAME, effectiveSessionFilter)));
-  lineEndInsetRef.current = lineLive ? LINE_SINGLE_DAY_RIGHT_OFFSET_PX : 0;
-
 
   // Mirrors the formatExtendText rule set up with the chart, so the price tag knows
   // whether to join with the countdown row underneath.
@@ -1104,11 +831,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     settings.showLastPriceLine &&
     settings.showBarCountdown !== false &&
     formatBarCountdown(slot.timeframe, clockMs, clockMs) !== null &&
-    !(singleDayLineMode && lineDayOffset > 0) &&
     isMarketTradingAt(slot.instrument, clockMs, {
-      usRegularOnly: isLineChart
-        ? effectiveSessionFilter === 'regular'
-        : Boolean(settings.usRegularHoursOnly),
+      usRegularOnly: Boolean(settings.usRegularHoursOnly),
     }) !== false;
 
   // Apply chart styles dynamically without destroying chart data
@@ -1120,58 +844,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         settings,
         resolvedTheme,
         slot.chartType,
-        lineTrend,
-        lineLive,
         countdownShown,
       ),
     );
-  }, [settings, resolvedTheme, slot.chartType, lineTrend, lineLive, countdownShown]);
-
-  // The line chart is fitted to its data, so it never zooms. A single US session view
-  // is fixed in place; 全天 (and non-US line charts) can still be dragged.
-  const lineLocked = isLineChart && isUsIntraday && effectiveSessionFilter !== 'all';
-  // 全天 keeps 1m bars wide enough for a label every couple of bars (latest at the right,
-  // drag for earlier); a single session is squeezed to fit the pane.
-  lineMinBarSpaceRef.current = lineLocked ? 0 : LINE_ALL_DAY_MIN_BAR_SPACE_PX;
-  useEffect(() => {
-    const chart = chartRef.current;
-    if (!chart || !singleDayLineModeRef.current) return;
-    const count = chart.getDataList().length;
-    if (count > 0) fitSingleDayLineChartViewport(chart, count, lineEndInsetRef.current, lineMinBarSpaceRef.current);
-  }, [lineLive, lineLocked]);
-  useEffect(() => {
-    chartRef.current?.setZoomEnabled(!isLineChart);
-    chartRef.current?.setScrollEnabled(!lineLocked);
-  }, [isLineChart, lineLocked]);
-
-  // Sync line-chart overlay (baseline reference, intraday VWAP, high/low markers)
-  useEffect(() => {
-    const chart = chartRef.current;
-    if (!chart) return;
-    syncLineChartOverlay(chart, {
-      enabled: isLineChart,
-      isIntraday,
-      isUsSession,
-      showVwap: settings.lineShowVwap !== false,
-      showHighLowMark: settings.showHighLowMark,
-      baseline: lineBaseline,
-      precision: effectivePrecision,
-      yAxisPosition: settings.yAxisPosition,
-      resolvedTheme,
-    });
-  }, [
-    isLineChart,
-    isIntraday,
-    isUsSession,
-    settings.lineShowVwap,
-    settings.showHighLowMark,
-    settings.yAxisPosition,
-    lineBaseline?.price,
-    lineBaseline?.label,
-    effectivePrecision,
-    resolvedTheme,
-    dataRev,
-  ]);
+  }, [settings, resolvedTheme, slot.chartType, countdownShown]);
 
   const hasOverlayVolume = hasVisibleOverlayVolume(
     slot.indicators,
@@ -1186,7 +862,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       chart,
       settings,
       slot.yAxisMode ?? 'normal',
-      singleDayLineMode ? LINE_SINGLE_DAY_RIGHT_OFFSET_PX : undefined,
+      undefined,
       hasOverlayVolume,
     );
     syncSubPaneRects();
@@ -1196,7 +872,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     settings.rightOffsetPx,
     settings.timezone,
     slot.yAxisMode,
-    singleDayLineMode,
     hasOverlayVolume,
   ]);
 
@@ -1212,14 +887,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       return;
     }
     lastRangeSeqRef.current = rangePresetCommand.seq;
-    if (singleDayLineModeRef.current) {
-      const count = chart.getDataList().length;
-      if (count > 0) {
-        fitSingleDayLineChartViewport(chart, count, lineEndInsetRef.current, lineMinBarSpaceRef.current);
-      }
-      syncYAxisAutoState();
-      return;
-    }
     const { months } = rangePresetCommand;
     if (months) {
       const covered = applyTimeRangePreset(chart, months);
@@ -1274,7 +941,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       });
   }, [screenshotCommand, slot.slotId, showToast]);
 
-  // Sync symbol, precision, timeframe, session filter, single-day mode, day offset, or forced reload
+  // Sync symbol, precision, timeframe, session filter, or forced reload
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -1282,18 +949,11 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     const precChanged = prevPrecRef.current !== effectivePrecision;
     const tfChanged = prevTfRef.current !== slot.timeframe;
     const filterChanged = prevSessionFilterRef.current !== effectiveSessionFilter;
-    const singleDayChanged = prevSingleDayModeRef.current !== singleDayLineMode;
-    const dayOffsetChanged = prevLineDayOffsetRef.current !== lineDayOffset;
     const reloadTriggered = prevReloadNonceRef.current !== reloadNonce;
-    // Line and candle views keep separate drawings, so a chart-type switch reloads them.
-    const lineModeChanged = prevIsLineChartRef.current !== isLineChart;
-    prevIsLineChartRef.current = isLineChart;
     prevInstIdRef.current = slot.instrument.id;
     prevPrecRef.current = effectivePrecision;
     prevTfRef.current = slot.timeframe;
     prevSessionFilterRef.current = effectiveSessionFilter;
-    prevSingleDayModeRef.current = singleDayLineMode;
-    prevLineDayOffsetRef.current = lineDayOffset;
     prevReloadNonceRef.current = reloadNonce;
 
     if (
@@ -1301,16 +961,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       !precChanged &&
       !tfChanged &&
       !filterChanged &&
-      !singleDayChanged &&
-      !dayOffsetChanged &&
-      !reloadTriggered &&
-      !lineModeChanged
+      !reloadTriggered
     ) {
       return;
     }
 
     if (
-      (instChanged || tfChanged || filterChanged || singleDayChanged || lineModeChanged) &&
+      (instChanged || tfChanged || filterChanged) &&
       (replayDataRef.current || replayUiRef.current)
     ) {
       replayDataRef.current = null;
@@ -1319,18 +976,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       if (useAppStore.getState().replaySlotId === slot.slotId) setReplaySlotId(null);
     }
 
-    if (instChanged || tfChanged || filterChanged || singleDayChanged) {
-      if (instChanged || tfChanged || singleDayChanged) {
-        rawLineBarsCacheRef.current = null;
-      }
-      if (singleDayChanged && !singleDayLineMode) {
-        restoreCandleBarSpace(chart);
-      }
-      if (lineDayOffsetRef.current !== 0) {
-        lineDayOffsetRef.current = 0;
-        prevLineDayOffsetRef.current = 0;
-        setLineDayOffset(0);
-      }
+    if (instChanged || tfChanged || filterChanged) {
       setSelectedOverlayId(null);
       setEditingOverlayId(null);
       setHoverTooltip(null);
@@ -1339,8 +985,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         resetChartYAxisAutoScale(chart);
         syncYAxisAutoState();
       }
-    } else if (reloadTriggered) {
-      rawLineBarsCacheRef.current = null;
     }
 
     if (instChanged || precChanged) {
@@ -1358,7 +1002,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     if (
       !instChanged &&
       !tfChanged &&
-      (filterChanged || singleDayChanged || dayOffsetChanged || reloadTriggered || lineModeChanged)
+      (filterChanged || reloadTriggered)
     ) {
       chart.resetData();
     }
@@ -1369,10 +1013,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     effectivePrecision,
     slot.timeframe,
     effectiveSessionFilter,
-    singleDayLineMode,
-    lineDayOffset,
     reloadNonce,
-    isLineChart,
   ]);
 
   const firstSettingsMountRef = useRef(true);
@@ -1421,10 +1062,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     syncSubPaneRects();
   }, [dataRev]);
 
-  // The line chart picks sessions with its own tabs instead of tinted bands.
   const shouldShowSessionBg =
     isUsIntraday &&
-    !isLineChart &&
     settings.showUsExtendedHoursBg !== false &&
     effectiveSessionFilter === 'all';
 
@@ -1782,27 +1421,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     }
     return s;
   };
-  const hudSession = hudBar && !isLineChart ? resolveBarSession(hudBar.timestamp) : null;
-  const hudVwap =
-    chartRef.current &&
-    isLineChart &&
-    isIntraday &&
-    settings.lineShowVwap !== false &&
-    hudBar
-      ? getLineChartVwapAtIndex(chartRef.current, hudBar.dataIndex)
-      : null;
-  const hudRefPrice =
-    isLineChart && lineBaseline ? lineBaseline.price : (hudBar?.prevClose ?? 0);
-  const hudDiff = hudBar ? hudBar.close - hudRefPrice : 0;
-  const hudDiffPct = hudRefPrice > 0 ? (hudDiff / hudRefPrice) * 100 : 0;
-  const lineBarColor = !hudBar
-    ? 'var(--text-secondary)'
-    : hudDiff > 0
-      ? 'var(--up-color)'
-      : hudDiff < 0
-        ? 'var(--down-color)'
-        : 'var(--text-primary)';
-
+  const hudSession = hudBar ? resolveBarSession(hudBar.timestamp) : null;
   const overlayIndicators: IndicatorInstance[] = [];
   const subIndicators: IndicatorInstance[] = [];
   for (const ind of slot.indicators) {
@@ -2127,29 +1746,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                     {US_SESSION_LABELS[hudSession]}
                   </span>
                 )}
-                {isLineChart ? (
-                  <>
-                    <span>
-                      价{' '}
-                      <span style={{ color: lineBarColor, fontWeight: 600 }}>
-                        {hudBar.close.toFixed(effectivePrecision)}
-                      </span>
-                    </span>
-                    <span style={{ color: lineBarColor, fontWeight: 600 }}>
-                      {hudDiff >= 0 ? '+' : ''}
-                      {hudDiff.toFixed(effectivePrecision)} ({hudDiffPct >= 0 ? '+' : ''}
-                      {hudDiffPct.toFixed(2)}%)
-                    </span>
-                    {hudVwap !== null && (
-                      <span style={{ color: '#e5a93b' }}>
-                        均 {hudVwap.toFixed(effectivePrecision)}
-                      </span>
-                    )}
-                    <span style={{ color: 'var(--text-muted)' }}>
-                      量 {formatVolumeCompact(hudBar.volume)}
-                    </span>
-                  </>
-                ) : (
+                {(
                   <>
                     <span>
                       开 <span style={{ color: barColor }}>{hudBar.open.toFixed(effectivePrecision)}</span>
@@ -2175,83 +1772,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               </div>
             )}
           </div>
-
-          {isLineChart && (
-            <div
-              className="line-session-bar"
-              onMouseDown={(e) => e.stopPropagation()}
-            >
-              {isUsSession && (
-                <div className="line-session-tabs" role="tablist" aria-label="折线图美股时段">
-                  {US_SESSION_FILTER_OPTIONS.map((opt) => {
-                    const active = lineSessionFilter === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        className={`line-session-btn ${opt.value} ${active ? 'active' : ''}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSlotLineSessionFilter(slot.slotId, opt.value);
-                        }}
-                      >
-                        <span className="line-session-dot" />
-                        <span>{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {singleDayLineMode && lineDayInfo.dayKey && (
-                <div className="line-day-nav" aria-label="切换交易日">
-                  <button
-                    type="button"
-                    className="line-day-nav-btn"
-                    disabled={lineDayInfo.dayOffset >= lineDayInfo.availableDays.length - 1}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setLineDayOffset(lineDayInfo.dayOffset + 1);
-                    }}
-                  >
-                    <ChevronLeft size={12} />
-                  </button>
-                  <span
-                    className="line-day-label mono"
-                  >
-                    {lineDayInfo.dayKey}
-                  </span>
-                  <button
-                    type="button"
-                    className="line-day-nav-btn"
-                    disabled={lineDayInfo.dayOffset <= 0}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setLineDayOffset(Math.max(0, lineDayInfo.dayOffset - 1));
-                    }}
-                  >
-                    <ChevronRight size={12} />
-                  </button>
-                </div>
-              )}
-
-              {isIntraday && (
-                <button
-                  type="button"
-                  className={`line-vwap-btn ${settings.lineShowVwap !== false ? 'active' : ''}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    updateSettings({ lineShowVwap: settings.lineShowVwap === false });
-                  }}
-                >
-                  <span className="line-vwap-swatch" />
-                  <span>均价线</span>
-                </button>
-              )}
-            </div>
-          )}
 
           {overlayIndicators.length > 0 && (
             <button
@@ -2481,7 +2001,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                   : diff < 0
                     ? 'var(--down-color)'
                     : 'var(--text-primary)';
-              const hoverSession = isLineChart ? null : resolveBarSession(b.timestamp);
+              const hoverSession = resolveBarSession(b.timestamp);
               return (
                 <>
                   <div className="kline-tooltip-time mono">
@@ -2594,7 +2114,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           </div>
         )}
         {!loading && !errorMsg && emptySessionNotice && (
-          <div className="chart-status-banner line-empty-banner">
+          <div className="chart-status-banner session-empty-banner">
             <span>
               当前数据源暂无「
               {US_SESSION_FILTER_OPTIONS.find((o) => o.value === emptySessionNotice)?.label ??
@@ -2605,24 +2125,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               type="button"
               className="tb-btn tb-btn-primary"
               style={{ height: 22, padding: '0 8px' }}
-              onClick={() => {
-                setSlotLineSessionFilter(slot.slotId, 'all');
-                if (!isLineChart) {
-                  updateSettings({ usRegularHoursOnly: false });
-                }
-              }}
+              onClick={() => updateSettings({ usRegularHoursOnly: false })}
             >
               切回全天
-            </button>
-            <button
-              type="button"
-              className="tb-btn tb-btn-soft"
-              style={{ height: 22, padding: '0 8px' }}
-              onClick={() => {
-                setSlotLineSessionFilter(slot.slotId, 'regular');
-              }}
-            >
-              查看盘中
             </button>
           </div>
         )}

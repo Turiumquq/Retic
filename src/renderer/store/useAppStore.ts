@@ -16,7 +16,6 @@ import type {
   Quote,
   SavedDrawing,
   Timeframe,
-  UsSessionFilter,
   WatchlistCollection,
   WatchlistFolder,
   WatchlistItemMeta,
@@ -203,7 +202,6 @@ interface AppStore extends PersistedState {
   toggleFavoriteTimeframe: (timeframe: Timeframe) => void;
   toggleFavoriteChartKind: (kind: ChartKind) => void;
   setSlotChartType: (slotId: string, chartType: CandleChartType) => void;
-  setSlotLineSessionFilter: (slotId: string, filter: UsSessionFilter) => void;
   setSlotYAxisMode: (slotId: string, mode: YAxisScaleMode) => void;
 
   addBuiltinIndicator: (slotId: string, name: string) => void;
@@ -1029,12 +1027,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
     schedulePersist(get);
   },
 
-  setSlotLineSessionFilter: (slotId, lineSessionFilter) => {
-    set((state) =>
-      updateActiveTabSlot(state, slotId, (slot) => ({ ...slot, lineSessionFilter })),
-    );
-    schedulePersist(get);
-  },
 
   setSlotYAxisMode: (slotId, mode) => {
     set((state) =>
@@ -2072,8 +2064,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
 }));
 
 export function getDrawingKey(slot: ChartSlotState): string {
-  // The line chart keeps its own drawings; candle drawings don't carry over.
-  if (slot.chartType === 'line') return `${slot.instrument.id}__line`;
   return `${slot.instrument.id}__${slot.timeframe}`;
 }
 

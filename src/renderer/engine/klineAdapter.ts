@@ -39,8 +39,6 @@ import { registerAllCustomOverlays } from './overlays/index.js';
 import { APP_FONT_STACK } from '../../shared/defaults.js';
 import {
   classifyUsSeriesSessions,
-  computeIntradayVwapSeries,
-  getLineChartDayKey,
   US_SESSION_LABELS,
   type UsTradingSession,
 } from '../../shared/sessionUtils.js';
@@ -157,9 +155,6 @@ export function buildChartStyles(
   settings: AppSettings,
   resolvedTheme: 'dark' | 'light',
   chartType: CandleChartType,
-  lineTrend: 'up' | 'down' | 'neutral' = 'neutral',
-  /** Line chart only: false once the shown session has ended, which hides the live dot. */
-  lineLive = true,
   /** The bar countdown is showing under the last price: draw both as one tag. */
   countdownShown = false,
 ): DeepPartial<Styles> {
@@ -188,14 +183,6 @@ export function buildChartStyles(
   const overlayColor = settings.drawingColor || accentHex;
   const overlayLineWidth = settings.drawingLineWidth || 1.5;
   const isLine = chartType === 'line';
-  const lineColor =
-    lineTrend === 'up'
-      ? upColor
-      : lineTrend === 'down'
-        ? downColor
-        : isDark
-          ? '#4c8dff'
-          : '#2563eb';
 
   return {
     grid: {
@@ -230,25 +217,15 @@ export function buildChartStyles(
         downWickColor: downColor,
         noChangeWickColor: noChangeColor,
       },
+      // klinecharts has no plain line type: the line chart is an area with no fill.
       area: isLine
         ? {
-            lineSize: 2,
-            lineColor,
+            lineSize: 1.5,
+            lineColor: accentHex,
             value: 'close',
             smooth: false,
-            backgroundColor: [
-              { offset: 0, color: hexToRgba(lineColor, 0.0) },
-              { offset: 1, color: hexToRgba(lineColor, isDark ? 0.1 : 0.08) },
-            ],
-            point: {
-              show: lineLive,
-              color: lineColor,
-              radius: 3,
-              rippleColor: hexToRgba(lineColor, isDark ? 0.28 : 0.22),
-              rippleRadius: 7,
-              animation: settings.animationsEnabled !== false,
-              animationDuration: 1800,
-            },
+            backgroundColor: 'rgba(0, 0, 0, 0)',
+            point: { show: false },
           }
         : {
             lineSize: 2,
@@ -488,9 +465,6 @@ export function applyYAxisScaleMode(chart: Chart, mode: YAxisScaleMode): void {
   });
 }
 
-export const LINE_SINGLE_DAY_RIGHT_OFFSET_PX = 4;
-/** 1m 全天 line: room for a 3-digit label every 2 bars (≈21px text + 4px gap ≤ 2 bars). */
-export const LINE_ALL_DAY_MIN_BAR_SPACE_PX = 14;
 export const DEFAULT_CANDLE_Y_AXIS_GAP = { top: 0.2, bottom: 0.1 } as const;
 export const OVERLAY_VOLUME_CANDLE_Y_AXIS_GAP = { top: 0.16, bottom: 0.32 } as const;
 export const VOL_OVERLAY_INDICATOR_NAME = 'ANTITRADE_VOL_OVERLAY';
@@ -540,61 +514,6 @@ export function applyVisibleRangePreset(
   chart.setBarSpace(clamped);
   resetChartYAxisAutoScale(chart);
   chart.scrollToRealTime(options?.animateMs ?? 160);
-}
-
-const CANDLE_MIN_BAR_SPACE = 1;
-const LINE_MIN_BAR_SPACE = 0.05;
-
-/**
- * Stretch a single trading-day line chart edge to edge: the first point sits on the
- * pane's left edge and the last one `endInset` px inside the price axis.
- * klinecharts places bar i at W - offset - (n - i - 0.5) * barSpace.
- */
-export function fitSingleDayLineChartViewport(
-  chart: Chart,
-  barsCount: number,
-  endInset: number = LINE_SINGLE_DAY_RIGHT_OFFSET_PX,
-  /** When fitting would make bars narrower than this, keep this width and anchor the
-   * latest bar at the right instead; earlier bars are reached by dragging. */
-  minBarSpace = 0,
-): void {
-  const fit = () => {
-    try {
-      const n = Math.min(barsCount, chart.getDataList().length);
-      if (n === 0) return;
-      const width = chart.getSize('candle_pane', 'main')?.width ?? 0;
-      if (width <= 0) return;
-      // endInset: room for the live dot; 0 runs the line straight into the axis.
-      const fitted = n > 1 ? (width - endInset) / (n - 1) : width;
-      const barSpace = Math.min(600, Math.max(minBarSpace, fitted));
-      const offset = endInset - barSpace / 2;
-      // A full 1m day (up to 1440 points) is denser than 1px per bar in a split pane;
-      // klinecharts silently drops bar spaces under its limit, so lower it for this view.
-      chart.setLayoutOptions({
-        barSpaceLimit: { min: LINE_MIN_BAR_SPACE, max: 600 },
-      });
-      chart.setBarSpace(barSpace);
-      chart.setOffsetRightDistance(offset);
-      resetChartYAxisAutoScale(chart);
-    } catch {
-      // Chart was disposed before the deferred refit ran.
-    }
-  };
-  fit();
-  if (typeof requestAnimationFrame !== 'function') return;
-  // The main pane's width settles a frame later (container resize, wider price-axis
-  // labels). Fitting against the stale width makes bars too wide and pushes the start
-  // of the session off the left edge, so fit again once layout has caught up.
-  requestAnimationFrame(() => {
-    fit();
-    requestAnimationFrame(fit);
-  });
-}
-
-/** Undo the single-day line fit when the pane goes back to candles. */
-export function restoreCandleBarSpace(chart: Chart, barSpace = 8): void {
-  chart.setLayoutOptions({ barSpaceLimit: { min: CANDLE_MIN_BAR_SPACE, max: 600 } });
-  chart.setBarSpace(barSpace);
 }
 
 /** Fit the last `months` months of loaded data; returns false if history is too short. */
@@ -840,7 +759,6 @@ function getWarmupWrappedBuiltinCalc(
 
 export function cleanupChartCustomRuntimes(chart: Chart): void {
   sessionBgRuntimeMap.delete(chart.id);
-  lineOverlayRuntimeMap.delete(chart.id);
   axisExtremesListeners.delete(chart.id);
   chartIndicatorWarmupMap.delete(chart.id);
   const prefix = `${chart.id}::`;
@@ -854,319 +772,6 @@ export function cleanupChartCustomRuntimes(chart: Chart): void {
       chartBuiltinCalcWrapperMap.delete(key);
     }
   }
-}
-
-export const LINE_OVERLAY_INDICATOR_ID = '__line_chart_overlay__';
-const LINE_OVERLAY_INDICATOR_NAME = 'ANTITRADE_LINE_OVERLAY';
-
-export interface LineOverlayRuntimeConfig {
-  enabled: boolean;
-  isIntraday: boolean;
-  isUsSession: boolean;
-  showVwap: boolean;
-  showHighLowMark: boolean;
-  baseline: { price: number; label: string } | null;
-  precision: number;
-  yAxisPosition: 'left' | 'right';
-  resolvedTheme: 'dark' | 'light';
-}
-
-interface LineOverlayRuntimeEntry extends LineOverlayRuntimeConfig {
-  ticker?: string;
-  vwap: Array<number | null>;
-  dayKeys: string[];
-  lastDataSig: string;
-}
-
-const lineOverlayRuntimeMap = new Map<string, LineOverlayRuntimeEntry>();
-
-function refreshLineOverlayCache(
-  runtime: LineOverlayRuntimeEntry,
-  dataList: readonly KLineData[],
-  ticker?: string,
-): void {
-  const resolvedTicker = ticker ?? runtime.ticker;
-  const sig = `${getDataListSignature(dataList, resolvedTicker)}:${runtime.isUsSession ? 'us' : 'std'}`;
-  if (sig === runtime.lastDataSig && runtime.vwap.length === dataList.length) {
-    return;
-  }
-  const candles: Candle[] = dataList.map((d) => ({
-    timestamp: d.timestamp,
-    open: d.open,
-    high: d.high,
-    low: d.low,
-    close: d.close,
-    volume: d.volume ?? 0,
-    turnover: d.turnover ?? 0,
-  }));
-  runtime.ticker = resolvedTicker;
-  runtime.vwap = computeIntradayVwapSeries(candles, runtime.isUsSession);
-  runtime.dayKeys = candles.map((c) => getLineChartDayKey(c.timestamp, runtime.isUsSession));
-  runtime.lastDataSig = sig;
-}
-
-function ensureLineOverlayIndicatorRegistered(): string {
-  if (getSupportedIndicators().includes(LINE_OVERLAY_INDICATOR_NAME)) {
-    return LINE_OVERLAY_INDICATOR_NAME;
-  }
-
-  registerIndicator<Record<string, number | null>, unknown, unknown>({
-    name: LINE_OVERLAY_INDICATOR_NAME,
-    shortName: '',
-    series: 'normal',
-    shouldOhlc: false,
-    shouldFormatBigNumber: false,
-    zLevel: 10,
-    figures: [],
-    shouldUpdate: () => ({ calc: true, draw: true }),
-    calc: (dataList: KLineData[], indicator: Indicator<Record<string, number | null>>) => {
-      const chartId = extractChartIdFromSessionExtendData(indicator.extendData);
-      const runtime = chartId ? lineOverlayRuntimeMap.get(chartId) : undefined;
-      if (runtime?.enabled) {
-        refreshLineOverlayCache(runtime, dataList, runtime.ticker);
-      }
-      return [];
-    },
-    draw: ({ ctx, chart, indicator, bounding, xAxis, yAxis }) => {
-      if (!indicator.visible) return true;
-      const chartId = extractChartIdFromSessionExtendData(indicator.extendData);
-      const runtime = chartId ? lineOverlayRuntimeMap.get(chartId) : undefined;
-      if (!runtime?.enabled) return true;
-
-      const dataList = chart.getDataList();
-      if (dataList.length === 0) return true;
-
-      refreshLineOverlayCache(runtime, dataList, chart.getSymbol()?.ticker);
-
-      const visibleRange = chart.getVisibleRange();
-      const from = Math.max(0, Math.floor(visibleRange.from) - 1);
-      const to = Math.min(dataList.length - 1, Math.ceil(visibleRange.to) + 1);
-      if (from > to) return true;
-
-      const isDark = runtime.resolvedTheme === 'dark';
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(bounding.left, bounding.top, bounding.width, bounding.height);
-      ctx.clip();
-
-      // 1. Baseline reference dashed line + pill tag
-      if (
-        runtime.baseline &&
-        runtime.isIntraday &&
-        Number.isFinite(runtime.baseline.price)
-      ) {
-        const rawY = yAxis.convertToPixel(runtime.baseline.price);
-        if (
-          Number.isFinite(rawY) &&
-          rawY >= bounding.top - 2 &&
-          rawY <= bounding.top + bounding.height + 2
-        ) {
-          const y = Math.round(rawY) + 0.5;
-          ctx.save();
-          ctx.strokeStyle = isDark
-            ? 'rgba(161, 161, 170, 0.42)'
-            : 'rgba(100, 116, 139, 0.42)';
-          ctx.lineWidth = 1;
-          ctx.setLineDash([4, 4]);
-          ctx.beginPath();
-          ctx.moveTo(bounding.left, y);
-          ctx.lineTo(bounding.left + bounding.width, y);
-          ctx.stroke();
-
-          const tagText = `${runtime.baseline.label} ${runtime.baseline.price.toFixed(runtime.precision)}`;
-          ctx.font = `500 10px ${APP_FONT_STACK.num}`;
-          const textW = ctx.measureText(tagText).width;
-          const pillW = textW + 10;
-          const pillH = 16;
-          const pillX =
-            runtime.yAxisPosition === 'left'
-              ? bounding.left + bounding.width - pillW - 6
-              : bounding.left + 6;
-          const pillY = Math.max(
-            bounding.top + 4,
-            Math.min(bounding.top + bounding.height - pillH - 4, y - pillH / 2),
-          );
-          ctx.setLineDash([]);
-          ctx.fillStyle = isDark ? 'rgba(26, 26, 30, 0.9)' : 'rgba(255, 255, 255, 0.94)';
-          ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.14)';
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.roundRect(pillX, pillY, pillW, pillH, 3);
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillStyle = isDark ? '#b4b4ba' : '#4b5563';
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(tagText, pillX + 5, pillY + pillH / 2 + 0.5);
-          ctx.restore();
-        }
-      }
-
-      // 2. Intraday VWAP average line (broken cleanly at day boundaries)
-      if (runtime.showVwap && runtime.isIntraday && runtime.vwap.length === dataList.length) {
-        ctx.save();
-        ctx.strokeStyle = isDark ? 'rgba(245, 180, 65, 0.85)' : 'rgba(217, 119, 6, 0.85)';
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        let started = false;
-        let prevDayKey: string | null = null;
-        for (let i = from; i <= to; i++) {
-          const val = runtime.vwap[i];
-          const dKey = runtime.dayKeys[i];
-          if (val === null || !Number.isFinite(val)) {
-            started = false;
-            prevDayKey = dKey;
-            continue;
-          }
-          const x = xAxis.convertToPixel(i);
-          const y = yAxis.convertToPixel(val);
-          if (!started || (prevDayKey !== null && dKey !== prevDayKey)) {
-            ctx.moveTo(x, y);
-            started = true;
-          } else {
-            ctx.lineTo(x, y);
-          }
-          prevDayKey = dKey;
-        }
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // 3. Viewport High / Low close markers
-      if (runtime.showHighLowMark) {
-        let maxIdx = -1;
-        let minIdx = -1;
-        let maxVal = -Infinity;
-        let minVal = Infinity;
-        for (let i = from; i <= to; i++) {
-          const c = dataList[i]?.close;
-          if (!Number.isFinite(c)) continue;
-          if (c > maxVal) {
-            maxVal = c;
-            maxIdx = i;
-          }
-          if (c < minVal) {
-            minVal = c;
-            minIdx = i;
-          }
-        }
-        const markerColor = isDark ? '#9c9ca0' : '#5a606d';
-        const drawExtremum = (idx: number, val: number, isHigh: boolean) => {
-          const x = xAxis.convertToPixel(idx);
-          const y = yAxis.convertToPixel(val);
-          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-          ctx.save();
-          ctx.fillStyle = markerColor;
-          ctx.beginPath();
-          ctx.arc(x, y, 2.5, 0, Math.PI * 2);
-          ctx.fill();
-
-          const text = val.toFixed(runtime.precision);
-          ctx.font = `500 10px ${APP_FONT_STACK.num}`;
-          const tw = ctx.measureText(text).width;
-          const clampedX = Math.max(
-            bounding.left + tw / 2 + 4,
-            Math.min(bounding.left + bounding.width - tw / 2 - 4, x),
-          );
-          ctx.textAlign = 'center';
-          if (isHigh) {
-            const ty = Math.max(bounding.top + 13, y - 5);
-            ctx.textBaseline = 'bottom';
-            ctx.fillText(text, clampedX, ty);
-          } else {
-            const ty = Math.min(bounding.top + bounding.height - 14, y + 5);
-            ctx.textBaseline = 'top';
-            ctx.fillText(text, clampedX, ty);
-          }
-          ctx.restore();
-        };
-        if (maxIdx !== -1) drawExtremum(maxIdx, maxVal, true);
-        if (minIdx !== -1 && minIdx !== maxIdx) drawExtremum(minIdx, minVal, false);
-      }
-
-      ctx.restore();
-      return true;
-    },
-  });
-
-  return LINE_OVERLAY_INDICATOR_NAME;
-}
-
-export function syncLineChartOverlay(
-  chart: Chart,
-  options: LineOverlayRuntimeConfig,
-): void {
-  if (!options.enabled) {
-    lineOverlayRuntimeMap.delete(chart.id);
-    if (chart.getIndicators({ id: LINE_OVERLAY_INDICATOR_ID }).length > 0) {
-      chart.removeIndicator({ id: LINE_OVERLAY_INDICATOR_ID });
-    }
-    return;
-  }
-
-  const regName = ensureLineOverlayIndicatorRegistered();
-  const prev = lineOverlayRuntimeMap.get(chart.id);
-  const ticker = chart.getSymbol()?.ticker;
-  const tickerChanged = prev !== undefined && prev.ticker !== ticker;
-  const next: LineOverlayRuntimeEntry = {
-    ...options,
-    ticker,
-    vwap: tickerChanged ? [] : (prev?.vwap ?? []),
-    dayKeys: tickerChanged ? [] : (prev?.dayKeys ?? []),
-    lastDataSig: tickerChanged ? '' : (prev?.lastDataSig ?? ''),
-  };
-  refreshLineOverlayCache(next, chart.getDataList(), ticker);
-  lineOverlayRuntimeMap.set(chart.id, next);
-
-  const extendData = JSON.stringify({
-    chartId: chart.id,
-    ticker: ticker ?? '',
-    theme: options.resolvedTheme,
-    showVwap: options.showVwap,
-    showHighLowMark: options.showHighLowMark,
-    baseline: options.baseline,
-    precision: options.precision,
-    yAxisPosition: options.yAxisPosition,
-    isIntraday: options.isIntraday,
-    isUsSession: options.isUsSession,
-  });
-
-  const exists = chart.getIndicators({ id: LINE_OVERLAY_INDICATOR_ID }).length > 0;
-  if (!exists) {
-    chart.createIndicator(
-      {
-        id: LINE_OVERLAY_INDICATOR_ID,
-        name: regName,
-        shortName: '',
-        paneId: 'candle_pane',
-        zLevel: 10,
-        visible: true,
-        extendData,
-        createTooltipDataSource: SUPPRESS_OVERLAY_TOOLTIP,
-      },
-      true,
-    );
-  } else {
-    chart.overrideIndicator({
-      id: LINE_OVERLAY_INDICATOR_ID,
-      name: regName,
-      zLevel: 10,
-      visible: true,
-      extendData,
-      createTooltipDataSource: SUPPRESS_OVERLAY_TOOLTIP,
-    });
-  }
-}
-
-export function getLineChartVwapAtIndex(chart: Chart, dataIndex: number): number | null {
-  const runtime = lineOverlayRuntimeMap.get(chart.id);
-  if (!runtime?.enabled || !runtime.isIntraday || !runtime.showVwap) return null;
-  const dataList = chart.getDataList();
-  refreshLineOverlayCache(runtime, dataList, chart.getSymbol()?.ticker);
-  if (dataIndex < 0 || dataIndex >= runtime.vwap.length) return null;
-  const val = runtime.vwap[dataIndex];
-  return typeof val === 'number' && Number.isFinite(val) ? val : null;
 }
 
 export const US_SESSION_BG_INDICATOR_ID = '__us_session_bg__';
@@ -2146,7 +1751,6 @@ export function syncIndicatorsOnChart(
   for (const ind of existing) {
     if (
       ind.id === US_SESSION_BG_INDICATOR_ID ||
-      ind.id === LINE_OVERLAY_INDICATOR_ID ||
       ind.id === AXIS_EXTREMES_INDICATOR_ID
     ) {
       continue;

@@ -103,7 +103,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   syncIndicatorsAcrossCharts: true,
   showUsExtendedHoursBg: true,
   usRegularHoursOnly: false,
-  lineShowVwap: true,
   volumeDisplayMode: 'sub',
 };
 

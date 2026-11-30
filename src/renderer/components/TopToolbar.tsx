@@ -84,7 +84,6 @@ export const TopToolbar: React.FC = () => {
     toggleFavoriteTimeframe,
     toggleFavoriteChartKind,
     setSlotChartType,
-    setSlotLineSessionFilter,
     setLayout,
     updateSettings,
     toggleFocusMode,
@@ -120,7 +119,6 @@ export const TopToolbar: React.FC = () => {
       toggleFavoriteTimeframe: s.toggleFavoriteTimeframe,
       toggleFavoriteChartKind: s.toggleFavoriteChartKind,
       setSlotChartType: s.setSlotChartType,
-      setSlotLineSessionFilter: s.setSlotLineSessionFilter,
       setLayout: s.setLayout,
       updateSettings: s.updateSettings,
       toggleFocusMode: s.toggleFocusMode,
@@ -159,12 +157,9 @@ export const TopToolbar: React.FC = () => {
   const canUndo = (history?.past.length ?? 0) > 0;
   const canRedo = (history?.future.length ?? 0) > 0;
   const replayActive = replaySlotId === activeSlot.slotId;
-  const isLineMode = activeSlot.chartType === 'line';
   const isUsSession = isUsSessionInstrument(inst);
   const isIntraday = isIntradayTimeframe(activeSlot.timeframe);
-  const isRthActive = isLineMode
-    ? activeSlot.lineSessionFilter === 'regular'
-    : Boolean(settings.usRegularHoursOnly);
+  const isRthActive = Boolean(settings.usRegularHoursOnly);
   const detailCardVisible =
     !uiState.focusMode && uiState.watchlistOpen && !uiState.watchlistDetailsCollapsed;
   const quote = activeQuote;
@@ -238,8 +233,7 @@ export const TopToolbar: React.FC = () => {
 
         <div className="toolbar-sep" />
 
-        {/* Favorite Timeframes + Dropdown (the line chart is fixed at 1m) */}
-        {!isLineMode && (
+        {/* Favorite Timeframes + Dropdown */}
         <div className="dropdown-anchor" ref={tfAnchorRef}>
           <div className="segmented-group" aria-label="周期切换">
             {favList.map((tf) => (
@@ -383,9 +377,8 @@ export const TopToolbar: React.FC = () => {
             </>
           )}
         </div>
-        )}
 
-        {!isLineMode && <div className="toolbar-sep" />}
+        <div className="toolbar-sep" />
 
         {/* Chart kinds: pinned icons + full menu behind the chevron */}
         <div className="dropdown-anchor tb-kind-row" ref={chartAnchorRef}>
@@ -454,17 +447,14 @@ export const TopToolbar: React.FC = () => {
 
 
         {/* US Session RTH Toggle on Main Toolbar */}
-        {isUsSession && !isLineMode && <div className="toolbar-sep" />}
-        {isUsSession && !isLineMode && (
+        {isUsSession && <div className="toolbar-sep" />}
+        {isUsSession && (
           <button
             type="button"
             className={`tb-btn tb-btn-soft tb-session-switch ${isRthActive ? 'active' : ''}`}
             style={{ opacity: isIntraday ? 1 : 0.65 }}
             onClick={() => {
               const next = !isRthActive;
-              if (isLineMode) {
-                setSlotLineSessionFilter(activeSlot.slotId, next ? 'regular' : 'all');
-              }
               updateSettings({ usRegularHoursOnly: next });
               if (next && !isIntraday) {
                 setSlotTimeframe(activeSlot.slotId, '5m');
@@ -486,15 +476,13 @@ export const TopToolbar: React.FC = () => {
 
         <AlertsMenu instrument={inst} />
 
-        {!isLineMode && (
-          <button
-            type="button"
-            className={`tb-btn tb-btn-soft ${replayActive ? 'active' : ''}`}
-            onClick={() => setReplaySlotId(replayActive ? null : activeSlot.slotId)}
-          >
-            回放
-          </button>
-        )}
+        <button
+          type="button"
+          className={`tb-btn tb-btn-soft ${replayActive ? 'active' : ''}`}
+          onClick={() => setReplaySlotId(replayActive ? null : activeSlot.slotId)}
+        >
+          回放
+        </button>
 
         <div className="toolbar-sep" />
 
