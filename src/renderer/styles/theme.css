@@ -5921,34 +5921,48 @@ html[data-motion='reduced'] .fund-seg-thumb {
 /* Hero Readout Strip */
 .fund-trend-hero {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 16px;
+  flex-wrap: nowrap;
+  gap: 16px;
+  height: 66px;
+  box-sizing: border-box;
   padding: 2px 2px 4px;
+  overflow: hidden;
 }
 
 .fund-trend-hero-left {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .fund-trend-hero-meta {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
+  height: 20px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .fund-trend-period-badge {
   font-size: 11px;
   font-weight: 600;
+  line-height: 1.25;
   padding: 1px 7px;
   border-radius: 5px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .fund-trend-period-badge.forecast {
@@ -5963,34 +5977,45 @@ html[data-motion='reduced'] .fund-seg-thumb {
   gap: 4px;
   font-size: 11px;
   color: var(--amber);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .fund-trend-hero-hint {
   font-size: 11px;
   color: var(--text-muted);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .fund-trend-hero-val-row {
   display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 8px 12px;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 10px;
+  height: 34px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .fund-trend-hero-val {
-  font-size: 29px;
+  font-size: 28px;
   font-weight: 700;
-  line-height: 1.1;
-  letter-spacing: -0.025em;
+  line-height: 1.18;
+  letter-spacing: -0.02em;
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .fund-trend-hero-deltas {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .fund-trend-delta-pill {
@@ -6004,6 +6029,8 @@ html[data-motion='reduced'] .fund-seg-thumb {
   color: var(--text-secondary);
   background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .fund-trend-delta-pill.up {
@@ -6027,6 +6054,9 @@ html[data-motion='reduced'] .fund-seg-thumb {
   border-radius: 8px;
   background: color-mix(in srgb, var(--amber) 9%, var(--bg-subtle));
   border: 1px dashed color-mix(in srgb, var(--amber) 42%, transparent);
+  flex-shrink: 0;
+  max-width: 44%;
+  overflow: hidden;
 }
 
 .fund-trend-hf-top {
@@ -6035,6 +6065,10 @@ html[data-motion='reduced'] .fund-seg-thumb {
   gap: 4px;
   font-size: 11px;
   color: var(--amber);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .fund-trend-hf-val {
@@ -6043,15 +6077,20 @@ html[data-motion='reduced'] .fund-seg-thumb {
   gap: 6px;
   font-size: 13px;
   color: var(--text-primary);
+  white-space: nowrap;
+  max-width: 100%;
 }
 
 .fund-trend-hf-val strong {
   color: var(--amber);
+  flex-shrink: 0;
 }
 
 .fund-trend-hf-range {
   font-size: 11px;
   color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Interactive Chart Container & SVG Styling */
@@ -6241,6 +6280,7 @@ html[data-motion='reduced'] .fund-seg-thumb {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
   padding: 8px 11px;
   border-radius: 8px;
   background: var(--bg-subtle);
@@ -6255,11 +6295,17 @@ html[data-motion='reduced'] .fund-seg-thumb {
 .fund-trend-stat span {
   font-size: 11px;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .fund-trend-stat strong {
   font-size: 13px;
   color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .fund-trend-stat.forecast {
