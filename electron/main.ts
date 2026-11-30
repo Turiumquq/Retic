@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen } from 'electron';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Agent, setGlobalDispatcher } from 'undici';
@@ -372,6 +373,43 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('market:health', async () => {
     return await dataManager.testConnectivity();
+  });
+
+  let cachedSystemFonts: string[] | null = null;
+  ipcMain.handle('system:list-fonts', async () => {
+    if (cachedSystemFonts) return cachedSystemFonts;
+    if (process.platform !== 'win32') {
+      cachedSystemFonts = [];
+      return cachedSystemFonts;
+    }
+    cachedSystemFonts = await new Promise<string[]>((resolve) => {
+      execFile(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          'Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }',
+        ],
+        { timeout: 6000, maxBuffer: 2 * 1024 * 1024 },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve([]);
+            return;
+          }
+          const unique = Array.from(
+            new Set(
+              stdout
+                .split(/\r?\n/)
+                .map((s) => s.trim())
+                .filter(Boolean),
+            ),
+          ).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+          resolve(unique);
+        },
+      );
+    });
+    return cachedSystemFonts;
   });
 
   ipcMain.handle('mt5:launch-terminal', async (_event, customPath?: string) => {

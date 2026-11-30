@@ -24,6 +24,7 @@ import {
   sanitizePaneHeight,
 } from '../../shared/indicatorLayoutUtils.js';
 import { formatVolumeCompact } from '../utils/chartFormat.js';
+import type { ThemeLabChartOverrides } from '../utils/themeLab.js';
 import {
   isChartYAxisAutoScale,
   resetChartYAxisAutoScale,
@@ -120,7 +121,7 @@ export function timeframeToPeriod(tf: Timeframe): Period {
   }
 }
 
-function getMarketUpDownColors(
+export function getMarketUpDownColors(
   scheme: ColorScheme,
   isDark: boolean,
 ): { upColor: string; downColor: string } {
@@ -159,27 +160,56 @@ export function buildChartStyles(
   chartType: CandleChartType,
   /** The bar countdown is showing under the last price: draw both as one tag. */
   countdownShown = false,
+  overrides?: ThemeLabChartOverrides,
 ): DeepPartial<Styles> {
   const isDark = resolvedTheme === 'dark';
-  const { upColor, downColor } = getMarketUpDownColors(settings.colorScheme, isDark);
+  const baseMarket = getMarketUpDownColors(settings.colorScheme, isDark);
+  const upColor = overrides?.upColor ?? baseMarket.upColor;
+  const downColor = overrides?.downColor ?? baseMarket.downColor;
+  const upBorderColor = overrides?.upBorderColor ?? upColor;
+  const downBorderColor = overrides?.downBorderColor ?? downColor;
+  const upWickColor = overrides?.upWickColor ?? upColor;
+  const downWickColor = overrides?.downWickColor ?? downColor;
   const accentHex = getAccentHex(settings.accentPreset, isDark);
-  const monoFont = APP_FONT_STACK.num;
-  const sansFont = APP_FONT_STACK.sans;
+  const monoFont = overrides?.fontFamily ?? APP_FONT_STACK.num;
+  const sansFont = overrides?.fontFamily ?? APP_FONT_STACK.sans;
+  const axisFontSize = overrides?.axisTextSize ?? 11;
 
-  const gridColor = isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.06)';
-  const axisLineColor = isDark ? 'rgba(255, 255, 255, 0.08)' : '#dfe2e8';
+  const gridColor =
+    overrides?.gridColor ??
+    (isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.06)');
+  const axisLineColor =
+    overrides?.axisLineColor ?? (isDark ? 'rgba(255, 255, 255, 0.08)' : '#dfe2e8');
   const tickLineColor = isDark ? 'rgba(255, 255, 255, 0.09)' : '#cfd4dc';
-  const tickTextColor = isDark ? '#707076' : '#6c727e';
-  const noChangeColor = isDark ? '#68686d' : '#8b919e';
-  const highLowColor = isDark ? '#9c9ca0' : '#5a606d';
-  const crosshairLineColor = isDark ? '#525258' : '#9ca3af';
+  const tickTextColor = overrides?.tickTextColor ?? (isDark ? '#707076' : '#6c727e');
+  const noChangeColor = overrides?.noChangeColor ?? (isDark ? '#68686d' : '#8b919e');
+  const defaultHighLow = isDark ? '#9c9ca0' : '#5a606d';
+  const highColor = overrides?.highColor ?? defaultHighLow;
+  const lowColor = overrides?.lowColor ?? defaultHighLow;
+  const crosshairLineColor =
+    overrides?.crosshairLineColor ?? (isDark ? '#525258' : '#9ca3af');
   const crosshairTextBg =
-    settings.accentPreset === 'graphite'
+    overrides?.crosshairTextBg ??
+    (settings.accentPreset === 'graphite'
       ? isDark
         ? '#2c2c30'
         : '#18181b'
-      : accentHex;
-  const crosshairTextColor = '#ffffff';
+      : accentHex);
+  const crosshairTextColor = overrides?.crosshairTextColor ?? '#ffffff';
+  const lastLineColor = overrides?.lastLineColor ?? null;
+  const lastTagBg = overrides?.lastTagBg ?? null;
+  const lastTagTextColor = overrides?.lastTagTextColor ?? '#ffffff';
+  const countdownBg =
+    overrides?.countdownMode === 'custom' && overrides.countdownBg
+      ? overrides.countdownBg
+      : null;
+  const countdownTextColor = overrides?.countdownTextColor ?? '#ffffff';
+  const countdownBorderColor =
+    overrides?.countdownMode === 'custom' && overrides.countdownBorderColor
+      ? overrides.countdownBorderColor
+      : 'transparent';
+  const countdownBorderSize =
+    overrides?.countdownMode === 'custom' && overrides.countdownBorderColor ? 1 : 0;
   const tooltipTitleColor = isDark ? '#9c9ca0' : '#5a606d';
   const tooltipLegendColor = isDark ? '#ececed' : '#141518';
   const overlayColor = settings.drawingColor || accentHex;
@@ -212,11 +242,11 @@ export function buildChartStyles(
         upColor,
         downColor,
         noChangeColor,
-        upBorderColor: upColor,
-        downBorderColor: downColor,
+        upBorderColor,
+        downBorderColor,
         noChangeBorderColor: noChangeColor,
-        upWickColor: upColor,
-        downWickColor: downColor,
+        upWickColor,
+        downWickColor,
         noChangeWickColor: noChangeColor,
       },
       // klinecharts has no plain line type: the line chart is an area with no fill.
@@ -252,16 +282,16 @@ export function buildChartStyles(
         show: settings.showHighLowMark || settings.showLastPriceLine,
         high: {
           show: settings.showHighLowMark,
-          color: highLowColor,
+          color: highColor,
           textOffset: 4,
-          textSize: 11,
+          textSize: axisFontSize,
           textFamily: monoFont,
         },
         low: {
           show: settings.showHighLowMark,
-          color: highLowColor,
+          color: lowColor,
           textOffset: 4,
-          textSize: 11,
+          textSize: axisFontSize,
           textFamily: monoFont,
         },
         last: {
@@ -274,10 +304,11 @@ export function buildChartStyles(
             style: 'dashed',
             dashedValue: [4, 4],
             size: 1,
+            color: lastLineColor,
           },
           text: {
             show: settings.showLastPriceLine,
-            size: 11,
+            size: axisFontSize,
             family: monoFont,
             paddingLeft: 5,
             paddingRight: 5,
@@ -286,7 +317,8 @@ export function buildChartStyles(
             paddingTop: 2,
             paddingBottom: countdownShown ? 1.5 : 2,
             borderRadius: countdownShown ? [3, 3, 0, 0] : 3,
-            color: '#ffffff',
+            color: lastTagTextColor,
+            backgroundColor: lastTagBg,
           },
           // Under the price tag: time left in the bar while the market trades.
           extendTexts: [
@@ -295,15 +327,15 @@ export function buildChartStyles(
               position: 'below_price',
               updateInterval: 1000,
               style: 'fill',
-              size: 11,
+              size: axisFontSize,
               family: monoFont,
               weight: 'normal',
-              color: '#ffffff',
-              backgroundColor: null,
+              color: countdownTextColor,
+              backgroundColor: countdownBg,
               borderStyle: 'solid',
               borderDashedValue: [],
-              borderSize: 0,
-              borderColor: 'transparent',
+              borderSize: countdownBorderSize,
+              borderColor: countdownBorderColor,
               borderRadius: [0, 0, 3, 3],
               paddingLeft: 5,
               paddingRight: 5,
@@ -349,12 +381,12 @@ export function buildChartStyles(
           show: true,
           showName: true,
           showParams: true,
-          size: 11,
+          size: axisFontSize,
           family: monoFont,
           color: tooltipTitleColor,
         },
         legend: {
-          size: 11,
+          size: axisFontSize,
           family: monoFont,
           color: tooltipLegendColor,
           defaultValue: '--',
@@ -365,13 +397,13 @@ export function buildChartStyles(
       show: true,
       axisLine: { show: true, color: axisLineColor, size: 1 },
       tickLine: { show: true, color: tickLineColor, size: 1, length: 3 },
-      tickText: { show: true, color: tickTextColor, size: 11, family: monoFont },
+      tickText: { show: true, color: tickTextColor, size: axisFontSize, family: monoFont },
     },
     yAxis: {
       show: true,
       axisLine: { show: true, color: axisLineColor, size: 1 },
       tickLine: { show: true, color: tickLineColor, size: 1, length: 3 },
-      tickText: { show: true, color: tickTextColor, size: 11, family: monoFont },
+      tickText: { show: true, color: tickTextColor, size: axisFontSize, family: monoFont },
     },
     separator: {
       size: 1,
@@ -394,7 +426,7 @@ export function buildChartStyles(
           show: true,
           style: 'fill',
           color: crosshairTextColor,
-          size: 11,
+          size: axisFontSize,
           family: monoFont,
           backgroundColor: crosshairTextBg,
           borderRadius: 4,
@@ -417,7 +449,7 @@ export function buildChartStyles(
           show: true,
           style: 'fill',
           color: crosshairTextColor,
-          size: 11,
+          size: axisFontSize,
           family: monoFont,
           backgroundColor: crosshairTextBg,
           borderRadius: 4,

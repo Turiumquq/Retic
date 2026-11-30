@@ -428,6 +428,7 @@ export interface TradingAPI {
     instrument: Instrument,
     forceRefresh?: boolean,
   ) => Promise<CompanyFundamentalsResult>;
+  listSystemFonts?: () => Promise<string[]>;
 }
 
 export interface FinancialPeriod {

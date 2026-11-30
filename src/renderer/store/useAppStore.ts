@@ -133,6 +133,8 @@ interface AppStore extends PersistedState {
   searchOpen: boolean;
   indicatorModalOpen: boolean;
   settingsOpen: boolean;
+  themeLabOpen: boolean;
+  themeLabRev: number;
   settingsTab: SettingsTab;
   editorOpen: boolean;
   watchlistOpen: boolean;
@@ -277,6 +279,8 @@ interface AppStore extends PersistedState {
   setSearchOpen: (open: boolean) => void;
   setIndicatorModalOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
+  setThemeLabOpen: (open: boolean) => void;
+  bumpThemeLabRev: () => void;
   setSettingsTab: (tab: SettingsTab) => void;
   openSettingsAt: (tab: SettingsTab) => void;
   setEditorOpen: (open: boolean) => void;
@@ -572,6 +576,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   searchOpen: false,
   indicatorModalOpen: false,
   settingsOpen: false,
+  themeLabOpen: false,
+  themeLabRev: 0,
   settingsTab: 'appearance',
   editorOpen: false,
   watchlistOpen: defaults.uiState.watchlistOpen,
@@ -1838,6 +1844,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setSearchOpen: (open) => set({ searchOpen: open }),
   setIndicatorModalOpen: (open) => set({ indicatorModalOpen: open }),
   setSettingsOpen: (open) => set({ settingsOpen: open }),
+  setThemeLabOpen: (open) => set({ themeLabOpen: open }),
+  bumpThemeLabRev: () => set((s) => ({ themeLabRev: s.themeLabRev + 1 })),
   setSettingsTab: (settingsTab) => set({ settingsTab }),
   openSettingsAt: (tab) => set({ settingsTab: tab, settingsOpen: true }),
   setEditorOpen: (open) => set({ editorOpen: open }),

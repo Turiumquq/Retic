@@ -98,6 +98,7 @@ const api: TradingAPI = {
   importScriptsJson: () => ipcRenderer.invoke('scripts:import-json'),
   getCompanyFundamentals: (instrument: Instrument, forceRefresh?: boolean) =>
     ipcRenderer.invoke('company:fundamentals', instrument, forceRefresh),
+  listSystemFonts: () => ipcRenderer.invoke('system:list-fonts'),
 };
 
 contextBridge.exposeInMainWorld('tradingAPI', api);

@@ -96,6 +96,7 @@ import {
 } from '../utils/chartFormat.js';
 import { getEffectivePrecision } from '../utils/watchlistUtils.js';
 import { getKlineSnapshot, saveKlineSnapshot, snapshotIsBehind } from '../utils/klineSnapshot.js';
+import { loadThemeLabState, resolveActiveChartOverrides } from '../utils/themeLab.js';
 import { DrawingFloatingBar } from './DrawingFloatingBar.js';
 import { FeedStatusDot } from './FeedStatusDot.js';
 import { ContextMenu, type ContextMenuNode } from './ContextMenu.js';
@@ -181,6 +182,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const drawingRestoreCommand = useAppStore((s) => s.drawingRestoreCommand);
   const replaySlotId = useAppStore((s) => s.replaySlotId);
   const setReplaySlotId = useAppStore((s) => s.setReplaySlotId);
+  const themeLabRev = useAppStore((s) => s.themeLabRev);
   const slotAlerts = useAppStore(
     useShallow((s) =>
       s.alerts.filter((a) => a.instrument.id === slot.instrument.id && !a.triggeredAt),
@@ -444,6 +446,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         settingsRef.current,
         resolvedThemeRef.current,
         slotRef.current.chartType,
+        false,
+        resolveActiveChartOverrides(loadThemeLabState(), resolvedThemeRef.current),
       ),
     });
     if (!chart) return;
@@ -855,9 +859,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         resolvedTheme,
         slot.chartType,
         countdownShown,
+        resolveActiveChartOverrides(loadThemeLabState(), resolvedTheme),
       ),
     );
-  }, [settings, resolvedTheme, slot.chartType, countdownShown]);
+  }, [settings, resolvedTheme, slot.chartType, countdownShown, themeLabRev]);
 
   const activeIndicators = useMemo(
     () => slot.indicators.filter((ind) => isIndicatorVisibleOnTimeframe(ind, slot.timeframe)),

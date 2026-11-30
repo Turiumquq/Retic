@@ -64,6 +64,7 @@ const SHORTCUTS: Array<{ keys: string; desc: string }> = [
   { keys: 'Alt + D', desc: '切换主题' },
   { keys: 'Ctrl + J', desc: '脚本编辑器' },
   { keys: 'Ctrl + Shift + F', desc: '专注模式' },
+  { keys: 'Ctrl + Shift + P', desc: '实时调色盘' },
   { keys: 'Ctrl + ,', desc: '设置' },
   { keys: '数字键 1~9', desc: '输入周期' },
   { keys: 'Alt + T/H/R/F/M', desc: '趋势线 / 水平线 / 箱体 / 斐波那契 / 测距' },
@@ -119,6 +120,7 @@ export const SettingsModal: React.FC = () => {
   const {
     settingsOpen,
     setSettingsOpen,
+    setThemeLabOpen,
     settingsTab,
     setSettingsTab,
     settings,
@@ -148,6 +150,7 @@ export const SettingsModal: React.FC = () => {
     useShallow((s) => ({
       settingsOpen: s.settingsOpen,
       setSettingsOpen: s.setSettingsOpen,
+      setThemeLabOpen: s.setThemeLabOpen,
       settingsTab: s.settingsTab,
       setSettingsTab: s.setSettingsTab,
       settings: s.settings,
@@ -387,6 +390,20 @@ export const SettingsModal: React.FC = () => {
                       checked={settings.animationsEnabled !== false}
                       onChange={(animationsEnabled) => updateSettings({ animationsEnabled })}
                     />
+                  </div>
+
+                  <div className="settings-row">
+                    <span style={{ fontSize: 12.5 }}>实时调色盘</span>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        setThemeLabOpen(true);
+                      }}
+                    >
+                      打开
+                    </button>
                   </div>
                 </div>
 

@@ -12,9 +12,11 @@ import { IndicatorParamsModal } from './components/IndicatorParamsModal.js';
 import { ScriptEditorDrawer } from './components/ScriptEditorDrawer.js';
 import { SettingsModal } from './components/SettingsModal.js';
 import { QuickTimeframeModal } from './components/QuickTimeframeModal.js';
+import { ThemeLabPanel } from './components/ThemeLabPanel.js';
 import { FundamentalsDrawer } from './components/fundamentals/FundamentalsDrawer.js';
 import { formatTimeframeLabel } from '../shared/timeframeUtils.js';
 import { flushPendingPersist, getDrawingKey, useAppStore } from './store/useAppStore.js';
+import { applyThemeLabToDocument, loadThemeLabState } from './utils/themeLab.js';
 
 export const App: React.FC = () => {
   const initialized = useAppStore((s) => s.initialized);
@@ -31,6 +33,7 @@ export const App: React.FC = () => {
   const setSearchOpen = useAppStore((s) => s.setSearchOpen);
   const setIndicatorModalOpen = useAppStore((s) => s.setIndicatorModalOpen);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
+  const setThemeLabOpen = useAppStore((s) => s.setThemeLabOpen);
   const setEditingIndicator = useAppStore((s) => s.setEditingIndicator);
   const setActiveDrawingTool = useAppStore((s) => s.setActiveDrawingTool);
   const setWatchlistOpen = useAppStore((s) => s.setWatchlistOpen);
@@ -82,6 +85,7 @@ export const App: React.FC = () => {
           : settings.theme;
       setResolvedTheme(next);
       document.documentElement.dataset.theme = next;
+      applyThemeLabToDocument(loadThemeLabState(), next);
       void window.tradingAPI?.setWindowTheme?.(next);
     };
     apply();
@@ -173,6 +177,9 @@ export const App: React.FC = () => {
       } else if (mod && e.shiftKey && key === 'f') {
         e.preventDefault();
         toggleFocusMode();
+      } else if (mod && e.shiftKey && key === 'p') {
+        e.preventDefault();
+        setThemeLabOpen(!useAppStore.getState().themeLabOpen);
       } else if (e.altKey && !mod && key === 'd') {
         e.preventDefault();
         updateSettings({ theme: resolvedTheme === 'dark' ? 'light' : 'dark' });
@@ -260,6 +267,7 @@ export const App: React.FC = () => {
     setSearchOpen,
     setIndicatorModalOpen,
     setSettingsOpen,
+    setThemeLabOpen,
     setEditingIndicator,
     setActiveDrawingTool,
     setWatchlistOpen,
@@ -305,6 +313,7 @@ export const App: React.FC = () => {
       <IndicatorParamsModal />
       <SettingsModal />
       <FundamentalsDrawer />
+      <ThemeLabPanel />
       <QuickTimeframeModal seed={quickTfSeed} onClose={() => setQuickTfSeed(null)} />
 
       <AppTooltip />
