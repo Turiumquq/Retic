@@ -41,6 +41,16 @@ export interface Candle {
   [key: string]: unknown;
 }
 
+export type QuoteSource =
+  | 'futu'
+  | 'mt5'
+  | 'eastmoney'
+  | 'tencent'
+  | 'sina'
+  | 'binance'
+  | 'gate'
+  | 'local';
+
 export interface Quote {
   id: string;
   symbol: string;
@@ -54,6 +64,8 @@ export interface Quote {
   open?: number;
   volume?: number;
   updatedAt: number;
+  /** Which upstream data provider supplied this quote. */
+  quoteSource?: QuoteSource;
   /**
    * True when the quote is derived from a streaming K-line bar rather than a
    * real daily snapshot: only `price` is authoritative, prevClose/open/high/low

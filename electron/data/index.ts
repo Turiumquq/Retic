@@ -10,9 +10,11 @@ import type {
   OrderBookSnapshot,
   OrderBookUpdate,
   Quote,
+  QuoteSource,
   Timeframe,
   TradeTick,
 } from '../../src/shared/types.js';
+import { QuoteBasisStabilizer } from '../../src/shared/quoteUtils.js';
 import { isBuiltinTimeframe, parseTimeframe } from '../../src/shared/timeframeUtils.js';
 import {
   aggregateUsRthCandles,
@@ -103,6 +105,7 @@ export class MarketDataManager {
   private readonly orderBookSubscriptions = new Map<string, () => void>();
   private readonly klineCache = new Map<string, CacheEntry>();
   private readonly baseSeriesCache = new Map<string, CacheEntry>();
+  private readonly quoteBasis = new QuoteBasisStabilizer();
   private readonly futu: FutuOpenDClient;
   private readonly mt5: Mt5GatewayClient;
   private readonly mt5Process: Mt5GatewayProcessManager;
@@ -150,6 +153,11 @@ export class MarketDataManager {
   }
 
   updateSettings(settings: AppSettings): void {
+    const prevCryptoBasis = this.settings.cryptoChangeBasis ?? 'utc0';
+    const nextCryptoBasis = settings.cryptoChangeBasis ?? 'utc0';
+    if (prevCryptoBasis !== nextCryptoBasis) {
+      this.quoteBasis.clearSources(['binance', 'gate']);
+    }
     this.settings = settings;
     this.futu.updateConfig({
       enabled: settings.futuEnabled,
@@ -904,10 +912,17 @@ export class MarketDataManager {
     }
 
     const result: Record<string, Quote> = {};
+    const assignWithBasis = (quotes: Record<string, Quote>, source: QuoteSource, overwrite = true) => {
+      for (const [k, v] of Object.entries(quotes)) {
+        if (!overwrite && result[k]) continue;
+        result[k] = this.quoteBasis.stabilize(v, source);
+      }
+    };
+
     if (this.settings.futuEnabled && eastmoneyItems.length > 0) {
       try {
         const futuQuotes = await this.futu.getQuotes(eastmoneyItems);
-        Object.assign(result, futuQuotes);
+        assignWithBasis(futuQuotes, 'futu');
       } catch {
         // seamlessly fall through to no-login sources
       }
@@ -921,7 +936,7 @@ export class MarketDataManager {
       if (mt5Candidates.length > 0) {
         try {
           const mt5Quotes = await this.mt5.getQuotes(mt5Candidates);
-          Object.assign(result, mt5Quotes);
+          assignWithBasis(mt5Quotes, 'mt5');
         } catch {
           // seamlessly fall through to free sources
         }
@@ -932,24 +947,49 @@ export class MarketDataManager {
     const eastmoneyIds = remainingForEm.map((i) => i.secid || i.id);
 
     const changeBasis = this.settings.cryptoChangeBasis ?? 'utc0';
+    const fetchCryptoWithSource = async (): Promise<{
+      quotes: Record<string, Quote>;
+      source: 'binance' | 'gate';
+    }> => {
+      if (cryptoSymbols.length === 0) {
+        return { quotes: {}, source: 'binance' };
+      }
+      if (this.settings.cryptoProvider === 'gate') {
+        try {
+          return {
+            quotes: await fetchGateQuotes(cryptoSymbols, this.settings.gateRestUrl, changeBasis),
+            source: 'gate',
+          };
+        } catch {
+          return {
+            quotes: await fetchBinanceQuotes(cryptoSymbols, this.settings.binanceRestUrl, changeBasis),
+            source: 'binance',
+          };
+        }
+      }
+      try {
+        return {
+          quotes: await fetchBinanceQuotes(cryptoSymbols, this.settings.binanceRestUrl, changeBasis),
+          source: 'binance',
+        };
+      } catch {
+        return {
+          quotes: await fetchGateQuotes(cryptoSymbols, this.settings.gateRestUrl, changeBasis),
+          source: 'gate',
+        };
+      }
+    };
+
     const [emRes, cryptoRes] = await Promise.allSettled([
       eastmoneyIds.length > 0 ? fetchEastmoneyQuotes(eastmoneyIds) : Promise.resolve({}),
-      cryptoSymbols.length > 0
-        ? this.settings.cryptoProvider === 'gate'
-          ? fetchGateQuotes(cryptoSymbols, this.settings.gateRestUrl, changeBasis).catch(() =>
-              fetchBinanceQuotes(cryptoSymbols, this.settings.binanceRestUrl, changeBasis),
-            )
-          : fetchBinanceQuotes(cryptoSymbols, this.settings.binanceRestUrl, changeBasis).catch(() =>
-              fetchGateQuotes(cryptoSymbols, this.settings.gateRestUrl, changeBasis),
-            )
-        : Promise.resolve({}),
+      fetchCryptoWithSource(),
     ]);
 
     if (emRes.status === 'fulfilled') {
-      Object.assign(result, emRes.value);
+      assignWithBasis(emRes.value, 'eastmoney');
     }
     if (cryptoRes.status === 'fulfilled') {
-      Object.assign(result, cryptoRes.value);
+      assignWithBasis(cryptoRes.value.quotes, cryptoRes.value.source);
     }
 
     // Fill any missing/failed quotes from Tencent Finance & Sina Finance in parallel
@@ -959,11 +999,9 @@ export class MarketDataManager {
         fetchTencentQuotes(missingItems),
         fetchSinaQuotes(missingItems),
       ]);
-      if (qqRes.status === 'fulfilled') Object.assign(result, qqRes.value);
+      if (qqRes.status === 'fulfilled') assignWithBasis(qqRes.value, 'tencent');
       if (sinaRes.status === 'fulfilled') {
-        for (const [k, v] of Object.entries(sinaRes.value)) {
-          if (!result[k]) result[k] = v;
-        }
+        assignWithBasis(sinaRes.value, 'sina', false);
       }
     }
 
@@ -974,20 +1012,23 @@ export class MarketDataManager {
         const prev = candles.length > 1 ? candles[candles.length - 2] : last;
         const change = last.close - prev.close;
         const changePercent = prev.close !== 0 ? (change / prev.close) * 100 : 0;
-        result[local.id] = {
-          id: local.id,
-          symbol: local.symbol,
-          name: local.name,
-          price: last.close,
-          prevClose: prev.close,
-          change,
-          changePercent,
-          high: last.high,
-          low: last.low,
-          open: last.open,
-          volume: last.volume,
-          updatedAt: last.timestamp,
-        };
+        result[local.id] = this.quoteBasis.stabilize(
+          {
+            id: local.id,
+            symbol: local.symbol,
+            name: local.name,
+            price: last.close,
+            prevClose: prev.close,
+            change,
+            changePercent,
+            high: last.high,
+            low: last.low,
+            open: last.open,
+            volume: last.volume,
+            updatedAt: last.timestamp,
+          },
+          'local',
+        );
       }
     }
 
@@ -1658,20 +1699,25 @@ export class MarketDataManager {
       stopSse = subscribeEastmoneySSE(secid, (tick) => {
         if (!active) return;
         if (onQuote) {
-          onQuote({
-            id: instrument.id,
-            symbol: instrument.symbol,
-            name: instrument.name,
-            price: tick.price,
-            prevClose: tick.prevClose,
-            change: tick.change,
-            changePercent: tick.changePercent,
-            high: tick.high,
-            low: tick.low,
-            open: tick.open,
-            volume: tick.volume,
-            updatedAt: Date.now(),
-          });
+          onQuote(
+            this.quoteBasis.stabilize(
+              {
+                id: instrument.id,
+                symbol: instrument.symbol,
+                name: instrument.name,
+                price: tick.price,
+                prevClose: tick.prevClose,
+                change: tick.change,
+                changePercent: tick.changePercent,
+                high: tick.high,
+                low: tick.low,
+                open: tick.open,
+                volume: tick.volume,
+                updatedAt: Date.now(),
+              },
+              'eastmoney',
+            ),
+          );
         }
         // SSE pushes unadjusted prices. Under 后复权 the bar is on a different
         // scale, so leave it to the reconciliation poll instead of mixing scales.

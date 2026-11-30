@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeLiveQuote } from '../src/shared/quoteUtils.js';
+import { mergeLiveQuote, QuoteBasisStabilizer } from '../src/shared/quoteUtils.js';
 import type { Quote } from '../src/shared/types.js';
 
 const daily: Quote = {
@@ -86,5 +86,75 @@ describe('parseBinanceTickerRow', () => {
   it('rejects rows without a price', async () => {
     const { parseBinanceTickerRow } = await import('../electron/data/binance.js');
     assert.equal(parseBinanceTickerRow({ symbol: 'X', lastPrice: 'abc' }), null);
+  });
+});
+
+describe('QuoteBasisStabilizer', () => {
+  const makeQuote = (
+    id: string,
+    price: number,
+    prevClose: number,
+  ): Quote => ({
+    id,
+    symbol: 'XAUUSD',
+    name: 'Gold',
+    price,
+    prevClose,
+    change: price - prevClose,
+    changePercent: prevClose > 0 ? ((price - prevClose) / prevClose) * 100 : 0,
+    updatedAt: 100,
+  });
+
+  it('keeps prevClose stable when switching or failing over between MT5 and Eastmoney', () => {
+    const stab = new QuoteBasisStabilizer();
+    const q1 = stab.stabilize(makeQuote('122.XAU', 3500, 3556.14), 'mt5');
+    assert.equal(q1.prevClose, 3556.14);
+    assert.equal(q1.quoteSource, 'mt5');
+
+    // Failover / SSE tick from Eastmoney with a different broker/exchange prevClose
+    const q2 = stab.stabilize(makeQuote('122.XAU', 3505, 3542.0), 'eastmoney');
+    assert.equal(q2.prevClose, 3556.14);
+    assert.ok(Math.abs(q2.change - (3505 - 3556.14)) < 1e-9);
+    assert.ok(Math.abs(q2.changePercent - ((3505 - 3556.14) / 3556.14) * 100) < 1e-9);
+
+    // Recover back to MT5 -> still consistent
+    const q3 = stab.stabilize(makeQuote('122.XAU', 3510, 3556.14), 'mt5');
+    assert.equal(q3.prevClose, 3556.14);
+    assert.ok(Math.abs(q3.change - (3510 - 3556.14)) < 1e-9);
+  });
+
+  it('refreshes prevClose on same-source updates and on secondary-source day rollover', () => {
+    const stab = new QuoteBasisStabilizer();
+    stab.stabilize(makeQuote('105.NVDA', 142, 140), 'eastmoney');
+
+    // User enables MT5 mid-day: MT5 raw prevClose (139.2) is anchored to 140
+    const midDay = stab.stabilize(makeQuote('105.NVDA', 142.5, 139.2), 'mt5');
+    assert.equal(midDay.prevClose, 140);
+
+    // Repeated MT5 polls on the same day stay anchored to 140
+    const midDay2 = stab.stabilize(makeQuote('105.NVDA', 143, 139.2), 'mt5');
+    assert.equal(midDay2.prevClose, 140);
+
+    // Next trading day: MT5 rolls over its own prevClose to 143.5 -> anchor updates
+    const nextDay = stab.stabilize(makeQuote('105.NVDA', 145, 143.5), 'mt5');
+    assert.equal(nextDay.prevClose, 143.5);
+    assert.ok(Math.abs(nextDay.change - 1.5) < 1e-9);
+  });
+
+  it('upgrades a degenerate placeholder prevClose and clears crypto basis on explicit switch', () => {
+    const stab = new QuoteBasisStabilizer();
+    // Placeholder quote where prevClose === price and change === 0
+    const deg = stab.stabilize(makeQuote('122.XAU', 3500, 3500), 'mt5');
+    assert.equal(deg.prevClose, 3500);
+
+    // Secondary source with real prevClose upgrades cleanly
+    const real = stab.stabilize(makeQuote('122.XAU', 3500, 3542), 'eastmoney');
+    assert.equal(real.prevClose, 3542);
+
+    // Explicit crypto basis reset lets new basis take effect immediately
+    stab.stabilize(makeQuote('BTCUSDT', 95000, 94000), 'binance');
+    stab.clearSources(['binance', 'gate']);
+    const afterSwitch = stab.stabilize(makeQuote('BTCUSDT', 95000, 96200), 'gate');
+    assert.equal(afterSwitch.prevClose, 96200);
   });
 });
