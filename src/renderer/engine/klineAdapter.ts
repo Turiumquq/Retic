@@ -2007,11 +2007,21 @@ export function ensureCustomOverlaysRegistered(): void {
   registerAllCustomOverlays();
 }
 
+let lastOverlayRightClickAt = 0;
+
+/**
+ * True right after a drawing handled a right-click (cancel or delete), so the
+ * chart's own context menu stays closed for that click.
+ */
+export function overlayRightClickedRecently(now = Date.now()): boolean {
+  return now - lastOverlayRightClickAt < 400;
+}
+
 function makeOverlayRightClickHandler(
   chart: Chart,
   callbacks: DrawingEventCallbacks,
 ) {
-  return createOverlayRightClickHandler({
+  const handle = createOverlayRightClickHandler({
     removeOverlay: (id, silent) => {
       if (silent) {
         suppressOnRemoved = true;
@@ -2026,6 +2036,10 @@ function makeOverlayRightClickHandler(
     },
     callbacks,
   });
+  return (ev: Parameters<typeof handle>[0]) => {
+    lastOverlayRightClickAt = Date.now();
+    return handle(ev);
+  };
 }
 
 export function getChartDrawingSnapshot(

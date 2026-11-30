@@ -1227,7 +1227,6 @@ textarea:focus {
   margin: 4px 0;
 }
 
-
 .rail-count-badge {
   position: absolute;
   right: 2px;
@@ -1474,6 +1473,12 @@ textarea:focus {
   border: 1px solid transparent;
 }
 
+/* Weak reminder that US intraday bars are filtered to RTH; toggled from the chart's right-click menu. */
+.hud-rth-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 .feed-dot {
   display: inline-block;
   flex: none;
@@ -1574,30 +1579,6 @@ html[data-theme='light'] .hud-session-badge.overnight {
   font-size: 11px;
   color: var(--text-muted);
 }
-
-.tb-session-switch {
-  transition: opacity 0.14s ease;
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 .session-empty-banner {
   gap: 8px;
@@ -5487,7 +5468,6 @@ html[data-motion='reduced'] .fund-seg-thumb {
   color: var(--text-muted);
 }
 
-
 /* ============================================================================
    KPI Multi-Quarter Trend Modal & Earnings Forecast
    ============================================================================ */
@@ -6255,7 +6235,6 @@ html[data-motion='reduced'] .fund-trend-line-draw {
   stroke-dashoffset: 0 !important;
   stroke-dasharray: none !important;
 }
-
 
 /* ============================================================================
    Order Book & Recent Trades Sidebar Panel

@@ -66,6 +66,7 @@ import {
   resetChartYAxisAutoScale,
   restoreChartDrawings,
   setChartIndicatorWarmupBars,
+  overlayRightClickedRecently,
   startInteractiveDrawing,
   syncIndicatorsOnChart,
   syncAxisExtremes,
@@ -96,6 +97,7 @@ import { getEffectivePrecision } from '../utils/watchlistUtils.js';
 import { getKlineSnapshot, saveKlineSnapshot, snapshotIsBehind } from '../utils/klineSnapshot.js';
 import { DrawingFloatingBar } from './DrawingFloatingBar.js';
 import { FeedStatusDot } from './FeedStatusDot.js';
+import { ContextMenu, type ContextMenuNode } from './ContextMenu.js';
 import { DrawingSettingsModal } from './DrawingSettingsModal.js';
 
 interface ChartPaneProps {
@@ -198,6 +200,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const saveDrawingsForKey = useAppStore((s) => s.saveDrawingsForKey);
   const setSlotYAxisAuto = useAppStore((s) => s.setSlotYAxisAuto);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const setSlotTimeframe = useAppStore((s) => s.setSlotTimeframe);
   const showToast = useAppStore((s) => s.showToast);
 
   const [loading, setLoading] = useState(true);
@@ -207,6 +210,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const [dataRev, setDataRev] = useState(0);
   const [drawRestartSeq, setDrawRestartSeq] = useState(0);
   const [hudBar, setHudBar] = useState<HudBarInfo | null>(null);
+  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number } | null>(null);
   const [hoverTooltip, setHoverTooltip] = useState<{
     bar: HudBarInfo;
     x: number;
@@ -1422,6 +1426,21 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     return s;
   };
   const hudSession = hudBar ? resolveBarSession(hudBar.timestamp) : null;
+  const rthOnly = Boolean(settings.usRegularHoursOnly);
+  const canvasMenuNodes: ContextMenuNode[] = [
+    {
+      type: 'item',
+      key: 'rth',
+      label: '仅显示常规时段',
+      checked: rthOnly,
+      onClick: () => {
+        updateSettings({ usRegularHoursOnly: !rthOnly });
+        // RTH only filters intraday bars; turning it on from a daily chart goes to 5m.
+        if (!rthOnly && !isIntraday) setSlotTimeframe(slot.slotId, '5m');
+      },
+    },
+  ];
+
   const overlayIndicators: IndicatorInstance[] = [];
   const subIndicators: IndicatorInstance[] = [];
   for (const ind of slot.indicators) {
@@ -1544,6 +1563,14 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         }}
         onDoubleClick={() => {
           requestAnimationFrame(() => syncYAxisAutoState());
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          // A drawing already used this right-click (cancel / delete), or a tool is armed.
+          if (overlayRightClickedRecently() || replay) return;
+          if ((e.target as HTMLElement).closest('button, input, .chart-hud')) return;
+          if (!isUsSession) return;
+          setCanvasMenu({ x: e.clientX, y: e.clientY });
         }}
         onMouseLeave={() => {
           isPointerDownRef.current = false;
@@ -1735,6 +1762,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               {slot.instrument.symbol} · {formatTimeframeLabel(slot.timeframe)}
             </span>
             <FeedStatusDot instrument={slot.instrument} />
+            {effectiveSessionFilter === 'regular' && (
+              <span className="hud-rth-hint">仅常规时段</span>
+            )}
 
             {hudBar && (
               <div className="hud-ohlc mono">
@@ -2132,6 +2162,15 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           </div>
         )}
       </div>
+
+      {canvasMenu && (
+        <ContextMenu
+          x={canvasMenu.x}
+          y={canvasMenu.y}
+          nodes={canvasMenuNodes}
+          onClose={() => setCanvasMenu(null)}
+        />
+      )}
 
       {editingSnapshot && (
         <DrawingSettingsModal

@@ -27,10 +27,6 @@ import {
 } from './ToolbarIcons.js';
 import { AlertsMenu } from './AlertsMenu.js';
 import {
-  isIntradayTimeframe,
-  isUsSessionInstrument,
-} from '../../shared/sessionUtils.js';
-import {
   canonicalizeTimeframe,
   compareTimeframes,
   formatTimeframeFullLabel,
@@ -157,9 +153,6 @@ export const TopToolbar: React.FC = () => {
   const canUndo = (history?.past.length ?? 0) > 0;
   const canRedo = (history?.future.length ?? 0) > 0;
   const replayActive = replaySlotId === activeSlot.slotId;
-  const isUsSession = isUsSessionInstrument(inst);
-  const isIntraday = isIntradayTimeframe(activeSlot.timeframe);
-  const isRthActive = Boolean(settings.usRegularHoursOnly);
   const detailCardVisible =
     !uiState.focusMode && uiState.watchlistOpen && !uiState.watchlistDetailsCollapsed;
   const quote = activeQuote;
@@ -445,25 +438,6 @@ export const TopToolbar: React.FC = () => {
           )}
         </div>
 
-
-        {/* US Session RTH Toggle on Main Toolbar */}
-        {isUsSession && <div className="toolbar-sep" />}
-        {isUsSession && (
-          <button
-            type="button"
-            className={`tb-btn tb-btn-soft tb-session-switch ${isRthActive ? 'active' : ''}`}
-            style={{ opacity: isIntraday ? 1 : 0.65 }}
-            onClick={() => {
-              const next = !isRthActive;
-              updateSettings({ usRegularHoursOnly: next });
-              if (next && !isIntraday) {
-                setSlotTimeframe(activeSlot.slotId, '5m');
-              }
-            }}
-          >
-            常规
-          </button>
-        )}
 
         <div className="toolbar-sep" />
 

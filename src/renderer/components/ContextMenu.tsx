@@ -13,6 +13,8 @@ export type ContextMenuNode =
       danger?: boolean;
       disabled?: boolean;
       rightHint?: string;
+      /** Toggle item: shows a check mark while on. */
+      checked?: boolean;
       onClick: () => void;
     }
   | {
@@ -206,6 +208,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, nodes, onClose }
                   {node.rightHint}
                 </span>
               )}
+              {node.checked && <Check size={12} color="var(--accent-text)" />}
             </button>
           );
         })}
