@@ -494,6 +494,10 @@ export class Mt5GatewayClient {
     this.failCooldownUntil = Date.now() + MT5_FAIL_COOLDOWN_MS;
   }
 
+  clearCooldown(): void {
+    this.failCooldownUntil = 0;
+  }
+
   private clearFailure(): void {
     this.failCooldownUntil = 0;
   }
@@ -637,7 +641,9 @@ export class Mt5GatewayClient {
         signal: AbortSignal.timeout(8000),
       });
       if (!res.ok) {
-        if (res.status >= 500) this.markFailure();
+        // 503 means MT5 terminal is still syncing history for this symbol;
+        // do not lock out the whole gateway for 15s on a transient warmup miss.
+        if (res.status >= 500 && res.status !== 503) this.markFailure();
         return [];
       }
       const json = (await res.json()) as { bars?: Mt5RawBar[] };

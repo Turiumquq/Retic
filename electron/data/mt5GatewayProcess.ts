@@ -15,7 +15,7 @@ export class Mt5GatewayProcessManager {
   private readonly gatewayDir: string;
   private child: ChildProcess | null = null;
   private activePort: string | null = null;
-  private inFlight: Promise<void> | null = null;
+  private inFlight: Promise<boolean> | null = null;
   private lastSpawnAttemptAt = 0;
 
   constructor(gatewayDir: string) {
@@ -26,10 +26,10 @@ export class Mt5GatewayProcessManager {
     return path.join(this.gatewayDir, 'logs', 'gateway.log');
   }
 
-  async ensureRunning(gatewayUrl: string, enabled: boolean, autoStart: boolean): Promise<void> {
+  async ensureRunning(gatewayUrl: string, enabled: boolean, autoStart: boolean): Promise<boolean> {
     if (!enabled || !autoStart) {
       this.stop();
-      return;
+      return false;
     }
 
     if (this.inFlight) {
@@ -42,35 +42,34 @@ export class Mt5GatewayProcessManager {
     return this.inFlight;
   }
 
-  private async _ensureRunningInternal(gatewayUrl: string): Promise<void> {
+  private async _ensureRunningInternal(gatewayUrl: string): Promise<boolean> {
     let parsed: URL;
     try {
       parsed = new URL(gatewayUrl.trim());
     } catch {
-      return;
+      return false;
     }
 
     const host = parsed.hostname.toLowerCase();
     if (host !== '127.0.0.1' && host !== 'localhost') {
-      return;
+      return false;
     }
 
     const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
     const baseUrl = parsed.origin;
 
     if (await this.isAlive(baseUrl)) {
-      return;
+      return true;
     }
 
     // Our supervisor is running: it handles restarts of a frozen gateway itself.
     if (this.isChildRunning() && this.activePort === port) {
-      await this.waitUntilAlive(baseUrl, 2500);
-      return;
+      return await this.waitUntilAlive(baseUrl, 2500);
     }
 
     const now = Date.now();
     if (now - this.lastSpawnAttemptAt < 10_000) {
-      return;
+      return false;
     }
     this.lastSpawnAttemptAt = now;
 
@@ -79,7 +78,7 @@ export class Mt5GatewayProcessManager {
     const supervisorPath = path.join(this.gatewayDir, 'supervisor.py');
     const serverPath = path.join(this.gatewayDir, 'server.py');
     if (!fs.existsSync(serverPath)) {
-      return;
+      return false;
     }
     const args = fs.existsSync(supervisorPath)
       ? ['supervisor.py']
@@ -113,9 +112,10 @@ export class Mt5GatewayProcessManager {
       proc.on('exit', clear);
       proc.on('error', clear);
 
-      await this.waitUntilAlive(baseUrl, 8000);
+      return await this.waitUntilAlive(baseUrl, 8000);
     } catch {
       // Fail quietly; caller seamlessly falls back to no-login sources
+      return false;
     } finally {
       if (logFd !== null) {
         try {
@@ -166,17 +166,18 @@ export class Mt5GatewayProcessManager {
     }
   }
 
-  private async waitUntilAlive(baseUrl: string, timeoutMs: number): Promise<void> {
+  private async waitUntilAlive(baseUrl: string, timeoutMs: number): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (this.child && this.child.exitCode !== null) {
-        return;
+        return false;
       }
       if (await this.isAlive(baseUrl)) {
-        return;
+        return true;
       }
       await new Promise((r) => setTimeout(r, 300));
     }
+    return false;
   }
 
   stop(): void {

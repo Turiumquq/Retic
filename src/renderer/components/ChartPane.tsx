@@ -95,7 +95,12 @@ import {
   formatVolumeCompact,
 } from '../utils/chartFormat.js';
 import { getEffectivePrecision } from '../utils/watchlistUtils.js';
-import { getKlineSnapshot, saveKlineSnapshot, snapshotIsBehind } from '../utils/klineSnapshot.js';
+import {
+  getKlineSnapshot,
+  resolveEmptyInitRetryDelayMs,
+  saveKlineSnapshot,
+  snapshotIsBehind,
+} from '../utils/klineSnapshot.js';
 import { loadThemeLabState, resolveActiveChartOverrides } from '../utils/themeLab.js';
 import { DrawingFloatingBar } from './DrawingFloatingBar.js';
 import { FeedStatusDot } from './FeedStatusDot.js';
@@ -268,6 +273,18 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   effectiveSessionFilterRef.current = effectiveSessionFilter;
 
   const loadSeqRef = useRef(0);
+  const emptyRetryRef = useRef<{
+    key: string;
+    count: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>({ key: '', count: 0, timer: null });
+  const lastEmptyHealAtRef = useRef(0);
+  const clearEmptyRetry = () => {
+    if (emptyRetryRef.current.timer) {
+      clearTimeout(emptyRetryRef.current.timer);
+      emptyRetryRef.current.timer = null;
+    }
+  };
   const prevInstIdRef = useRef(slot.instrument.id);
   const prevPrecRef = useRef(effectivePrecision);
   const prevTfRef = useRef(slot.timeframe);
@@ -536,7 +553,18 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
     const offLive = window.tradingAPI.onKlineUpdate(({ subId: incomingId, candle }) => {
       if (replayDataRef.current) return;
-      if (incomingId === subId && liveCbRef.current && chart.getDataList().length > 0) {
+      if (incomingId === subId && liveCbRef.current) {
+        if (chart.getDataList().length === 0) {
+          // Live stream is already delivering ticks while history is still empty:
+          // pull full history instead of dropping ticks forever.
+          const now = Date.now();
+          if (now - lastEmptyHealAtRef.current >= 2500) {
+            lastEmptyHealAtRef.current = now;
+            clearEmptyRetry();
+            chart.resetData();
+          }
+          return;
+        }
         const curSlot = slotRef.current;
         const filter = effectiveSessionFilterRef.current;
         if (
@@ -632,7 +660,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           } else {
             bars = await fetchBars();
             if (seq !== loadSeqRef.current) {
-              callback([], { forward: false, backward: false });
+              // Never invoke a stale callback: klinecharts would overwrite fresh
+              // bars from the newer request with an empty list.
               return;
             }
             if (snapshotKey) saveKlineSnapshot(snapshotKey, bars);
@@ -648,8 +677,43 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           callback(bars, { forward: hasMoreOlder, backward: false });
 
           if (type === 'init') {
-            setLoading(false);
-            setEmptySessionNotice(bars.length === 0 && filter !== 'all' ? filter : null);
+            const retryKey = `${curSlot.instrument.id}|${curSlot.timeframe}|${filter}`;
+            if (bars.length > 0) {
+              clearEmptyRetry();
+              emptyRetryRef.current.key = retryKey;
+              emptyRetryRef.current.count = 0;
+              setLoading(false);
+              setErrorMsg(null);
+              setEmptySessionNotice(null);
+            } else {
+              const attempt =
+                emptyRetryRef.current.key === retryKey ? emptyRetryRef.current.count : 0;
+              const retryDelay = resolveEmptyInitRetryDelayMs(attempt, {
+                isLocal: curSlot.instrument.source === 'local',
+                hasSessionFilter: filter !== 'all',
+              });
+              if (retryDelay !== null) {
+                clearEmptyRetry();
+                emptyRetryRef.current.key = retryKey;
+                emptyRetryRef.current.count = attempt + 1;
+                setLoading(true);
+                setEmptySessionNotice(null);
+                emptyRetryRef.current.timer = setTimeout(() => {
+                  emptyRetryRef.current.timer = null;
+                  if (seq === loadSeqRef.current && chartRef.current === chart) {
+                    chart.resetData();
+                  }
+                }, retryDelay);
+              } else {
+                clearEmptyRetry();
+                setLoading(false);
+                if (filter !== 'all') {
+                  setEmptySessionNotice(filter);
+                } else if (curSlot.instrument.source !== 'local') {
+                  setErrorMsg('暂无 K 线数据');
+                }
+              }
+            }
             syncLastBarHud(chart);
             setDataRev((n) => n + 1);
             const drawKey = getDrawingKey(curSlot);
@@ -662,7 +726,11 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             setDataRev((n) => n + 1);
           }
         } catch (err) {
+          if (seq !== loadSeqRef.current) {
+            return;
+          }
           if (type === 'init') {
+            clearEmptyRetry();
             setLoading(false);
             setErrorMsg(err instanceof Error ? err.message : '行情加载失败');
           }
@@ -812,6 +880,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     ro.observe(el);
 
     return () => {
+      clearEmptyRetry();
       commitDraggedPaneHeights();
       window.removeEventListener('mouseup', onWindowPointerDone, true);
       window.removeEventListener('pointerup', onWindowPointerDone, true);
@@ -996,6 +1065,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       if (useAppStore.getState().replaySlotId === slot.slotId) setReplaySlotId(null);
     }
 
+    if (instChanged || tfChanged || filterChanged || reloadTriggered) {
+      clearEmptyRetry();
+      emptyRetryRef.current.count = 0;
+    }
     if (instChanged || tfChanged || filterChanged) {
       setSelectedOverlayId(null);
       setEditingOverlayId(null);

@@ -137,18 +137,24 @@ export class MarketDataManager {
     });
     if (initialSettings.mt5Enabled) {
       if (initialSettings.mt5AutoStart) {
-        void this.mt5Process
-          .ensureRunning(
-            initialSettings.mt5GatewayUrl,
-            initialSettings.mt5Enabled,
-            initialSettings.mt5AutoStart,
-          )
-          .then(() => {
-            void this.mt5.getCatalog();
-          });
+        void this.ensureMt5Ready().then(() => {
+          void this.mt5.getCatalog();
+        });
       } else {
         void this.mt5.getCatalog();
       }
+    }
+  }
+
+  private async ensureMt5Ready(): Promise<void> {
+    if (!this.settings.mt5Enabled || !this.settings.mt5AutoStart) return;
+    const alive = await this.mt5Process.ensureRunning(
+      this.settings.mt5GatewayUrl,
+      this.settings.mt5Enabled,
+      this.settings.mt5AutoStart,
+    );
+    if (alive) {
+      this.mt5.clearCooldown();
     }
   }
 
@@ -182,7 +188,8 @@ export class MarketDataManager {
       settings.mt5AutoStart,
     );
     if (settings.mt5Enabled) {
-      void mt5StartPromise.then(() => {
+      void mt5StartPromise.then((alive) => {
+        if (alive) this.mt5.clearCooldown();
         void this.mt5.getCatalog();
       });
     }
@@ -600,13 +607,7 @@ export class MarketDataManager {
       instrument.market !== 'CN_A' &&
       isMt5NativeTimeframe(timeframe)
     ) {
-      if (this.settings.mt5AutoStart) {
-        await this.mt5Process.ensureRunning(
-          this.settings.mt5GatewayUrl,
-          this.settings.mt5Enabled,
-          this.settings.mt5AutoStart,
-        );
-      }
+      await this.ensureMt5Ready();
       const mt5Bars = await this.mt5.getKlines(instrument, timeframe, limit, endTime);
       if (mt5Bars.length > 0 || instrument.source === 'mt5') {
         return mt5Bars;
@@ -755,13 +756,7 @@ export class MarketDataManager {
 
     if (instrument.source === 'mt5') {
       if (!this.settings.mt5Enabled) return [];
-      if (this.settings.mt5AutoStart) {
-        await this.mt5Process.ensureRunning(
-          this.settings.mt5GatewayUrl,
-          this.settings.mt5Enabled,
-          this.settings.mt5AutoStart,
-        );
-      }
+      await this.ensureMt5Ready();
       return await this.mt5.getKlines(instrument, timeframe, limit, endTime);
     }
 
@@ -788,13 +783,7 @@ export class MarketDataManager {
     // Optional Priority: Local MT5 Gateway for Forex / Commodities / Global Indices / US & HK CFDs
     if (this.settings.mt5Enabled && instrument.market !== 'CN_A') {
       try {
-        if (this.settings.mt5AutoStart) {
-          await this.mt5Process.ensureRunning(
-            this.settings.mt5GatewayUrl,
-            this.settings.mt5Enabled,
-            this.settings.mt5AutoStart,
-          );
-        }
+        await this.ensureMt5Ready();
         const mt5Bars = await this.mt5.getKlines(instrument, timeframe, limit, endTime);
         if (mt5Bars.length > 0) return mt5Bars;
       } catch (err) {
@@ -935,6 +924,7 @@ export class MarketDataManager {
       ];
       if (mt5Candidates.length > 0) {
         try {
+          await this.ensureMt5Ready();
           const mt5Quotes = await this.mt5.getQuotes(mt5Candidates);
           assignWithBasis(mt5Quotes, 'mt5');
         } catch {
@@ -1046,6 +1036,7 @@ export class MarketDataManager {
       instrument.market !== 'CN_A' &&
       isMt5NativeTimeframe(timeframe)
     ) {
+      await this.ensureMt5Ready();
       const mt5Bars = await this.mt5.getKlines(instrument, timeframe, 2);
       if (mt5Bars.length > 0) return mt5Bars[mt5Bars.length - 1];
     }
@@ -1486,13 +1477,7 @@ export class MarketDataManager {
       });
 
       const startMt5Sub = async () => {
-        if (this.settings.mt5AutoStart) {
-          await this.mt5Process.ensureRunning(
-            this.settings.mt5GatewayUrl,
-            this.settings.mt5Enabled,
-            this.settings.mt5AutoStart,
-          );
-        }
+        await this.ensureMt5Ready();
         if (cancelled) return;
 
         const mt5Sym = await this.mt5.resolveSymbol(instrument);
@@ -1927,13 +1912,7 @@ export class MarketDataManager {
       const pollOnce = async () => {
         if (!active || cancelled) return;
         try {
-          if (this.settings.mt5AutoStart) {
-            await this.mt5Process.ensureRunning(
-              this.settings.mt5GatewayUrl,
-              this.settings.mt5Enabled,
-              this.settings.mt5AutoStart,
-            );
-          }
+          await this.ensureMt5Ready();
           const snap = await this.mt5.getOrderBook(instrument);
           if (!active || cancelled) return;
           if (snap) {
@@ -1979,13 +1958,7 @@ export class MarketDataManager {
 
       if (this.settings.mt5Enabled && instrument.market !== 'CN_A') {
         try {
-          if (this.settings.mt5AutoStart) {
-            await this.mt5Process.ensureRunning(
-              this.settings.mt5GatewayUrl,
-              this.settings.mt5Enabled,
-              this.settings.mt5AutoStart,
-            );
-          }
+          await this.ensureMt5Ready();
           const mt5Sym = await this.mt5.resolveSymbol(instrument);
           if (cancelled) return;
           if (mt5Sym) {
@@ -2256,13 +2229,7 @@ export class MarketDataManager {
         `${this.settings.gateRestUrl.replace(/\/$/, '')}/api/v4/spot/time`,
       ),
       (async () => {
-        if (this.settings.mt5Enabled && this.settings.mt5AutoStart) {
-          await this.mt5Process.ensureRunning(
-            this.settings.mt5GatewayUrl,
-            this.settings.mt5Enabled,
-            this.settings.mt5AutoStart,
-          );
-        }
+        await this.ensureMt5Ready();
         return this.mt5.checkHealth();
       })(),
       this.futu.checkHealth(),

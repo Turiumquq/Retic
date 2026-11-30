@@ -60,3 +60,19 @@ export function snapshotIsBehind(snapshot: Candle[], fresh: Candle[]): boolean {
 export function clearKlineSnapshotsForTest(): void {
   snapshots.clear();
 }
+
+const EMPTY_INIT_RETRY_DELAYS_MS = [1200, 2200, 3500, 5000] as const;
+
+/**
+ * Returns the backoff delay (ms) before retrying an empty initial kline load,
+ * or null once retries are exhausted or when empty results are expected
+ * (local CSV or filtered US trading session).
+ */
+export function resolveEmptyInitRetryDelayMs(
+  attempt: number,
+  options: { isLocal: boolean; hasSessionFilter: boolean },
+): number | null {
+  if (options.isLocal || options.hasSessionFilter) return null;
+  if (attempt < 0 || attempt >= EMPTY_INIT_RETRY_DELAYS_MS.length) return null;
+  return EMPTY_INIT_RETRY_DELAYS_MS[attempt];
+}
