@@ -684,6 +684,82 @@ export function computePositionMetrics(
   return { profitDiff, profitPct, riskDiff, riskPct, rr };
 }
 
+/** Share of the visible price span used as the default stop distance. */
+export const POSITION_DEFAULT_RISK_RATIO = 0.08;
+/** Default reward : risk. */
+export const POSITION_DEFAULT_RR = 2;
+
+/**
+ * Points for a long / short position placed with one click at `entryIndex`:
+ * [entry, target, stop, right edge]. Target, stop and entry share the entry's
+ * time; the right edge sits on the entry price. Sizes follow the viewport:
+ * the stop is 8% of the visible price span, the target twice that, and the
+ * box is ~13% of the visible bars wide (at least 10).
+ */
+export function computeDefaultPositionPoints(input: {
+  side: 'long' | 'short';
+  entryIndex: number;
+  entryValue: number;
+  /** Bar timestamps of the loaded series, oldest first. */
+  timestamps: readonly number[];
+  visibleBars: number;
+  priceTop: number;
+  priceBottom: number;
+}): Array<{ timestamp: number; value: number }> {
+  const { side, entryIndex, entryValue, timestamps } = input;
+  let span = Math.abs(input.priceTop - input.priceBottom);
+  if (!(span > 0) || !Number.isFinite(span)) span = Math.abs(entryValue) * 0.05 || 1;
+  const risk = span * POSITION_DEFAULT_RISK_RATIO;
+  const reward = risk * POSITION_DEFAULT_RR;
+  const dir = side === 'long' ? 1 : -1;
+  const target = entryValue + dir * reward;
+  // Keep a long's stop above zero on very low-priced symbols.
+  const stop = side === 'long' ? Math.max(entryValue - risk, entryValue * 0.01) : entryValue + risk;
+
+  const bars = Math.max(10, Math.round(Math.max(0, input.visibleBars) * 0.13));
+  const n = timestamps.length;
+  const interval = n >= 2 ? Math.max(1, timestamps[n - 1] - timestamps[n - 2]) : 60_000;
+  const tsAt = (idx: number): number => {
+    if (n === 0) return idx * interval;
+    if (idx < 0) return timestamps[0] + idx * interval;
+    if (idx < n) return timestamps[idx];
+    return timestamps[n - 1] + (idx - (n - 1)) * interval;
+  };
+  const entryTs = tsAt(Math.round(entryIndex));
+  const rightTs = tsAt(Math.round(entryIndex) + bars);
+  return [
+    { timestamp: entryTs, value: entryValue },
+    { timestamp: entryTs, value: target },
+    { timestamp: entryTs, value: stop },
+    { timestamp: rightTs, value: entryValue },
+  ];
+}
+
+/**
+ * Keeps a 4-point position box rectangular while one anchor is dragged:
+ * target / stop only move in price, the right edge only in time, and moving
+ * the entry carries the other anchors' time / level with it.
+ */
+export function constrainPositionPoints(
+  points: Array<{ timestamp?: number; dataIndex?: number; value?: number }>,
+  movedIndex: number,
+): void {
+  if (points.length < 4) return;
+  const p0 = points[0];
+  if (movedIndex === 1 || movedIndex === 2) {
+    points[movedIndex].timestamp = p0.timestamp;
+    points[movedIndex].dataIndex = p0.dataIndex;
+  } else if (movedIndex === 3) {
+    points[3].value = p0.value;
+  } else if (movedIndex === 0) {
+    for (const i of [1, 2]) {
+      points[i].timestamp = p0.timestamp;
+      points[i].dataIndex = p0.dataIndex;
+    }
+    points[3].value = p0.value;
+  }
+}
+
 export function generateGhostCandles(
   p0Val: number,
   p1Val: number,

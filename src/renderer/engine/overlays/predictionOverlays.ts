@@ -6,6 +6,7 @@ import {
   computePositionMetrics,
   computeTrendAngleDeg,
   computeVolumeProfile,
+  constrainPositionPoints,
   formatCompactDuration,
   generateGhostCandles,
   hexToRgba,
@@ -13,16 +14,26 @@ import {
   type Point2D,
 } from './overlayMath.js';
 
+/**
+ * Placed with one click; the adapter then fills in the target, stop and right
+ * edge from the viewport (see computeDefaultPositionPoints), giving 4 points:
+ * [entry, target, stop, right edge]. Drawings saved before that have 3 points
+ * [entry, target + right edge, stop] and still render the old way.
+ */
 function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
   const isLong = name === 'longPosition';
   registerOverlay({
     name,
-    totalStep: 4,
+    totalStep: 2,
     needDefaultPointFigure: true,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
+    performEventPressedMove: ({ points, performPointIndex }) => {
+      constrainPositionPoints(points, performPointIndex);
+    },
     createPointFigures: ({ chart, coordinates, overlay, xAxis, yAxis }) => {
       if (coordinates.length < 2) return [];
+      const boxed = coordinates.length >= 4;
       const [c0, c1] = coordinates;
       const c2 = coordinates[2] ?? {
         x: c1.x,
@@ -39,8 +50,10 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
       const fillOpacity = cfg.fillOpacity ?? 0.18;
       const precision = chart.getSymbol()?.pricePrecision ?? 2;
 
-      const leftX = Math.min(c0.x, c1.x, c2.x);
-      const rightX = Math.max(leftX + 90, Math.max(c0.x, c1.x, c2.x));
+      const leftX = boxed ? c0.x : Math.min(c0.x, c1.x, c2.x);
+      const rightX = boxed
+        ? Math.max(leftX + 8, coordinates[3].x)
+        : Math.max(leftX + 90, Math.max(c0.x, c1.x, c2.x));
       const width = Math.max(1, rightX - leftX);
 
       const entryY = c0.y;
@@ -59,7 +72,7 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
       const dataList = chart.getDataList();
       const idx0 = resolvePointDataIndex(overlay.points[0], c0, xAxis, dataList);
       const idxEnd = resolvePointDataIndex(
-        overlay.points[1],
+        overlay.points[boxed ? 3 : 1],
         { x: rightX, y: entryY },
         xAxis,
         dataList,

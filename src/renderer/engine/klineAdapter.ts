@@ -70,6 +70,7 @@ import {
   type ScriptRunResponse,
   type ScriptSymbolInfo,
 } from './scriptEngine.js';
+import { computeDefaultPositionPoints } from './overlays/overlayMath.js';
 
 interface CustomRuntimeEntry {
   script: CustomScript;
@@ -2195,6 +2196,46 @@ export function restoreChartDrawings(
   );
 }
 
+/**
+ * Long / short positions are placed with one click; size the box from the
+ * viewport so it is visible and editable straight away.
+ */
+function fillDefaultPositionPoints(
+  chart: Chart,
+  overlayId: string,
+  entry: Partial<Point> | undefined,
+  side: 'long' | 'short',
+): void {
+  if (!entry || typeof entry.value !== 'number') return;
+  const dataList = chart.getDataList();
+  const timestamps = dataList.map((b) => b.timestamp);
+  let entryIndex = typeof entry.dataIndex === 'number' ? entry.dataIndex : -1;
+  if (entryIndex < 0 && typeof entry.timestamp === 'number') {
+    const ts = entry.timestamp;
+    entryIndex = timestamps.findIndex((t) => t >= ts);
+  }
+  if (entryIndex < 0) entryIndex = Math.max(0, dataList.length - 1);
+  const range = chart.getVisibleRange();
+  const height = chart.getSize('candle_pane', 'main')?.height ?? 0;
+  const edges = chart.convertFromPixel(
+    [
+      { x: 0, y: 0 },
+      { x: 0, y: height },
+    ],
+    { paneId: 'candle_pane' },
+  ) as Array<Partial<Point>>;
+  const points = computeDefaultPositionPoints({
+    side,
+    entryIndex,
+    entryValue: entry.value,
+    timestamps,
+    visibleBars: Math.max(1, range.realTo - range.realFrom),
+    priceTop: edges[0]?.value ?? entry.value,
+    priceBottom: edges[1]?.value ?? entry.value,
+  });
+  chart.overrideOverlay({ id: overlayId, points });
+}
+
 export function startInteractiveDrawing(
   chart: Chart,
   toolName: string,
@@ -2244,6 +2285,14 @@ export function startInteractiveDrawing(
     mode,
     extendData,
     onDrawEnd: ({ overlay }) => {
+      if (toolName === 'longPosition' || toolName === 'shortPosition') {
+        fillDefaultPositionPoints(
+          chart,
+          overlay.id,
+          overlay.points[0],
+          toolName === 'longPosition' ? 'long' : 'short',
+        );
+      }
       callbacks.onChanged();
       callbacks.onSelected?.(overlay.id);
       callbacks.onDone?.();

@@ -475,7 +475,7 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     supportsText: true,
     defaultColor: '#00b578',
     defaultFillOpacity: 0.16,
-    pointLabels: ['开仓入场价', '止盈目标价', '止损价'],
+    pointLabels: ['开仓入场价', '止盈目标价', '止损价', '右边界'],
   },
   shortPosition: {
     label: '空头仓位',
@@ -483,7 +483,7 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     supportsText: true,
     defaultColor: '#e5484d',
     defaultFillOpacity: 0.16,
-    pointLabels: ['开仓入场价', '止盈目标价', '止损价'],
+    pointLabels: ['开仓入场价', '止盈目标价', '止损价', '右边界'],
   },
   forecast: {
     label: '仓位预测',
