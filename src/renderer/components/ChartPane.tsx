@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   dispose,
   init,
@@ -42,6 +42,7 @@ import {
 import {
   getEffectiveIndicatorPaneType,
   hasVisibleOverlayVolume,
+  isIndicatorVisibleOnTimeframe,
   isOverlayVolumeIndicator,
 } from '../../shared/indicatorLayoutUtils.js';
 import { formatTimeframeLabel } from '../../shared/timeframeUtils.js';
@@ -277,12 +278,15 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const lastRestoreSeqRef = useRef(drawingRestoreCommand?.seq ?? 0);
   const subId = `sub-${tabId}-${slot.slotId}`;
 
+  const getActiveIndicators = (s: ChartSlotState): IndicatorInstance[] =>
+    s.indicators.filter((ind) => isIndicatorVisibleOnTimeframe(ind, s.timeframe));
+
   const syncSubPaneRects = () => {
     const chart = chartRef.current;
     if (!chart) return;
     const next = measureSubPaneRects(
       chart,
-      slotRef.current.indicators,
+      getActiveIndicators(slotRef.current),
       settingsRef.current.volumeDisplayMode,
     );
     setSubPaneRects((prev) => {
@@ -323,7 +327,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     if (!chart) return;
     const heights = captureSubPaneHeights(
       chart,
-      slotRef.current.indicators,
+      getActiveIndicators(slotRef.current),
       settingsRef.current.volumeDisplayMode,
     );
     if (Object.keys(heights).length > 0) {
@@ -687,13 +691,14 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       volumePrecision: inst.volumePrecision ?? 0,
     });
     chart.setPeriod(timeframeToPeriod(slotRef.current.timeframe));
+    const initialIndicators = getActiveIndicators(slotRef.current);
     applyChartViewportSettings(
       chart,
       settingsRef.current,
       slotRef.current.yAxisMode ?? 'normal',
       undefined,
       hasVisibleOverlayVolume(
-        slotRef.current.indicators,
+        initialIndicators,
         settingsRef.current.volumeDisplayMode,
       ),
     );
@@ -701,13 +706,14 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
     syncIndicatorsOnChart(
       chart,
-      slotRef.current.indicators,
+      initialIndicators,
       useAppStore.getState().scripts,
       el.clientHeight,
       {
         volumeDisplayMode: settingsRef.current.volumeDisplayMode,
         resolvedTheme: resolvedThemeRef.current,
         colorScheme: settingsRef.current.colorScheme,
+        timeframe: slotRef.current.timeframe,
       },
     );
     syncSubPaneRects();
@@ -783,7 +789,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         lastContainerHeight = nextHeight;
         applySubPaneLayoutOnChart(
           chart,
-          slotRef.current.indicators,
+          getActiveIndicators(slotRef.current),
           nextHeight,
           settingsRef.current.volumeDisplayMode,
         );
@@ -853,8 +859,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     );
   }, [settings, resolvedTheme, slot.chartType, countdownShown]);
 
+  const activeIndicators = useMemo(
+    () => slot.indicators.filter((ind) => isIndicatorVisibleOnTimeframe(ind, slot.timeframe)),
+    [slot.indicators, slot.timeframe],
+  );
+
   const hasOverlayVolume = hasVisibleOverlayVolume(
-    slot.indicators,
+    activeIndicators,
     settings.volumeDisplayMode,
   );
 
@@ -1042,19 +1053,21 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     if (!chart) return;
     syncIndicatorsOnChart(
       chart,
-      slot.indicators,
+      activeIndicators,
       scripts,
       hostRef.current?.clientHeight,
       {
         volumeDisplayMode: settings.volumeDisplayMode,
         resolvedTheme,
         colorScheme: settings.colorScheme,
+        timeframe: slot.timeframe,
       },
     );
     syncSubPaneRects();
     requestAnimationFrame(() => syncSubPaneRects());
   }, [
-    slot.indicators,
+    activeIndicators,
+    slot.timeframe,
     scripts,
     scriptRevision,
     settings.volumeDisplayMode,
@@ -1443,7 +1456,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
   const overlayIndicators: IndicatorInstance[] = [];
   const subIndicators: IndicatorInstance[] = [];
-  for (const ind of slot.indicators) {
+  for (const ind of activeIndicators) {
     if (getEffectiveIndicatorPaneType(ind, settings.volumeDisplayMode) === 'overlay') {
       overlayIndicators.push(ind);
     } else {

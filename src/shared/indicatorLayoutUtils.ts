@@ -1,12 +1,84 @@
+import { parseTimeframe, TIMEFRAME_UNIT_LIMITS } from './timeframeUtils.js';
 import type {
   ChartSlotState,
   IndicatorInstance,
   IndicatorLineStyleConfig,
+  IndicatorTimeframeRange,
+  IndicatorVisibility,
   LayoutMode,
   PersistedState,
+  Timeframe,
+  TimeframeUnit,
   VolumeDisplayMode,
   WorkspaceTab,
 } from './types.js';
+
+export const INDICATOR_VISIBILITY_UNITS: readonly TimeframeUnit[] = [
+  'm',
+  'h',
+  'd',
+  'w',
+  'M',
+];
+
+export function resolveIndicatorVisibility(
+  vis?: IndicatorVisibility,
+): Record<TimeframeUnit, IndicatorTimeframeRange> {
+  const out = {} as Record<TimeframeUnit, IndicatorTimeframeRange>;
+  for (const u of INDICATOR_VISIBILITY_UNITS) {
+    const limits = TIMEFRAME_UNIT_LIMITS[u];
+    const saved = vis?.[u];
+    if (!saved) {
+      out[u] = { enabled: true, min: limits.min, max: limits.max };
+      continue;
+    }
+    const rawMin =
+      typeof saved.min === 'number' && Number.isFinite(saved.min)
+        ? Math.max(limits.min, Math.min(limits.max, Math.round(saved.min)))
+        : limits.min;
+    const rawMax =
+      typeof saved.max === 'number' && Number.isFinite(saved.max)
+        ? Math.max(limits.min, Math.min(limits.max, Math.round(saved.max)))
+        : limits.max;
+    out[u] = {
+      enabled: Boolean(saved.enabled),
+      min: Math.min(rawMin, rawMax),
+      max: Math.max(rawMin, rawMax),
+    };
+  }
+  return out;
+}
+
+export function sanitizeIndicatorVisibility(
+  raw: unknown,
+): IndicatorVisibility | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Partial<Record<TimeframeUnit, Partial<IndicatorTimeframeRange>>>;
+  const resolved = resolveIndicatorVisibility(src as IndicatorVisibility);
+  let restricted = false;
+  for (const u of INDICATOR_VISIBILITY_UNITS) {
+    const limits = TIMEFRAME_UNIT_LIMITS[u];
+    const r = resolved[u];
+    if (!r.enabled || r.min !== limits.min || r.max !== limits.max) {
+      restricted = true;
+      break;
+    }
+  }
+  return restricted ? resolved : undefined;
+}
+
+export function isIndicatorVisibleOnTimeframe(
+  ind: Pick<IndicatorInstance, 'visibility'>,
+  timeframe?: Timeframe,
+): boolean {
+  if (!ind.visibility || !timeframe) return true;
+  const parsed = parseTimeframe(timeframe);
+  if (!parsed) return true;
+  const rule = ind.visibility[parsed.unit];
+  if (!rule) return true;
+  if (!rule.enabled) return false;
+  return parsed.span >= rule.min && parsed.span <= rule.max;
+}
 
 export function isOverlayVolumeIndicator(
   ind: Pick<IndicatorInstance, 'kind' | 'name'>,
@@ -86,6 +158,7 @@ export function sanitizeIndicatorInstance(raw: unknown): IndicatorInstance | nul
     ? obj.dynamicPeriods.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
     : undefined;
   const lineStyles = sanitizeLineStyles(obj.lineStyles);
+  const visibility = sanitizeIndicatorVisibility(obj.visibility);
 
   const sanitized: IndicatorInstance = {
     instanceId: obj.instanceId.trim(),
@@ -112,6 +185,9 @@ export function sanitizeIndicatorInstance(raw: unknown): IndicatorInstance | nul
   if (lineStyles !== undefined) {
     sanitized.lineStyles = lineStyles;
   }
+  if (visibility !== undefined) {
+    sanitized.visibility = visibility;
+  }
   if (typeof obj.scriptId === 'string' && obj.scriptId.trim()) {
     sanitized.scriptId = obj.scriptId.trim();
   }
@@ -124,13 +200,18 @@ export function cloneIndicatorInstance(
   newInstanceId?: string,
 ): IndicatorInstance {
   const paneHeight = ind.paneType === 'sub' ? sanitizePaneHeight(ind.paneHeight) : undefined;
+  const visibility = sanitizeIndicatorVisibility(ind.visibility);
   const cloned: IndicatorInstance = {
     ...ind,
     instanceId: newInstanceId ?? ind.instanceId,
     params: { ...(ind.params ?? {}) },
     dynamicPeriods: ind.dynamicPeriods ? [...ind.dynamicPeriods] : undefined,
     lineStyles: ind.lineStyles ? ind.lineStyles.map((ls) => ({ ...ls })) : undefined,
+    visibility,
   };
+  if (visibility === undefined) {
+    delete cloned.visibility;
+  }
   if (paneHeight !== undefined) {
     cloned.paneHeight = paneHeight;
   } else {

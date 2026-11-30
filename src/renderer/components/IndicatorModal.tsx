@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { BUILTIN_INDICATORS } from '../engine/builtins.js';
+import { isIndicatorVisibleOnTimeframe } from '../../shared/indicatorLayoutUtils.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore.js';
 import { useBackdropDismiss } from '../utils/useDismiss.js';
@@ -26,8 +27,6 @@ export const IndicatorModal: React.FC = () => {
     slots,
     activeSlotId,
     scripts,
-    settings,
-    updateSettings,
     addBuiltinIndicator,
     addCustomIndicator,
     removeIndicator,
@@ -43,8 +42,6 @@ export const IndicatorModal: React.FC = () => {
       slots: s.slots,
       activeSlotId: s.activeSlotId,
       scripts: s.scripts,
-      settings: s.settings,
-      updateSettings: s.updateSettings,
       addBuiltinIndicator: s.addBuiltinIndicator,
       addCustomIndicator: s.addCustomIndicator,
       removeIndicator: s.removeIndicator,
@@ -61,7 +58,6 @@ export const IndicatorModal: React.FC = () => {
 
   if (!indicatorModalOpen) return null;
 
-  const syncEnabled = settings.syncIndicatorsAcrossCharts !== false;
   const activeSlot = slots.find((s) => s.slotId === activeSlotId) ?? slots[0];
   const q = search.trim().toLowerCase();
 
@@ -106,7 +102,7 @@ export const IndicatorModal: React.FC = () => {
     },
     {
       key: 'active',
-      label: syncEnabled ? '已叠加指标' : '当前图表已加',
+      label: '已叠加指标',
       count: activeSlot.indicators.length,
       icon: <SlidersHorizontal size={14} />,
     },
@@ -144,18 +140,8 @@ export const IndicatorModal: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span>指标 — {activeSlot.instrument.name}</span>
-            <button
-              type="button"
-              className={`pill-btn ${syncEnabled ? 'active' : ''}`}
-              style={{ padding: '2px 8px', fontSize: 11 }}
-              onClick={() => updateSettings({ syncIndicatorsAcrossCharts: !syncEnabled })}
-            >
-              {syncEnabled ? '全窗口同步' : '仅当前窗口'}
-            </button>
-          </div>
-          <button className="tb-btn" onClick={() => setIndicatorModalOpen(false)}>
+          <span>指标 — {activeSlot.instrument.name}</span>
+          <button className="tb-btn" onClick={() => setIndicatorModalOpen(false)} aria-label="关闭">
             <X size={16} />
           </button>
         </div>
@@ -290,55 +276,72 @@ export const IndicatorModal: React.FC = () => {
                     未添加指标
                   </div>
                 ) : (
-                  activeSlot.indicators.map((ind) => (
-                    <div key={ind.instanceId} className="flat-list-row">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <strong style={{ opacity: ind.visible ? 1 : 0.45 }}>{ind.title}</strong>
-                        <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          {Object.values(ind.params).join(', ')}
-                        </span>
-                      </div>
+                  activeSlot.indicators.map((ind) => {
+                    const visibleInTf = isIndicatorVisibleOnTimeframe(
+                      ind,
+                      activeSlot.timeframe,
+                    );
+                    return (
+                      <div key={ind.instanceId} className="flat-list-row">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <strong style={{ opacity: ind.visible && visibleInTf ? 1 : 0.45 }}>
+                            {ind.title}
+                          </strong>
+                          <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            {Object.values(ind.params).join(', ')}
+                          </span>
+                          {!visibleInTf && (
+                            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                              当前周期隐藏
+                            </span>
+                          )}
+                        </div>
 
-                      <div style={{ display: 'flex', gap: 4 }}>
-                        <button
-                          className="tb-btn"
-                          onClick={() => toggleIndicatorVisibility(activeSlot.slotId, ind.instanceId)}
-                        >
-                          {ind.visible ? <Eye size={14} /> : <EyeOff size={14} />}
-                        </button>
-                        <button
-                          className="tb-btn"
-                          onClick={() =>
-                            setEditingIndicator({
-                              slotId: activeSlot.slotId,
-                              instanceId: ind.instanceId,
-                            })
-                          }
-                        >
-                          <SlidersHorizontal size={14} />
-                        </button>
-                        {ind.kind === 'custom' && ind.scriptId && (
+                        <div style={{ display: 'flex', gap: 4 }}>
                           <button
                             className="tb-btn"
-                            onClick={() => {
-                              setActiveScriptId(ind.scriptId!);
-                              setEditorOpen(true);
-                              setIndicatorModalOpen(false);
-                            }}
-                            data-tip="编辑代码"
+                            aria-label={ind.visible ? '隐藏' : '显示'}
+                            onClick={() => toggleIndicatorVisibility(activeSlot.slotId, ind.instanceId)}
                           >
-                            <Code2 size={14} />
+                            {ind.visible ? <Eye size={14} /> : <EyeOff size={14} />}
                           </button>
-                        )}
-                        <button
-                          className="tb-btn danger-hover"
-                          onClick={() => removeIndicator(activeSlot.slotId, ind.instanceId)}
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                          <button
+                            className="tb-btn"
+                            aria-label="设置"
+                            onClick={() =>
+                              setEditingIndicator({
+                                slotId: activeSlot.slotId,
+                                instanceId: ind.instanceId,
+                              })
+                            }
+                          >
+                            <SlidersHorizontal size={14} />
+                          </button>
+                          {ind.kind === 'custom' && ind.scriptId && (
+                            <button
+                              className="tb-btn"
+                              onClick={() => {
+                                setActiveScriptId(ind.scriptId!);
+                                setEditorOpen(true);
+                                setIndicatorModalOpen(false);
+                              }}
+                              aria-label="编辑代码"
+                              data-tip="编辑代码"
+                            >
+                              <Code2 size={14} />
+                            </button>
+                          )}
+                          <button
+                            className="tb-btn danger-hover"
+                            aria-label="删除"
+                            onClick={() => removeIndicator(activeSlot.slotId, ind.instanceId)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             )}

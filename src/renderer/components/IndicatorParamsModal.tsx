@@ -1,7 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
-import type { IndicatorLineStyleConfig } from '../../shared/types.js';
-import { isOverlayVolumeIndicator } from '../../shared/indicatorLayoutUtils.js';
+import type {
+  IndicatorLineStyleConfig,
+  IndicatorTimeframeRange,
+  IndicatorVisibility,
+  TimeframeUnit,
+} from '../../shared/types.js';
+import {
+  INDICATOR_VISIBILITY_UNITS,
+  isOverlayVolumeIndicator,
+  resolveIndicatorVisibility,
+  sanitizeIndicatorVisibility,
+} from '../../shared/indicatorLayoutUtils.js';
+import { TIMEFRAME_UNIT_LIMITS } from '../../shared/timeframeUtils.js';
 import {
   BUILTIN_INDICATORS,
   builtinArrayToParamsRecord,
@@ -36,9 +47,72 @@ interface InitialSnapshot {
   params: Record<string, number | string | boolean>;
   dynamicPeriods?: number[];
   lineStyles?: IndicatorLineStyleConfig[];
+  visibility?: IndicatorVisibility;
 }
 
 const WIDTH_OPTIONS = [1, 1.5, 2, 3];
+
+const StrokeGlyph: React.FC<{ width: number; dashed?: boolean }> = ({ width, dashed }) => (
+  <svg width="18" height="12" viewBox="0 0 18 12" aria-hidden="true">
+    <line
+      x1="2"
+      y1="6"
+      x2="16"
+      y2="6"
+      stroke="currentColor"
+      strokeWidth={width}
+      strokeLinecap="round"
+      strokeDasharray={dashed ? '3 3' : undefined}
+    />
+  </svg>
+);
+
+type VisibilityMap = Record<TimeframeUnit, IndicatorTimeframeRange>;
+
+function makeVisibilityPreset(
+  enabledUnits: readonly TimeframeUnit[],
+): VisibilityMap {
+  const set = new Set<TimeframeUnit>(enabledUnits);
+  const out = {} as VisibilityMap;
+  for (const u of INDICATOR_VISIBILITY_UNITS) {
+    const limits = TIMEFRAME_UNIT_LIMITS[u];
+    out[u] = { enabled: set.has(u), min: limits.min, max: limits.max };
+  }
+  return out;
+}
+
+const VISIBILITY_PRESETS: Array<{
+  key: string;
+  label: string;
+  units: readonly TimeframeUnit[];
+}> = [
+  { key: 'all', label: '全部周期', units: ['m', 'h', 'd', 'w', 'M'] },
+  { key: 'intraday', label: '仅日内', units: ['m', 'h'] },
+  { key: 'daily_plus', label: '日线及以上', units: ['d', 'w', 'M'] },
+];
+
+function visibilityMatchesPreset(
+  vis: VisibilityMap,
+  units: readonly TimeframeUnit[],
+): boolean {
+  const set = new Set<TimeframeUnit>(units);
+  return INDICATOR_VISIBILITY_UNITS.every((u) => {
+    const limits = TIMEFRAME_UNIT_LIMITS[u];
+    const r = vis[u];
+    if (set.has(u)) {
+      return r.enabled && r.min === limits.min && r.max === limits.max;
+    }
+    return !r.enabled;
+  });
+}
+
+function makeVisStrs(vis: VisibilityMap): Record<TimeframeUnit, { min: string; max: string }> {
+  const out = {} as Record<TimeframeUnit, { min: string; max: string }>;
+  for (const u of INDICATOR_VISIBILITY_UNITS) {
+    out[u] = { min: String(vis[u].min), max: String(vis[u].max) };
+  }
+  return out;
+}
 
 export const IndicatorParamsModal: React.FC = () => {
   const backdropDismiss = useBackdropDismiss({ stopMouseDownPropagation: true });
@@ -134,7 +208,7 @@ export const IndicatorParamsModal: React.FC = () => {
   }, [indicator?.instanceId, indicator?.kind, meta, customProbe]);
 
   const initialRef = useRef<InitialSnapshot | null>(null);
-  const [activeTab, setActiveTab] = useState<'params' | 'style'>('params');
+  const [activeTab, setActiveTab] = useState<'main' | 'visibility'>('main');
 
   // Variable-period mode state
   const [periods, setPeriods] = useState<number[]>([]);
@@ -146,6 +220,14 @@ export const IndicatorParamsModal: React.FC = () => {
 
   // Shared line styles state
   const [lineStyles, setLineStyles] = useState<IndicatorLineStyleConfig[]>([]);
+
+  // Timeframe visibility state
+  const [visibility, setVisibility] = useState<VisibilityMap>(() =>
+    resolveIndicatorVisibility(undefined),
+  );
+  const [visStrs, setVisStrs] = useState<Record<TimeframeUnit, { min: string; max: string }>>(() =>
+    makeVisStrs(resolveIndicatorVisibility(undefined)),
+  );
 
   const activeInstanceKey = editingIndicator
     ? `${editingIndicator.slotId}::${editingIndicator.instanceId}`
@@ -165,7 +247,13 @@ export const IndicatorParamsModal: React.FC = () => {
       lineStyles: indicator.lineStyles
         ? indicator.lineStyles.map((s) => ({ ...s }))
         : undefined,
+      visibility: sanitizeIndicatorVisibility(indicator.visibility),
     };
+
+    const resolvedVis = resolveIndicatorVisibility(indicator.visibility);
+    setVisibility(resolvedVis);
+    setVisStrs(makeVisStrs(resolvedVis));
+    setActiveTab('main');
 
     if (meta?.variablePeriods) {
       const resolvedPeriods = resolveBuiltinCalcParams(meta, indicator);
@@ -176,7 +264,6 @@ export const IndicatorParamsModal: React.FC = () => {
       setPeriods(resolvedPeriods);
       setPeriodStrs(resolvedPeriods.map((n) => String(n)));
       setLineStyles(resolvedStyles);
-      setActiveTab('params');
     } else {
       const initVals: Record<string, number> = {};
       const initStrs: Record<string, string> = {};
@@ -208,7 +295,6 @@ export const IndicatorParamsModal: React.FC = () => {
         };
       });
       setLineStyles(resolvedStyles);
-      setActiveTab(fields.length > 0 ? 'params' : 'style');
     }
   }, [activeInstanceKey]);
 
@@ -219,6 +305,7 @@ export const IndicatorParamsModal: React.FC = () => {
         params: snap.params,
         dynamicPeriods: snap.dynamicPeriods,
         lineStyles: snap.lineStyles,
+        visibility: snap.visibility ?? null,
       });
     }
     initialRef.current = null;
@@ -253,6 +340,13 @@ export const IndicatorParamsModal: React.FC = () => {
       params: builtinArrayToParamsRecord(nextPeriods),
       dynamicPeriods: nextPeriods,
       lineStyles: nextStyles,
+    });
+  };
+
+  const commitVisibility = (nextVis: VisibilityMap) => {
+    setVisibility(nextVis);
+    updateIndicatorConfig(slot.slotId, indicator.instanceId, {
+      visibility: sanitizeIndicatorVisibility(nextVis) ?? null,
     });
   };
 
@@ -327,12 +421,72 @@ export const IndicatorParamsModal: React.FC = () => {
     }
   };
 
+  const handleVisibilityToggle = (unit: TimeframeUnit, enabled: boolean) => {
+    const nextVis: VisibilityMap = {
+      ...visibility,
+      [unit]: { ...visibility[unit], enabled },
+    };
+    commitVisibility(nextVis);
+  };
+
+  const handleVisibilityBoundChange = (
+    unit: TimeframeUnit,
+    bound: 'min' | 'max',
+    raw: string,
+  ) => {
+    setVisStrs((prev) => ({
+      ...prev,
+      [unit]: { ...prev[unit], [bound]: raw },
+    }));
+    const parsed = Number(raw);
+    if (raw.trim() === '' || !Number.isFinite(parsed)) return;
+    const limits = TIMEFRAME_UNIT_LIMITS[unit];
+    const clamped = Math.max(limits.min, Math.min(limits.max, Math.round(parsed)));
+    const cur = visibility[unit];
+    const nextMin = bound === 'min' ? clamped : cur.min;
+    const nextMax = bound === 'max' ? clamped : cur.max;
+    const nextVis: VisibilityMap = {
+      ...visibility,
+      [unit]: {
+        ...cur,
+        min: Math.min(nextMin, nextMax),
+        max: Math.max(nextMin, nextMax),
+      },
+    };
+    commitVisibility(nextVis);
+  };
+
+  const handleVisibilityBoundBlur = (unit: TimeframeUnit) => {
+    const cur = visibility[unit];
+    setVisStrs((prev) => ({
+      ...prev,
+      [unit]: { min: String(cur.min), max: String(cur.max) },
+    }));
+  };
+
+  const handleApplyVisibilityPreset = (units: readonly TimeframeUnit[]) => {
+    const nextVis = makeVisibilityPreset(units);
+    setVisStrs(makeVisStrs(nextVis));
+    commitVisibility(nextVis);
+  };
+
   const handleReset = () => {
+    const defVis = resolveIndicatorVisibility(undefined);
+    setVisibility(defVis);
+    setVisStrs(makeVisStrs(defVis));
+
     if (isVariable && meta) {
       const defPeriods = [...meta.defaultParams];
       const defStyles = resolveIndicatorLineStyles(defPeriods.length);
       setPeriodStrs(defPeriods.map((n) => String(n)));
-      commitVariable(defPeriods, defStyles);
+      setPeriods(defPeriods);
+      setLineStyles(defStyles);
+      updateIndicatorConfig(slot.slotId, indicator.instanceId, {
+        params: builtinArrayToParamsRecord(defPeriods),
+        dynamicPeriods: defPeriods,
+        lineStyles: defStyles,
+        visibility: null,
+      });
       return;
     }
 
@@ -349,6 +503,7 @@ export const IndicatorParamsModal: React.FC = () => {
     updateIndicatorConfig(slot.slotId, indicator.instanceId, {
       params: defParams,
       lineStyles: defStyles.length > 0 ? defStyles : undefined,
+      visibility: null,
     });
   };
 
@@ -361,269 +516,314 @@ export const IndicatorParamsModal: React.FC = () => {
     presetPeriods.length === periods.length &&
     presetPeriods.every((v, i) => v === periods[i]);
 
-  return (
-    <div
-      className="modal-backdrop"
-      {...backdropDismiss(handleCancel)}
-    >
-      <div
-        className="modal-card"
-        // Fixed height: switching presets or tabs scrolls the body instead of resizing the panel.
-        style={{ width: isVariable ? 540 : 480, maxWidth: '94vw', height: 440 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal-header">
-          <span>指标设置 — {indicator.title}</span>
-          <button className="tb-btn" onClick={handleCancel}>
-            <X size={16} />
+  const nearestWidth = (w: number) =>
+    WIDTH_OPTIONS.reduce((best, opt) =>
+      Math.abs(opt - w) < Math.abs(best - w) ? opt : best,
+    );
+
+  const renderStrokeControls = (idx: number, ls: IndicatorLineStyleConfig, rowColor: string) => {
+    const activeW = nearestWidth(ls.size);
+    return (
+      <>
+        <ColorPickerButton
+          value={rowColor}
+          onChange={(hex) => handleLineStylePatch(idx, { color: hex })}
+        />
+        <div className="dm-seg">
+          {WIDTH_OPTIONS.map((w) => (
+            <button
+              key={w}
+              type="button"
+              className={`dm-seg-btn ${activeW === w ? 'active' : ''}`}
+              aria-label={`线宽 ${w}px`}
+              onClick={() => handleLineStylePatch(idx, { size: w })}
+            >
+              <StrokeGlyph width={w} />
+            </button>
+          ))}
+        </div>
+        <div className="dm-seg">
+          <button
+            type="button"
+            className={`dm-seg-btn ${ls.style !== 'dashed' ? 'active' : ''}`}
+            aria-label="实线"
+            onClick={() => handleLineStylePatch(idx, { style: 'solid' })}
+          >
+            <StrokeGlyph width={1.5} />
+          </button>
+          <button
+            type="button"
+            className={`dm-seg-btn ${ls.style === 'dashed' ? 'active' : ''}`}
+            aria-label="虚线"
+            onClick={() => handleLineStylePatch(idx, { style: 'dashed' })}
+          >
+            <StrokeGlyph width={1.5} dashed />
           </button>
         </div>
+      </>
+    );
+  };
 
-        {!isVariable && (fields.length > 0 || fixedLineDefs.length > 0) && (
-          <div className="drawing-modal-tabs">
-            {fields.length > 0 && (
-              <button
-                className={`drawing-modal-tab ${activeTab === 'params' ? 'active' : ''}`}
-                onClick={() => setActiveTab('params')}
-              >
-                输入参数
-              </button>
-            )}
-            {fixedLineDefs.length > 0 && (
-              <button
-                className={`drawing-modal-tab ${activeTab === 'style' ? 'active' : ''}`}
-                onClick={() => setActiveTab('style')}
-              >
-                线条样式 {fixedLineDefs.length}
-              </button>
-            )}
-          </div>
-        )}
+  const mainPanel = (
+    <div className="ind-modal-section">
+      {isOverlayVolumeIndicator(indicator, volumeDisplayMode) && (
+        <div className="ind-muted-note">主图背景模式下不显示均量线</div>
+      )}
 
-        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {isOverlayVolumeIndicator(indicator, volumeDisplayMode) && (
-            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              主图背景模式下不显示均量线
+      {isVariable && meta ? (
+        <>
+          {meta.periodPresets && meta.periodPresets.length > 0 && (
+            <div className="ind-preset-bar">
+              <span className="ind-sub-label">快捷组合</span>
+              {meta.periodPresets.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className={`pill-btn ${presetsMatch(preset.periods) ? 'active' : ''}`}
+                  style={{ padding: '2px 8px', fontSize: 11 }}
+                  onClick={() => handleApplyPreset(preset.periods)}
+                >
+                  {preset.label}
+                </button>
+              ))}
             </div>
           )}
-          {isVariable && meta ? (
-            <>
-              {meta.periodPresets && meta.periodPresets.length > 0 && (
-                <div className="ind-preset-bar">
-                  <span className="drawing-sub-label">快捷组合</span>
-                  {meta.periodPresets.map((preset) => (
+
+          {periods.length === 0 ? (
+            <div className="ind-muted-note">无均量线</div>
+          ) : (
+            <div className="ind-rows-stack">
+              {periods.map((periodVal, idx) => {
+                const ls = lineStyles[idx] ?? resolveIndicatorLineStyles(idx + 1)[idx];
+                const rowColor = /^#[0-9a-fA-F]{6}$/.test(ls.color) ? ls.color : '#2962ff';
+                return (
+                  <div key={idx} className="ind-line-row">
+                    <span className="ind-line-name mono">
+                      {meta.linePrefix ?? indicator.name}
+                      {idx + 1}
+                    </span>
+
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      step={1}
+                      className="mono ind-period-input"
+                      value={periodStrs[idx] ?? String(periodVal)}
+                      onChange={(e) => handlePeriodChange(idx, e.target.value)}
+                    />
+
+                    {renderStrokeControls(idx, ls, rowColor)}
+
                     <button
-                      key={preset.label}
-                      className={`pill-btn ${presetsMatch(preset.periods) ? 'active' : ''}`}
-                      style={{ padding: '3px 9px', fontSize: 12 }}
-                      onClick={() => handleApplyPreset(preset.periods)}
+                      type="button"
+                      className="fib-level-del"
+                      onClick={() => handleRemovePeriod(idx)}
+                      disabled={periods.length <= minPeriods}
+                      aria-label="移除"
+                      data-tip={
+                        periods.length <= minPeriods
+                          ? `至少保留 ${minPeriods} 条线`
+                          : undefined
+                      }
                     >
-                      {preset.label}
+                      <X size={13} />
                     </button>
-                  ))}
-                </div>
-              )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
-              {periods.length === 0 ? (
-                <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '8px 0' }}>
-                  无均量线
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  {periods.map((periodVal, idx) => {
-                    const ls = lineStyles[idx] ?? resolveIndicatorLineStyles(idx + 1)[idx];
-                    const rowColor = /^#[0-9a-fA-F]{6}$/.test(ls.color) ? ls.color : '#2962ff';
-                    return (
-                      <div key={idx} className="ind-line-row">
-                        <span className="ind-line-name mono">
-                          {meta.linePrefix ?? indicator.name}
-                          {idx + 1}
-                        </span>
-
-                        <input
-                          type="number"
-                          min={1}
-                          max={1000}
-                          step={1}
-                          className="mono ind-period-input"
-                          value={periodStrs[idx] ?? String(periodVal)}
-                          onChange={(e) => handlePeriodChange(idx, e.target.value)}
-                        />
-
-                        <ColorPickerButton
-                          value={rowColor}
-                          onChange={(hex) => handleLineStylePatch(idx, { color: hex })}
-                          title="线条颜色"
-                        />
-
-                        <div className="ind-width-pills">
-                          {WIDTH_OPTIONS.map((w) => (
-                            <button
-                              key={w}
-                              className={`pill-btn mono ${ls.size === w ? 'active' : ''}`}
-                              style={{ padding: '2px 6px', fontSize: 11 }}
-                              onClick={() => handleLineStylePatch(idx, { size: w })}
-                            >
-                              {w}
-                            </button>
-                          ))}
-                        </div>
-
-                        <button
-                          className={`pill-btn ${ls.style === 'dashed' ? 'active' : ''}`}
-                          style={{ padding: '2px 8px', fontSize: 11 }}
-                          onClick={() =>
-                            handleLineStylePatch(idx, {
-                              style: ls.style === 'dashed' ? 'solid' : 'dashed',
-                            })
-                          }
-                        >
-                          {ls.style === 'dashed' ? '虚线' : '实线'}
-                        </button>
-
-                        <button
-                          className="fib-level-del"
-                          onClick={() => handleRemovePeriod(idx)}
-                          disabled={periods.length <= minPeriods}
-                          data-tip={
-                            periods.length <= minPeriods
-                              ? `至少保留 ${minPeriods} 条线`
-                              : '移除'
-                          }
-                        >
-                          <X size={13} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div>
-                <button
-                  className="pill-btn"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                  onClick={handleAddPeriod}
-                  aria-label="添加周期"
-                >
-                  <Plus size={14} />
-                </button>
-              </div>
-            </>
-          ) : activeTab === 'params' ? (
-            fields.length === 0 ? (
-              <div style={{ color: 'var(--text-muted)', padding: '12px 0' }}>
-                无可调参数
-              </div>
-            ) : (
-              fields.map((f) => (
-                <div
-                  key={f.key}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                  }}
-                >
-                  <label style={{ fontSize: 13 }}>{f.label}</label>
+          <div>
+            <button
+              type="button"
+              className="pill-btn"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+              onClick={handleAddPeriod}
+              aria-label="添加周期"
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+        </>
+      ) : fields.length === 0 && fixedLineDefs.length === 0 ? (
+        <div className="ind-muted-note">无可调参数</div>
+      ) : (
+        <>
+          {fields.length > 0 && (
+            <div className="ind-params-list">
+              {fields.map((f) => (
+                <div key={f.key} className="ind-param-row">
+                  <label className="ind-param-label">{f.label}</label>
                   <input
                     type="number"
                     value={paramStrs[f.key] ?? String(paramDraft[f.key] ?? f.defaultValue)}
                     min={f.min}
                     max={f.max}
                     step={f.step ?? 1}
-                    className="mono"
+                    className="mono ind-param-input"
                     onChange={(e) => handleFixedParamChange(f, e.target.value)}
-                    style={{ width: 124, padding: '5px 8px', fontSize: 13 }}
                   />
                 </div>
-              ))
-            )
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              ))}
+            </div>
+          )}
+
+          {fields.length > 0 && fixedLineDefs.length > 0 && (
+            <div className="ind-section-sep" />
+          )}
+
+          {fixedLineDefs.length > 0 && (
+            <div className="ind-rows-stack">
               {fixedLineDefs.map((def, idx) => {
                 const ls = lineStyles[idx] ?? def.defaultStyle;
                 const rowColor = /^#[0-9a-fA-F]{6}$/.test(ls.color)
                   ? ls.color
                   : def.defaultStyle.color;
                 return (
-                  <div key={idx} className="drawing-field-block">
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        marginBottom: 7,
-                      }}
-                    >
-                      <span style={{ fontSize: 12.5, fontWeight: 600 }}>{def.label}</span>
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <div className="ind-width-pills">
-                          {WIDTH_OPTIONS.map((w) => (
-                            <button
-                              key={w}
-                              className={`pill-btn mono ${ls.size === w ? 'active' : ''}`}
-                              style={{ padding: '2px 6px', fontSize: 11 }}
-                              onClick={() => handleLineStylePatch(idx, { size: w })}
-                            >
-                              {w}px
-                            </button>
-                          ))}
-                        </div>
-                        <button
-                          className={`pill-btn ${ls.style === 'dashed' ? 'active' : ''}`}
-                          style={{ padding: '2px 8px', fontSize: 11 }}
-                          onClick={() =>
-                            handleLineStylePatch(idx, {
-                              style: ls.style === 'dashed' ? 'solid' : 'dashed',
-                            })
-                          }
-                        >
-                          {ls.style === 'dashed' ? '虚线' : '实线'}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="dfb-swatch-grid inline">
-                      {DEFAULT_INDICATOR_COLORS.map((hex) => (
-                        <button
-                          key={hex}
-                          className={`dfb-swatch ${rowColor.toLowerCase() === hex.toLowerCase() ? 'active' : ''}`}
-                          style={{ backgroundColor: hex }}
-                          onClick={() => handleLineStylePatch(idx, { color: hex })}
-                        />
-                      ))}
-                      <input
-                        type="color"
-                        className="drawing-color-picker"
-                        value={rowColor}
-                        onChange={(e) =>
-                          handleLineStylePatch(idx, { color: e.target.value })
-                        }
-                      />
+                  <div key={idx} className="ind-style-row">
+                    <span className="ind-style-label" data-tip-overflow data-tip={def.label}>
+                      {def.label}
+                    </span>
+                    <div className="ind-style-controls">
+                      {renderStrokeControls(idx, ls, rowColor)}
                     </div>
                   </div>
                 );
               })}
             </div>
           )}
+        </>
+      )}
+    </div>
+  );
+
+  const visibilityPanel = (
+    <div className="ind-modal-section">
+      <div className="ind-preset-bar">
+        {VISIBILITY_PRESETS.map((preset) => (
+          <button
+            key={preset.key}
+            type="button"
+            className={`pill-btn ${visibilityMatchesPreset(visibility, preset.units) ? 'active' : ''}`}
+            style={{ padding: '2px 9px', fontSize: 11 }}
+            onClick={() => handleApplyVisibilityPreset(preset.units)}
+          >
+            {preset.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="ind-rows-stack">
+        {INDICATOR_VISIBILITY_UNITS.map((unit) => {
+          const limits = TIMEFRAME_UNIT_LIMITS[unit];
+          const rule = visibility[unit];
+          const str = visStrs[unit] ?? { min: String(rule.min), max: String(rule.max) };
+          return (
+            <div
+              key={unit}
+              className={`ind-vis-row ${rule.enabled ? '' : 'is-disabled'}`}
+            >
+              <label className="ind-vis-check">
+                <input
+                  type="checkbox"
+                  checked={rule.enabled}
+                  onChange={(e) => handleVisibilityToggle(unit, e.target.checked)}
+                />
+                <span>{limits.label}</span>
+              </label>
+
+              <div className="ind-vis-range">
+                <input
+                  type="number"
+                  className="mono ind-vis-num"
+                  min={limits.min}
+                  max={limits.max}
+                  step={1}
+                  disabled={!rule.enabled}
+                  value={str.min}
+                  aria-label={`${limits.label}最小周期`}
+                  onChange={(e) => handleVisibilityBoundChange(unit, 'min', e.target.value)}
+                  onBlur={() => handleVisibilityBoundBlur(unit)}
+                />
+                <span className="ind-vis-dash">—</span>
+                <input
+                  type="number"
+                  className="mono ind-vis-num"
+                  min={limits.min}
+                  max={limits.max}
+                  step={1}
+                  disabled={!rule.enabled}
+                  value={str.max}
+                  aria-label={`${limits.label}最大周期`}
+                  onChange={(e) => handleVisibilityBoundChange(unit, 'max', e.target.value)}
+                  onBlur={() => handleVisibilityBoundBlur(unit)}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  return (
+    <div
+      className="modal-backdrop"
+      {...backdropDismiss(handleCancel)}
+    >
+      <div
+        className="modal-card drawing-modal ind-params-modal"
+        style={{ width: isVariable ? 476 : 412, maxWidth: '94vw' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-header">
+          <span>指标设置 — {indicator.title}</span>
+          <button type="button" className="tb-btn" onClick={handleCancel} aria-label="关闭">
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="drawing-modal-tabs">
+          <button
+            type="button"
+            className={`drawing-modal-tab ${activeTab === 'main' ? 'active' : ''}`}
+            onClick={() => setActiveTab('main')}
+          >
+            参数与样式
+          </button>
+          <button
+            type="button"
+            className={`drawing-modal-tab ${activeTab === 'visibility' ? 'active' : ''}`}
+            onClick={() => setActiveTab('visibility')}
+          >
+            显示周期
+          </button>
+        </div>
+
+        <div className="modal-body dm-body">
+          <div className={`dm-panel ${activeTab === 'main' ? '' : 'is-hidden'}`} aria-hidden={activeTab !== 'main'}>
+            {mainPanel}
+          </div>
+          <div className={`dm-panel ${activeTab === 'visibility' ? '' : 'is-hidden'}`} aria-hidden={activeTab !== 'visibility'}>
+            {visibilityPanel}
+          </div>
         </div>
 
         <div className="modal-footer">
           <button
+            type="button"
             className="pill-btn"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
             onClick={handleReset}
           >
             恢复默认
           </button>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button className="pill-btn" onClick={handleCancel}>
+            <button type="button" className="pill-btn" onClick={handleCancel}>
               取消
             </button>
-            <button className="tb-btn tb-btn-primary" onClick={handleConfirm}>
+            <button type="button" className="tb-btn tb-btn-primary" onClick={handleConfirm}>
               确认应用
             </button>
           </div>

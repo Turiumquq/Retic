@@ -76,8 +76,12 @@ export class LocalStore {
       }
       const raw = fs.readFileSync(this.stateFile, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
-      const { fontPreset: _ignoredFontPreset, ...restSettings } = (parsed.settings ?? {}) as Partial<
-        PersistedState['settings'] & { fontPreset?: unknown }
+      const {
+        fontPreset: _ignoredFontPreset,
+        syncIndicatorsAcrossCharts: _ignoredSyncInd,
+        ...restSettings
+      } = (parsed.settings ?? {}) as Partial<
+        PersistedState['settings'] & { fontPreset?: unknown; syncIndicatorsAcrossCharts?: unknown }
       >;
       const customTimeframes = sanitizeCustomTimeframes(
         parsed.settings?.customTimeframes,
@@ -131,7 +135,7 @@ export class LocalStore {
       const resolvedInd = resolveSharedIndicatorsFromLoaded(
         parsed,
         resolvedTabs,
-        mergedSettings.syncIndicatorsAcrossCharts !== false,
+        true,
       );
 
       return {

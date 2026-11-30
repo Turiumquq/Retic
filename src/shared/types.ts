@@ -94,6 +94,14 @@ export interface IndicatorLineStyleConfig {
   style: 'solid' | 'dashed';
 }
 
+export interface IndicatorTimeframeRange {
+  enabled: boolean;
+  min: number;
+  max: number;
+}
+
+export type IndicatorVisibility = Partial<Record<TimeframeUnit, IndicatorTimeframeRange>>;
+
 export interface IndicatorInstance {
   instanceId: string;
   kind: 'builtin' | 'custom';
@@ -106,6 +114,7 @@ export interface IndicatorInstance {
   params: Record<string, number | string | boolean>;
   dynamicPeriods?: number[];
   lineStyles?: IndicatorLineStyleConfig[];
+  visibility?: IndicatorVisibility;
   visible: boolean;
   scriptId?: string;
 }
@@ -238,7 +247,6 @@ export interface AppSettings {
   mt5AutoLaunchTerminal: boolean;
   mt5TerminalPath: string;
   animationsEnabled?: boolean;
-  syncIndicatorsAcrossCharts?: boolean;
   /** Shade US pre-market / post-market / overnight sessions on intraday charts. */
   showUsExtendedHoursBg?: boolean;
   /** Filter US intraday charts to Regular Trading Hours (09:30–16:00 ET) only. */

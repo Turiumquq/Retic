@@ -8,6 +8,7 @@ import type {
   CustomScript,
   IndicatorInstance,
   IndicatorLineStyleConfig,
+  IndicatorVisibility,
   Instrument,
   LayoutMode,
   PersistedState,
@@ -56,8 +57,8 @@ import {
 } from '../../shared/tabUtils.js';
 import {
   cloneIndicatorsPreservingIds,
-  detachTabSlotIndicatorIds,
   resolveSharedIndicatorsFromLoaded,
+  sanitizeIndicatorVisibility,
   sanitizePaneHeight,
   syncIndicatorsToTabs,
 } from '../../shared/indicatorLayoutUtils.js';
@@ -220,6 +221,7 @@ interface AppStore extends PersistedState {
       params?: Record<string, number | string | boolean>;
       dynamicPeriods?: number[];
       lineStyles?: IndicatorLineStyleConfig[];
+      visibility?: IndicatorVisibility | null;
     },
   ) => void;
   updateIndicatorPaneHeights: (
@@ -432,20 +434,9 @@ function applyIndicatorMutation(
 
   const nextIndicators = updater(targetSlot.indicators);
   const nextShared = cloneIndicatorsPreservingIds(nextIndicators);
-
-  if (state.settings.syncIndicatorsAcrossCharts !== false) {
-    const nextTabs = syncIndicatorsToTabs(state.tabs, nextShared);
-    return {
-      ...syncActiveTabState(nextTabs, state.activeTabId),
-      sharedIndicators: nextShared,
-    };
-  }
-
+  const nextTabs = syncIndicatorsToTabs(state.tabs, nextShared);
   return {
-    ...updateActiveTabSlot(state, slotId, (slot) => ({
-      ...slot,
-      indicators: nextIndicators,
-    })),
+    ...syncActiveTabState(nextTabs, state.activeTabId),
     sharedIndicators: nextShared,
   };
 }
@@ -524,6 +515,7 @@ function mergeSettings(raw?: Partial<AppSettings>): AppSettings {
       : [...DEFAULT_SETTINGS.favoriteChartKinds],
   };
   delete (merged as unknown as Record<string, unknown>).fontPreset;
+  delete (merged as unknown as Record<string, unknown>).syncIndicatorsAcrossCharts;
   return merged;
 }
 
@@ -625,7 +617,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const resolvedInd = resolveSharedIndicatorsFromLoaded(
         loaded,
         resolvedTabs,
-        mergedSettings.syncIndicatorsAcrossCharts !== false,
+        true,
       );
       set({
         ...resolved,
@@ -682,10 +674,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
       options?.instrument ??
       pickNextInstrumentForNewTab(state.tabs, state.watchlist, fallbackInst);
     const newId = makeInstanceId('tab');
-    const syncEnabled = state.settings.syncIndicatorsAcrossCharts !== false;
-    const templateIndicators = syncEnabled
-      ? (state.sharedIndicators ?? (sourceTab ? getTabActiveSlot(sourceTab).indicators : defaults.slots[0].indicators))
-      : undefined;
+    const templateIndicators =
+      state.sharedIndicators ??
+      (sourceTab ? getTabActiveSlot(sourceTab).indicators : defaults.slots[0].indicators);
     const newTab = createTabFromTemplate({
       id: newId,
       instrument,
@@ -693,7 +684,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       fallbackSlots: defaults.slots,
       idFactory: makeInstanceId,
       templateIndicators,
-      preserveIndicatorIds: syncEnabled,
+      preserveIndicatorIds: true,
     });
     const nextTabs = insertTab(state.tabs, newTab, options?.afterTabId);
     const activate = options?.activate ?? true;
@@ -730,18 +721,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const source = state.tabs.find((t) => t.id === tabId);
     if (!source) return null;
     const newId = makeInstanceId('tab');
-    const syncEnabled = state.settings.syncIndicatorsAcrossCharts !== false;
-    let cloned = duplicateTabInList(source, newId, makeInstanceId);
-    if (syncEnabled) {
-      const shared = state.sharedIndicators ?? getTabActiveSlot(source).indicators;
-      cloned = {
-        ...cloned,
-        slots: cloned.slots.map((slot) => ({
-          ...slot,
-          indicators: cloneIndicatorsPreservingIds(shared),
-        })),
-      };
-    }
+    const shared = state.sharedIndicators ?? getTabActiveSlot(source).indicators;
+    const clonedBase = duplicateTabInList(source, newId, makeInstanceId);
+    const cloned: WorkspaceTab = {
+      ...clonedBase,
+      slots: clonedBase.slots.map((slot) => ({
+        ...slot,
+        indicators: cloneIndicatorsPreservingIds(shared),
+      })),
+    };
     const nextTabs = insertTab(state.tabs, cloned, tabId);
     set({
       ...syncActiveTabState(nextTabs, newId),
@@ -815,13 +803,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const restoredId = state.tabs.some((t) => t.id === top.id)
       ? makeInstanceId('tab')
       : top.id;
-    const syncEnabled = state.settings.syncIndicatorsAcrossCharts !== false;
-    const restoredSlots = syncEnabled
-      ? top.slots.map((slot) => ({
-          ...slot,
-          indicators: cloneIndicatorsPreservingIds(state.sharedIndicators ?? []),
-        }))
-      : top.slots;
+    const restoredSlots = top.slots.map((slot) => ({
+      ...slot,
+      indicators: cloneIndicatorsPreservingIds(state.sharedIndicators ?? []),
+    }));
     const restored: WorkspaceTab = {
       ...top,
       id: restoredId,
@@ -1125,20 +1110,31 @@ export const useAppStore = create<AppStore>((set, get) => ({
   updateIndicatorConfig: (slotId, instanceId, patch) => {
     set((state) =>
       applyIndicatorMutation(state, slotId, (indicators) =>
-        indicators.map((ind) =>
-          ind.instanceId === instanceId
-            ? {
-                ...ind,
-                ...(patch.params !== undefined ? { params: patch.params } : {}),
-                ...(patch.dynamicPeriods !== undefined
-                  ? { dynamicPeriods: patch.dynamicPeriods }
-                  : {}),
-                ...(patch.lineStyles !== undefined
-                  ? { lineStyles: patch.lineStyles }
-                  : {}),
-              }
-            : ind,
-        ),
+        indicators.map((ind) => {
+          if (ind.instanceId !== instanceId) return ind;
+          const next: IndicatorInstance = {
+            ...ind,
+            ...(patch.params !== undefined ? { params: patch.params } : {}),
+            ...(patch.dynamicPeriods !== undefined
+              ? { dynamicPeriods: patch.dynamicPeriods }
+              : {}),
+            ...(patch.lineStyles !== undefined
+              ? { lineStyles: patch.lineStyles }
+              : {}),
+          };
+          if (patch.visibility !== undefined) {
+            const cleanVis =
+              patch.visibility === null
+                ? undefined
+                : sanitizeIndicatorVisibility(patch.visibility);
+            if (cleanVis) {
+              next.visibility = cleanVis;
+            } else {
+              delete next.visibility;
+            }
+          }
+          return next;
+        }),
       ),
     );
     schedulePersist(get);
@@ -1234,10 +1230,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           indicators: slot.indicators.map(patchScriptIndicator),
         })),
       }));
-      const nextTabs =
-        state.settings.syncIndicatorsAcrossCharts !== false
-          ? syncIndicatorsToTabs(rawTabs, nextShared)
-          : rawTabs;
+      const nextTabs = syncIndicatorsToTabs(rawTabs, nextShared);
       return {
         scripts: state.scripts.map((s) => (s.id === updated.id ? updated : s)),
         sharedIndicators: nextShared,
@@ -1263,10 +1256,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           indicators: slot.indicators.filter((ind) => ind.scriptId !== id),
         })),
       }));
-      const nextTabs =
-        state.settings.syncIndicatorsAcrossCharts !== false
-          ? syncIndicatorsToTabs(rawTabs, nextShared)
-          : rawTabs;
+      const nextTabs = syncIndicatorsToTabs(rawTabs, nextShared);
       return {
         scripts: remaining,
         activeScriptId: nextActive,
@@ -1731,45 +1721,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setReplaySlotId: (slotId) => set({ replaySlotId: slotId }),
 
   updateSettings: (patch) => {
-    set((state) => {
-      const nextSettings = { ...state.settings, ...patch };
-      const prevSync = state.settings.syncIndicatorsAcrossCharts !== false;
-      const nextSync = nextSettings.syncIndicatorsAcrossCharts !== false;
-
-      if (!prevSync && nextSync) {
-        const activeTab =
-          state.tabs.find((t) => t.id === state.activeTabId) ?? state.tabs[0];
-        const activeSlot =
-          activeTab?.slots.find((s) => s.slotId === state.activeSlotId) ??
-          activeTab?.slots[0];
-        const nextShared = cloneIndicatorsPreservingIds(
-          activeSlot?.indicators ?? state.sharedIndicators ?? [],
-        );
-        const syncedTabs = syncIndicatorsToTabs(state.tabs, nextShared);
-        return {
-          settings: nextSettings,
-          sharedIndicators: nextShared,
-          ...syncActiveTabState(syncedTabs, state.activeTabId),
-        };
-      }
-
-      if (prevSync && !nextSync) {
-        const detachedTabs = detachTabSlotIndicatorIds(
-          state.tabs,
-          state.activeTabId,
-          state.activeSlotId,
-          makeInstanceId,
-        );
-        return {
-          settings: nextSettings,
-          ...syncActiveTabState(detachedTabs, state.activeTabId),
-        };
-      }
-
-      return {
-        settings: nextSettings,
-      };
-    });
+    set((state) => ({
+      settings: { ...state.settings, ...patch },
+    }));
     const touchesDataSource = (Object.keys(patch) as Array<keyof AppSettings>).some((key) =>
       DATA_SOURCE_SETTING_KEYS.has(key),
     );
@@ -1846,7 +1800,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const resolvedInd = resolveSharedIndicatorsFromLoaded(
       imported,
       resolvedTabs,
-      mergedSettings.syncIndicatorsAcrossCharts !== false,
+      true,
     );
 
     set({

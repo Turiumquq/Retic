@@ -100,7 +100,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   mt5AutoLaunchTerminal: false,
   mt5TerminalPath: '',
   animationsEnabled: true,
-  syncIndicatorsAcrossCharts: true,
   showUsExtendedHoursBg: true,
   usRegularHoursOnly: false,
   volumeDisplayMode: 'sub',

@@ -17,6 +17,7 @@ import {
 import {
   COLLAPSED_SUB_PANE_HEIGHT,
   getEffectiveIndicatorPaneType,
+  isIndicatorVisibleOnTimeframe,
   isOverlayVolumeIndicator,
   MIN_SUB_PANE_HEIGHT,
   resolveAppliedSubPaneHeights,
@@ -1735,18 +1736,22 @@ export function syncIndicatorsOnChart(
     volumeDisplayMode?: VolumeDisplayMode;
     resolvedTheme?: 'dark' | 'light';
     colorScheme?: ColorScheme;
+    timeframe?: Timeframe;
   },
 ): Map<string, ScriptRunResponse> {
   const volumeDisplayMode = options?.volumeDisplayMode;
   const resolvedTheme = options?.resolvedTheme ?? 'dark';
   const colorScheme = options?.colorScheme ?? 'cn';
+  const filteredDesired = options?.timeframe
+    ? desired.filter((d) => isIndicatorVisibleOnTimeframe(d, options.timeframe))
+    : desired;
   const existing = chart.getIndicators();
   const existingById = new Map<string, Indicator>();
   for (const ind of existing) {
     existingById.set(ind.id, ind);
   }
 
-  const desiredIds = new Set(desired.map((d) => d.instanceId));
+  const desiredIds = new Set(filteredDesired.map((d) => d.instanceId));
 
   // Remove stale indicators and their chart-scoped custom runtimes
   for (const ind of existing) {
@@ -1774,7 +1779,7 @@ export function syncIndicatorsOnChart(
   const results = new Map<string, ScriptRunResponse>();
   let renderedVisibleOverlayVol = false;
 
-  for (const inst of desired) {
+  for (const inst of filteredDesired) {
     if (isOverlayVolumeIndicator(inst, volumeDisplayMode)) {
       const regName = ensureVolOverlayIndicatorRegistered();
       const targetPaneId = 'candle_pane';
@@ -1987,7 +1992,7 @@ export function syncIndicatorsOnChart(
     }
   }
 
-  applySubPaneLayoutOnChart(chart, desired, containerHeight, volumeDisplayMode);
+  applySubPaneLayoutOnChart(chart, filteredDesired, containerHeight, volumeDisplayMode);
 
   return results;
 }

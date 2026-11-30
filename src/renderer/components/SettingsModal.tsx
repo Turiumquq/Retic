@@ -476,19 +476,6 @@ export const SettingsModal: React.FC = () => {
                   </div>
 
                   <div className="settings-row">
-                    <div>
-                      <div style={{ fontSize: 12.5 }}>全窗口同步指标布局</div>
-                      <div className="settings-row-sub">作用于所有标签页与新窗口</div>
-                    </div>
-                    <ToggleSwitch
-                      checked={settings.syncIndicatorsAcrossCharts !== false}
-                      onChange={(syncIndicatorsAcrossCharts) =>
-                        updateSettings({ syncIndicatorsAcrossCharts })
-                      }
-                    />
-                  </div>
-
-                  <div className="settings-row">
                     <span style={{ fontSize: 12.5 }}>K线样式</span>
                     <InlineSegment<CandleStyle>
                       options={[

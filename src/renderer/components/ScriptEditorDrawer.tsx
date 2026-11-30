@@ -91,7 +91,6 @@ export const ScriptEditorDrawer: React.FC = () => {
     importScripts,
     addCustomIndicator,
     activeSlotId,
-    syncIndicatorsAcrossCharts,
   } = useAppStore(
     useShallow((s) => ({
       editorOpen: s.editorOpen,
@@ -106,7 +105,6 @@ export const ScriptEditorDrawer: React.FC = () => {
       importScripts: s.importScripts,
       addCustomIndicator: s.addCustomIndicator,
       activeSlotId: s.activeSlotId,
-      syncIndicatorsAcrossCharts: s.settings.syncIndicatorsAcrossCharts,
     })),
   );
 
@@ -269,9 +267,7 @@ export const ScriptEditorDrawer: React.FC = () => {
             onClick={handleApplyToChart}
             disabled={!activeScript}
           >
-            <span>
-              {syncIndicatorsAcrossCharts !== false ? '叠加到图表' : '叠加到当前图'}
-            </span>
+            <span>叠加到图表</span>
           </button>
 
           <button

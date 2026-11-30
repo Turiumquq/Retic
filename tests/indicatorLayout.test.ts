@@ -17,11 +17,14 @@ import {
   detachTabSlotIndicatorIds,
   getEffectiveIndicatorPaneType,
   hasVisibleOverlayVolume,
+  isIndicatorVisibleOnTimeframe,
   isOverlayVolumeIndicator,
   MIN_SUB_PANE_HEIGHT,
   resolveAppliedSubPaneHeights,
+  resolveIndicatorVisibility,
   resolveSharedIndicatorsFromLoaded,
   sanitizeIndicatorInstance,
+  sanitizeIndicatorVisibility,
   sanitizePaneHeight,
   syncIndicatorsToTabs,
 } from '../src/shared/indicatorLayoutUtils.js';
@@ -239,13 +242,22 @@ describe('Indicator Layout Persistence & Multi-Window Sync', () => {
     assert.equal(detached[1].slots[0].indicators[1].paneHeight, 172);
   });
 
-  it('round-trips paneHeight, sharedIndicators, indicatorsCollapsed, and sync setting through LocalStore', () => {
+  it('round-trips paneHeight, visibility, sharedIndicators, and migrates legacy sync setting through LocalStore', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'antitrade-ind-store-'));
     try {
       const store = new LocalStore(tmpDir);
       const state = createDefaultState();
       const customLayout: IndicatorInstance[] = [
-        makeOverlayIndicator('bi-ema-keep', 'EMA'),
+        {
+          ...makeOverlayIndicator('bi-ema-keep', 'EMA'),
+          visibility: {
+            m: { enabled: true, min: 1, max: 30 },
+            h: { enabled: false, min: 1, max: 24 },
+            d: { enabled: false, min: 1, max: 365 },
+            w: { enabled: false, min: 1, max: 52 },
+            M: { enabled: false, min: 1, max: 24 },
+          },
+        },
         makeSubIndicator('bi-vol-keep', 'VOL', 168),
         makeSubIndicator('bi-macd-keep', 'MACD', 124),
       ];
@@ -253,25 +265,68 @@ describe('Indicator Layout Persistence & Multi-Window Sync', () => {
       state.tabs = syncIndicatorsToTabs(state.tabs, customLayout);
       state.slots = state.tabs[0].slots;
       state.uiState.indicatorsCollapsed = true;
-      state.settings.syncIndicatorsAcrossCharts = true;
+      // Simulate legacy persisted state with syncIndicatorsAcrossCharts: false
+      (state.settings as unknown as Record<string, unknown>).syncIndicatorsAcrossCharts = false;
 
       store.saveState(state);
 
       // Simulate restart with a fresh LocalStore instance
       const reloaded = new LocalStore(tmpDir).loadState();
       assert.equal(reloaded.uiState.indicatorsCollapsed, true);
-      assert.equal(reloaded.settings.syncIndicatorsAcrossCharts, true);
+      assert.equal(
+        'syncIndicatorsAcrossCharts' in (reloaded.settings as unknown as Record<string, unknown>),
+        false,
+      );
       assert.equal(reloaded.sharedIndicators?.length, 3);
+      assert.equal(reloaded.sharedIndicators?.[0].visibility?.m?.max, 30);
+      assert.equal(reloaded.sharedIndicators?.[0].visibility?.d?.enabled, false);
       assert.equal(reloaded.sharedIndicators?.[1].paneHeight, 168);
       assert.equal(reloaded.sharedIndicators?.[2].paneHeight, 124);
       for (const slot of reloaded.tabs[0].slots) {
         assert.equal(slot.indicators.length, 3);
+        assert.equal(slot.indicators[0].visibility?.m?.max, 30);
         assert.equal(slot.indicators[1].paneHeight, 168);
         assert.equal(slot.indicators[2].paneHeight, 124);
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('sanitizes and evaluates timeframe visibility rules across built-in and custom timeframes', () => {
+    // Full default visibility normalizes to undefined
+    const defVis = resolveIndicatorVisibility(undefined);
+    assert.equal(sanitizeIndicatorVisibility(defVis), undefined);
+
+    // Inverted/out-of-range bounds clamp and swap cleanly
+    const clamped = sanitizeIndicatorVisibility({
+      m: { enabled: true, min: 60, max: 5 },
+      h: { enabled: true, min: 1, max: 999 },
+      d: { enabled: false, min: 1, max: 365 },
+      w: { enabled: false, min: 1, max: 52 },
+      M: { enabled: false, min: 1, max: 24 },
+    });
+    assert.ok(clamped);
+    assert.deepEqual(clamped.m, { enabled: true, min: 5, max: 60 });
+    assert.deepEqual(clamped.h, { enabled: true, min: 1, max: 24 });
+    assert.equal(clamped.d?.enabled, false);
+
+    const ind: IndicatorInstance = {
+      ...makeOverlayIndicator('vis-1', 'EMA'),
+      visibility: clamped,
+    };
+    assert.equal(isIndicatorVisibleOnTimeframe(ind, '1m'), false);
+    assert.equal(isIndicatorVisibleOnTimeframe(ind, '5m'), true);
+    assert.equal(isIndicatorVisibleOnTimeframe(ind, '15m'), true);
+    assert.equal(isIndicatorVisibleOnTimeframe(ind, '2h'), true);
+    assert.equal(isIndicatorVisibleOnTimeframe(ind, '1d'), false);
+    assert.equal(isIndicatorVisibleOnTimeframe(ind, '3d'), false);
+    assert.equal(isIndicatorVisibleOnTimeframe(ind, '1w'), false);
+
+    // Unrestricted indicator shows everywhere
+    const plain = makeOverlayIndicator('vis-2', 'MA');
+    assert.equal(isIndicatorVisibleOnTimeframe(plain, '1m'), true);
+    assert.equal(isIndicatorVisibleOnTimeframe(plain, '1d'), true);
   });
 
   it('computes effective pane type and visibility for overlay vs sub-pane VOL mode', () => {
