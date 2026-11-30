@@ -11,6 +11,7 @@ import {
   normalizeDrawingConfig,
   type FibLevelItem,
 } from '../src/renderer/engine/drawingConfig.js';
+import { getPointEditFields } from '../src/renderer/engine/drawingConfig.js';
 
 describe('Drawing Configuration & Fibonacci Math', () => {
   it('computes standard Fibonacci retracement prices accurately', () => {
@@ -175,5 +176,17 @@ describe('Drawing Configuration & Fibonacci Math', () => {
       assert.ok(meta.label.trim().length > 0, `Empty label for ${name}`);
       assert.ok(meta.pointLabels.length >= 1, `Empty pointLabels for ${name}`);
     }
+  });
+});
+
+describe('getPointEditFields', () => {
+  it('limits the 4-point position box to the fields that apply', () => {
+    assert.deepEqual(getPointEditFields('longPosition', 4), ['both', 'price', 'price', 'time']);
+    assert.deepEqual(getPointEditFields('shortPosition', 4), ['both', 'price', 'price', 'time']);
+  });
+
+  it('leaves older 3-point positions and other tools fully editable', () => {
+    assert.deepEqual(getPointEditFields('longPosition', 3), ['both', 'both', 'both']);
+    assert.deepEqual(getPointEditFields('segment', 2), ['both', 'both']);
   });
 });

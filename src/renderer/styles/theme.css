@@ -2950,30 +2950,9 @@ html[data-theme='light'] .hud-session-badge.overnight {
 }
 
 /* Flat blocks: a hairline between siblings replaces the per-block card. */
-.drawing-field-block + .drawing-field-block,
-.coord-point-row + .coord-point-row {
+.drawing-field-block + .drawing-field-block {
   padding-top: 16px;
   border-top: 1px solid var(--border-row);
-}
-
-.drawing-field-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: 6px;
-}
-
-.drawing-field-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.drawing-inline-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 
 .drawing-sub-label {
@@ -3034,10 +3013,200 @@ html[data-theme='light'] .hud-session-badge.overnight {
   cursor: not-allowed;
 }
 
-.drawing-toggle-grid {
+/* Drawing settings: one row per property, label column + controls. */
+.drawing-modal .dm-body {
+  display: grid;
+  max-height: min(60vh, 460px);
+}
+
+/* Both tabs sit in the same cell; the card takes the taller one's height. */
+.dm-panel {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.dm-panel.is-hidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.dm-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dm-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+}
+
+.dm-row-top {
+  align-items: flex-start;
+}
+
+.dm-row-top .dm-row-label {
+  padding-top: 5px;
+}
+
+.dm-row-label {
+  flex: 0 0 64px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dm-row-controls {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dm-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Two adjacent segment groups (width | style) read as two choices, not one. */
+.dm-seg + .dm-seg {
+  padding-left: 8px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.dm-seg-btn {
+  height: 24px;
+  min-width: 28px;
+  padding: 0 6px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.dm-seg-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.dm-seg-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.dm-slider input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+.dm-slider-value {
+  width: 36px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.dm-checks {
+  gap: 14px;
+}
+
+.dm-checks-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.dm-text-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12.5px;
+}
+
+/* Price and time keep their own columns, also on rows that show only one. */
+.dm-coord {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
   gap: 8px;
+}
+
+.dm-price-input {
+  grid-column: 1;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12.5px;
+}
+
+.dm-time {
+  grid-column: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.dm-time-text {
+  min-width: 76px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.dm-icon-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.dm-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.dm-text-btn {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.dm-text-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.dm-fib {
+  flex: 1;
+  min-width: 0;
+}
+
+.dm-fib-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.dm-value {
+  font-size: 12.5px;
+  color: var(--text-primary);
 }
 
 .drawing-check {
@@ -3047,77 +3216,6 @@ html[data-theme='light'] .hud-session-badge.overnight {
   font-size: 12px;
   color: var(--text-primary);
   cursor: pointer;
-}
-
-.drawing-slider-row {
-  margin-top: 10px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.drawing-slider-row input[type='range'] {
-  flex: 1;
-  accent-color: var(--accent);
-}
-
-.drawing-text-input {
-  width: 100%;
-  height: 32px;
-  padding: 0 10px;
-  font-size: 12.5px;
-}
-
-.coord-point-row {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 0;
-}
-
-.coord-point-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.coord-point-fields {
-  display: grid;
-  grid-template-columns: 140px 1fr;
-  gap: 12px;
-  align-items: end;
-}
-
-.coord-price-box,
-.coord-time-box {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.coord-price-box input {
-  height: 28px;
-  padding: 0 8px;
-  font-size: 12.5px;
-}
-
-.coord-time-ctrl {
-  height: 28px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  border-radius: var(--radius-control);
-  background: var(--bg-input);
-  border: 1px solid var(--border-subtle);
-}
-
-.coord-ts {
-  flex: 1;
-  font-size: 12px;
-  color: var(--text-secondary);
 }
 
 /* ============================================================================

@@ -103,6 +103,23 @@ export const DEFAULT_FIB_CHANNEL_LEVELS: FibLevelItem[] = [
   { value: 2.618, color: '#e91e63', enabled: false },
 ];
 
+export type PointEditField = 'both' | 'price' | 'time';
+
+/**
+ * Which coordinates of each anchor can be edited. A 4-point long / short box
+ * keeps target and stop on the entry's bar and the right edge on its price,
+ * so those fields are hidden instead of offered and then ignored.
+ */
+export function getPointEditFields(toolName: string, pointCount: number): PointEditField[] {
+  const fields: PointEditField[] = Array.from({ length: pointCount }, () => 'both');
+  if ((toolName === 'longPosition' || toolName === 'shortPosition') && pointCount >= 4) {
+    fields[1] = 'price';
+    fields[2] = 'price';
+    fields[3] = 'time';
+  }
+  return fields;
+}
+
 export function getDefaultFibLevelsForTool(toolName: string): FibLevelItem[] {
   const preset = DRAWING_TOOL_META[toolName]?.fibPreset;
   if (preset === 'extension') return cloneFibLevels(DEFAULT_FIB_EXT_LEVELS);
