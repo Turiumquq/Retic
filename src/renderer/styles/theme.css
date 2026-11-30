@@ -6597,12 +6597,8 @@ html[data-motion='reduced'] .fund-trend-line-draw {
   grid-template-columns: 34px 1fr 0.9fr 0.9fr;
 }
 
-.ob-row.in-range {
+.ob-row:hover {
   background: var(--bg-hover);
-}
-
-.ob-row.is-hover {
-  box-shadow: inset 0 1px 0 var(--border-strong), inset 0 -1px 0 var(--border-strong);
 }
 
 .ob-heat-bar {
@@ -6717,35 +6713,6 @@ html[data-motion='reduced'] .fund-trend-line-draw {
 
 .ob-spread-bps {
   color: var(--text-muted);
-}
-
-.ob-hover-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  gap: 8px;
-  font-size: 11px;
-}
-
-.ob-hover-tag {
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  font-weight: 600;
-  font-size: 11px;
-  flex-shrink: 0;
-}
-
-.ob-hover-item {
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.ob-hover-item strong {
-  color: var(--text-primary);
-  font-weight: 600;
 }
 
 /* BBO Spread Card (Level-1 Quote Feeds) */

@@ -1,9 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   aggregateOrderBookLevels,
   computeBookMetrics,
   computeCumulativeLevels,
-  computeHoverSummary,
+  fitOrderBookLevels,
   formatBookPrice,
   formatBookVolume,
   type CumulativeBookLevel,
@@ -44,14 +44,28 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
   barMode,
   tickStep,
 }) => {
-  const [hoverTarget, setHoverTarget] = useState<{
-    side: 'bid' | 'ask';
-    index: number;
-  } | null>(null);
-
   const isFiveLevel = snapshot.depthKind === 'l1_5';
-  const maxLevels =
-    layoutMode === 'both' ? (isFiveLevel ? 5 : 10) : isFiveLevel ? 5 : 20;
+  const fitMode = layoutMode === 'both' ? 'both' : 'single';
+
+  // L2 books show as many levels as fit the panel, so there is no scrollbar.
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [fittedLevels, setFittedLevels] = useState(() => fitOrderBookLevels(0, 0, 0, fitMode));
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const measure = () => {
+      const row = body.querySelector<HTMLElement>('.ob-row');
+      const strip = body.querySelector<HTMLElement>('.ob-center-strip');
+      const rowHeight = row?.offsetHeight ?? 22;
+      const stripHeight = layoutMode === 'both' ? (strip?.offsetHeight ?? 32) : 0;
+      setFittedLevels(fitOrderBookLevels(body.clientHeight, rowHeight, stripHeight, fitMode));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(body);
+    return () => ro.disconnect();
+  }, [layoutMode, fitMode]);
+  const maxLevels = isFiveLevel ? 5 : fittedLevels;
 
   const displayPrecision =
     snapshot.depthKind === 'l2'
@@ -109,13 +123,6 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
       : Math.max(askCum.maxSingle, 1e-9);
   }, [layoutMode, barMode, bidCum, askCum]);
 
-  const hoverSummary = useMemo(() => {
-    if (!hoverTarget) return null;
-    const rows: CumulativeBookLevel[] =
-      hoverTarget.side === 'bid' ? bidCum.rows : askCum.rows;
-    return computeHoverSummary(rows, hoverTarget.index);
-  }, [hoverTarget, bidCum.rows, askCum.rows]);
-
   const midPrice =
     metrics.bestBid !== null && metrics.bestAsk !== null
       ? (metrics.bestBid + metrics.bestAsk) / 2
@@ -150,14 +157,6 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
   ) => {
     const barVal = barMode === 'cumulative' ? row.cumulative : row.volume;
     const pct = Math.min(100, Math.max(2, (barVal / denom) * 100));
-    const isHoveredRange =
-      hoverTarget !== null &&
-      hoverTarget.side === side &&
-      origIdx <= hoverTarget.index;
-    const isExactHover =
-      hoverTarget !== null &&
-      hoverTarget.side === side &&
-      origIdx === hoverTarget.index;
     const priceText = formatBookPrice(row.price, displayPrecision);
     const volText = formatBookVolume(row.volume, snapshot.unitLabel, volPrecision);
     const cumText = formatBookVolume(
@@ -169,8 +168,7 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
     return (
       <div
         key={`${side}-${origIdx}-${row.price}`}
-        className={`ob-row ${side} ${isFiveLevel ? 'has-level-col' : ''} ${isHoveredRange ? 'in-range' : ''} ${isExactHover ? 'is-hover' : ''}`}
-        onMouseEnter={() => setHoverTarget({ side, index: origIdx })}
+        className={`ob-row ${side} ${isFiveLevel ? 'has-level-col' : ''}`}
       >
         <div
           className={`ob-heat-bar ${side}`}
@@ -274,10 +272,7 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
       </div>
 
       {/* Ladder Rows */}
-      <div
-        className="ob-ladder-body"
-        onMouseLeave={() => setHoverTarget(null)}
-      >
+      <div className="ob-ladder-body" ref={bodyRef}>
         {layoutMode !== 'bids' && (
           <div className="ob-side-list asks">
             {asksDescending.length === 0 ? (
@@ -290,64 +285,41 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
           </div>
         )}
 
-        {/* Center Last Price & Spread Strip (also hosts fixed-height hover range summary) */}
+        {/* Center Last Price & Spread Strip */}
         <div className="ob-center-strip">
-          {hoverSummary ? (
-            <div className="ob-hover-summary">
-              <span className="ob-hover-tag">
-                {hoverTarget?.side === 'bid' ? '买' : '卖'} 1~{hoverSummary.levelCount} 档
+          <div className={`ob-last-price mono ${lastToneClass}`}>
+            <span>
+              {lastPrice !== undefined
+                ? formatBookPrice(lastPrice, displayPrecision)
+                : '--'}
+            </span>
+            {lastToneClass !== 'neutral' && (
+              <span className="ob-last-arrow">
+                {lastToneClass === 'up' ? '▲' : '▼'}
               </span>
-              <span className="ob-hover-item mono">
-                均价 <strong>{formatBookPrice(hoverSummary.vwap, displayPrecision)}</strong>
+            )}
+            {pricePct !== undefined && Number.isFinite(pricePct) && (
+              <span className="ob-last-pct">
+                {pricePct >= 0 ? '+' : ''}
+                {pricePct.toFixed(2)}%
               </span>
-              <span className="ob-hover-item mono">
-                总量{' '}
-                <strong>
-                  {formatBookVolume(
-                    hoverSummary.totalVolume,
-                    snapshot.unitLabel,
-                    volPrecision,
-                  )}
-                </strong>
-              </span>
-            </div>
-          ) : (
-            <>
-              <div className={`ob-last-price mono ${lastToneClass}`}>
-                <span>
-                  {lastPrice !== undefined
-                    ? formatBookPrice(lastPrice, displayPrecision)
-                    : '--'}
-                </span>
-                {lastToneClass !== 'neutral' && (
-                  <span className="ob-last-arrow">
-                    {lastToneClass === 'up' ? '▲' : '▼'}
+            )}
+          </div>
+          <div className="ob-spread-meta mono">
+            {metrics.spread !== null ? (
+              <>
+                <span className="ob-spread-label">点差</span>
+                <span>{formatBookPrice(metrics.spread, displayPrecision)}</span>
+                {metrics.spreadBps !== null && (
+                  <span className="ob-spread-bps">
+                    ({metrics.spreadBps < 10 ? metrics.spreadBps.toFixed(1) : Math.round(metrics.spreadBps)}bp)
                   </span>
                 )}
-                {pricePct !== undefined && Number.isFinite(pricePct) && (
-                  <span className="ob-last-pct">
-                    {pricePct >= 0 ? '+' : ''}
-                    {pricePct.toFixed(2)}%
-                  </span>
-                )}
-              </div>
-              <div className="ob-spread-meta mono">
-                {metrics.spread !== null ? (
-                  <>
-                    <span className="ob-spread-label">点差</span>
-                    <span>{formatBookPrice(metrics.spread, displayPrecision)}</span>
-                    {metrics.spreadBps !== null && (
-                      <span className="ob-spread-bps">
-                        ({metrics.spreadBps < 10 ? metrics.spreadBps.toFixed(1) : Math.round(metrics.spreadBps)}bp)
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span className="ob-spread-label">点差 --</span>
-                )}
-              </div>
-            </>
-          )}
+              </>
+            ) : (
+              <span className="ob-spread-label">点差 --</span>
+            )}
+          </div>
         </div>
 
         {layoutMode !== 'asks' && (

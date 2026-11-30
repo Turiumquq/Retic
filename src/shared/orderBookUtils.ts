@@ -19,13 +19,6 @@ export interface BookMetrics {
   imbalanceDiff: number;
 }
 
-export interface HoverRangeSummary {
-  vwap: number;
-  totalVolume: number;
-  totalNotional: number;
-  levelCount: number;
-}
-
 function stepDecimals(step: number): number {
   if (!Number.isFinite(step) || step <= 0) return 2;
   if (step >= 1) return 0;
@@ -236,22 +229,24 @@ export function computeBookMetrics(
   };
 }
 
-export function computeHoverSummary(
-  rows: CumulativeBookLevel[],
-  hoverIndex: number,
-): HoverRangeSummary | null {
-  if (!Array.isArray(rows) || rows.length === 0) return null;
-  if (hoverIndex < 0 || hoverIndex >= rows.length) return null;
-  const target = rows[hoverIndex];
-  const totalVolume = target.cumulative;
-  const totalNotional = target.notional;
-  const vwap = totalVolume > 0 ? totalNotional / totalVolume : target.price;
-  return {
-    vwap,
-    totalVolume,
-    totalNotional,
-    levelCount: hoverIndex + 1,
-  };
+/** Height-driven level count for L2 books, so the ladder fits without a scrollbar. */
+export const ORDER_BOOK_LEVEL_LIMITS = {
+  both: { min: 3, max: 10, fallback: 8 },
+  single: { min: 5, max: 20, fallback: 20 },
+} as const;
+
+export function fitOrderBookLevels(
+  bodyHeight: number,
+  rowHeight: number,
+  stripHeight: number,
+  mode: 'both' | 'single',
+): number {
+  const limits = ORDER_BOOK_LEVEL_LIMITS[mode];
+  if (!(bodyHeight > 0) || !(rowHeight > 0)) return limits.fallback;
+  const rowsSpace = Math.max(0, bodyHeight - Math.max(0, stripHeight));
+  const perSide = mode === 'both' ? rowsSpace / 2 : rowsSpace;
+  const fit = Math.floor(perSide / rowHeight);
+  return Math.min(limits.max, Math.max(limits.min, fit));
 }
 
 export function formatBookVolume(

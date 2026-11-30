@@ -5,7 +5,7 @@ import {
   aggregateOrderBookLevels,
   computeBookMetrics,
   computeCumulativeLevels,
-  computeHoverSummary,
+  fitOrderBookLevels,
   computeTickSteps,
   filterUsableTickSteps,
   formatBookPrice,
@@ -115,13 +115,6 @@ describe('Order Book Utilities & Multi-Market Adapters', () => {
     assert.equal(bidCum.maxCumulative, 30);
     assert.equal(bidCum.maxSingle, 20);
     assert.equal(bidCum.rows[1].cumulative, 30);
-
-    const hover = computeHoverSummary(bidCum.rows, 1);
-    assert.ok(hover);
-    assert.equal(hover.levelCount, 2);
-    assert.equal(hover.totalVolume, 30);
-    assert.equal(hover.totalNotional, 100 * 10 + 99 * 20);
-    assert.ok(Math.abs(hover.vwap - (2980 / 30)) < 1e-9);
 
     const metrics = computeBookMetrics(bids, asks, 10);
     assert.equal(metrics.bestBid, 100);
@@ -365,5 +358,25 @@ describe('Order Book Utilities & Multi-Market Adapters', () => {
     assert.ok(bbo);
     assert.equal(bbo.depthKind, 'bbo');
     assert.equal(bbo.sourceLabel, 'MT5 报价');
+  });
+});
+
+describe('fitOrderBookLevels', () => {
+  it('fits both sides plus the price strip without scrolling', () => {
+    // 22px rows, 32px strip: (400 - 32) / 2 / 22 = 8.3 -> 8 per side
+    assert.equal(fitOrderBookLevels(400, 22, 32, 'both'), 8);
+    assert.ok(8 * 2 * 22 + 32 <= 400);
+  });
+
+  it('clamps to the level limits', () => {
+    assert.equal(fitOrderBookLevels(2000, 22, 32, 'both'), 10);
+    assert.equal(fitOrderBookLevels(80, 22, 32, 'both'), 3);
+    assert.equal(fitOrderBookLevels(2000, 22, 32, 'single'), 20);
+    assert.equal(fitOrderBookLevels(200, 22, 32, 'single'), 7);
+  });
+
+  it('falls back before the ladder is measured', () => {
+    assert.equal(fitOrderBookLevels(0, 22, 32, 'both'), 8);
+    assert.equal(fitOrderBookLevels(400, 0, 32, 'single'), 20);
   });
 });
