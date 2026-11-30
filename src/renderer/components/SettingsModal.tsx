@@ -776,6 +776,18 @@ export const SettingsModal: React.FC = () => {
                   </div>
 
                   <div className="settings-row">
+                    <div style={{ fontSize: 12.5 }}>加密货币涨跌幅起算</div>
+                    <InlineSegment
+                      options={[
+                        { value: 'utc0', label: 'UTC 0 点' },
+                        { value: 'rolling24h', label: '24 小时滚动' },
+                      ]}
+                      value={settings.cryptoChangeBasis}
+                      onChange={(cryptoChangeBasis) => updateSettings({ cryptoChangeBasis })}
+                    />
+                  </div>
+
+                  <div className="settings-row">
                     <div>
                       <div style={{ fontSize: 12.5 }}>多源连通性探测</div>
                     </div>

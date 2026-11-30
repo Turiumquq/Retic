@@ -84,6 +84,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   drawingColor: '#e0a629',
   drawingLineWidth: 1.5,
   cryptoProvider: 'binance',
+  cryptoChangeBasis: 'utc0',
   binanceRestUrl: 'https://data-api.binance.vision',
   binanceWsUrl: 'wss://data-stream.binance.vision/ws',
   gateRestUrl: 'https://api.gateio.ws',

@@ -58,3 +58,33 @@ describe('mergeLiveQuote', () => {
     assert.deepEqual(mergeLiveQuote(undefined, bar), bar);
   });
 });
+
+describe('parseBinanceTickerRow', () => {
+  it('measures change from the window open, also used as prevClose', async () => {
+    const { parseBinanceTickerRow } = await import('../electron/data/binance.js');
+    const q = parseBinanceTickerRow({
+      symbol: 'BTCUSDT',
+      lastPrice: '59520.01',
+      openPrice: '60013.02',
+      prevClosePrice: '60100',
+      highPrice: '60652.01',
+      lowPrice: '59391.34',
+      volume: '5974.95',
+    })!;
+    assert.equal(q.prevClose, 60013.02);
+    assert.ok(Math.abs(q.changePercent - -0.8215) < 0.001);
+    assert.ok(Math.abs(q.change - -493.01) < 1e-6);
+  });
+
+  it('keeps the same basis when a live tick is merged', async () => {
+    const { parseBinanceTickerRow } = await import('../electron/data/binance.js');
+    const q = parseBinanceTickerRow({ symbol: 'X', lastPrice: '110', openPrice: '100' })!;
+    const merged = mergeLiveQuote(q, { ...q, price: 120, priceOnly: true });
+    assert.equal(merged.changePercent, 20);
+  });
+
+  it('rejects rows without a price', async () => {
+    const { parseBinanceTickerRow } = await import('../electron/data/binance.js');
+    assert.equal(parseBinanceTickerRow({ symbol: 'X', lastPrice: 'abc' }), null);
+  });
+});

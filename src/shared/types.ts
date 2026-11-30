@@ -14,6 +14,8 @@ export type TimeframeUnit = 'm' | 'h' | 'd' | 'w' | 'M';
 
 export type Timeframe = `${number}${TimeframeUnit}`;
 
+export type CryptoChangeBasis = 'utc0' | 'rolling24h';
+
 export type DataSourceId = 'eastmoney' | 'binance' | 'gate' | 'mt5' | 'local';
 
 export interface Instrument {
@@ -219,6 +221,8 @@ export interface AppSettings {
   drawingColor: string;
   drawingLineWidth: number;
   cryptoProvider: 'binance' | 'gate';
+  /** 加密货币涨跌幅起算点：UTC 0 点切日，或 24 小时滚动。 */
+  cryptoChangeBasis: CryptoChangeBasis;
   binanceRestUrl: string;
   binanceWsUrl: string;
   gateRestUrl: string;

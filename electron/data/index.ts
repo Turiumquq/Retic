@@ -931,15 +931,16 @@ export class MarketDataManager {
     const remainingForEm = eastmoneyItems.filter((inst) => !result[inst.id]);
     const eastmoneyIds = remainingForEm.map((i) => i.secid || i.id);
 
+    const changeBasis = this.settings.cryptoChangeBasis ?? 'utc0';
     const [emRes, cryptoRes] = await Promise.allSettled([
       eastmoneyIds.length > 0 ? fetchEastmoneyQuotes(eastmoneyIds) : Promise.resolve({}),
       cryptoSymbols.length > 0
         ? this.settings.cryptoProvider === 'gate'
-          ? fetchGateQuotes(cryptoSymbols, this.settings.gateRestUrl).catch(() =>
-              fetchBinanceQuotes(cryptoSymbols, this.settings.binanceRestUrl),
+          ? fetchGateQuotes(cryptoSymbols, this.settings.gateRestUrl, changeBasis).catch(() =>
+              fetchBinanceQuotes(cryptoSymbols, this.settings.binanceRestUrl, changeBasis),
             )
-          : fetchBinanceQuotes(cryptoSymbols, this.settings.binanceRestUrl).catch(() =>
-              fetchGateQuotes(cryptoSymbols, this.settings.gateRestUrl),
+          : fetchBinanceQuotes(cryptoSymbols, this.settings.binanceRestUrl, changeBasis).catch(() =>
+              fetchGateQuotes(cryptoSymbols, this.settings.gateRestUrl, changeBasis),
             )
         : Promise.resolve({}),
     ]);

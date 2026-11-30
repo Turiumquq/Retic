@@ -1,5 +1,6 @@
 import type {
   Candle,
+  CryptoChangeBasis,
   OrderBookLevel,
   Quote,
   Timeframe,
@@ -104,16 +105,19 @@ export async function fetchGateKlines(
 export async function fetchGateQuotes(
   symbols: string[],
   restBaseUrl = 'https://api.gateio.ws',
+  basis: CryptoChangeBasis = 'utc0',
 ): Promise<Record<string, Quote>> {
   if (symbols.length === 0) return {};
   const base = restBaseUrl.replace(/\/$/, '');
   const quotes: Record<string, Quote> = {};
+  // Gate reports change_percentage for the chosen window; default is rolling 24h.
+  const tz = basis === 'utc0' ? '&timezone=utc0' : '';
 
   await Promise.allSettled(
     symbols.map(async (sym) => {
       const pair = toGatePair(sym);
       const res = await fetch(
-        `${base}/api/v4/spot/tickers?currency_pair=${encodeURIComponent(pair)}`,
+        `${base}/api/v4/spot/tickers?currency_pair=${encodeURIComponent(pair)}${tz}`,
         { signal: AbortSignal.timeout(6000) },
       );
       if (!res.ok) return;

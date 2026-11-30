@@ -506,6 +506,7 @@ function mergeSettings(raw?: Partial<AppSettings>): AppSettings {
   const merged = {
     ...DEFAULT_SETTINGS,
     ...(raw ?? {}),
+    cryptoChangeBasis: (raw?.cryptoChangeBasis === 'rolling24h' ? 'rolling24h' : 'utc0') as AppSettings['cryptoChangeBasis'],
     volumeDisplayMode: (raw?.volumeDisplayMode === 'overlay' ? 'overlay' : 'sub') as AppSettings['volumeDisplayMode'],
     customTimeframes,
     favoriteTimeframes: sanitizeFavoriteTimeframes(
@@ -530,6 +531,7 @@ function mergeSettings(raw?: Partial<AppSettings>): AppSettings {
 
 const DATA_SOURCE_SETTING_KEYS = new Set<keyof AppSettings>([
   'cryptoProvider',
+  'cryptoChangeBasis',
   'defaultFqt',
   'futuEnabled',
   'futuHost',

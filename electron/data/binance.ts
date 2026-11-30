@@ -1,5 +1,6 @@
 import type {
   Candle,
+  CryptoChangeBasis,
   Instrument,
   OrderBookLevel,
   OrderBookSnapshot,
@@ -334,71 +335,69 @@ export async function fetchBinanceKlines(
   return out;
 }
 
+/**
+ * Turns a `ticker/24hr` or `ticker/tradingDay` row into a Quote. Both report
+ * change against `openPrice` (24h ago, or UTC 0:00), so that is the reference
+ * price: live ticks merged later then keep the same basis.
+ */
+export function parseBinanceTickerRow(row: Record<string, string>): Quote | null {
+  const sym = row.symbol;
+  const price = Number(row.lastPrice);
+  if (!sym || !Number.isFinite(price)) return null;
+  const open = Number(row.openPrice);
+  const reference = Number.isFinite(open) && open > 0 ? open : price;
+  const change = price - reference;
+  return {
+    id: sym,
+    symbol: sym,
+    name: sym,
+    price,
+    prevClose: reference,
+    change,
+    changePercent: reference > 0 ? (change / reference) * 100 : 0,
+    high: Number(row.highPrice),
+    low: Number(row.lowPrice),
+    open: reference,
+    volume: Number(row.volume),
+    updatedAt: Date.now(),
+  };
+}
+
 export async function fetchBinanceQuotes(
   symbols: string[],
   restBaseUrl = 'https://data-api.binance.vision',
+  basis: CryptoChangeBasis = 'utc0',
 ): Promise<Record<string, Quote>> {
   if (symbols.length === 0) return {};
   const base = restBaseUrl.replace(/\/$/, '');
   const uniqueSymbols = Array.from(new Set(symbols.map((s) => s.toUpperCase())));
   const quotes: Record<string, Quote> = {};
+  // tradingDay with timeZone=0 measures from today's UTC 0:00 open.
+  const endpoint = basis === 'utc0' ? 'ticker/tradingDay' : 'ticker/24hr';
+  const tz = basis === 'utc0' ? '&timeZone=0' : '';
 
   const chunkSize = 40;
   for (let i = 0; i < uniqueSymbols.length; i += chunkSize) {
     const chunk = uniqueSymbols.slice(i, i + chunkSize);
-    const url = `${base}/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(chunk))}`;
+    const url = `${base}/api/v3/${endpoint}?symbols=${encodeURIComponent(JSON.stringify(chunk))}${tz}`;
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const rows = (await res.json()) as Array<Record<string, string>>;
       for (const row of rows) {
-        const sym = row.symbol;
-        if (!sym) continue;
-        const price = Number(row.lastPrice);
-        const prevClose = Number(row.prevClosePrice);
-        const change = Number(row.priceChange);
-        const changePercent = Number(row.priceChangePercent);
-        if (!Number.isFinite(price)) continue;
-        quotes[sym] = {
-          id: sym,
-          symbol: sym,
-          name: sym,
-          price,
-          prevClose: Number.isFinite(prevClose) ? prevClose : price,
-          change: Number.isFinite(change) ? change : 0,
-          changePercent: Number.isFinite(changePercent) ? changePercent : 0,
-          high: Number(row.highPrice),
-          low: Number(row.lowPrice),
-          open: Number(row.openPrice),
-          volume: Number(row.volume),
-          updatedAt: Date.now(),
-        };
+        const quote = parseBinanceTickerRow(row);
+        if (quote) quotes[quote.symbol] = quote;
       }
     } catch {
       // Fallback: fetch individually so one unknown symbol doesn't fail the batch
       await Promise.allSettled(
         chunk.map(async (sym) => {
-          const r = await fetch(`${base}/api/v3/ticker/24hr?symbol=${encodeURIComponent(sym)}`, {
+          const r = await fetch(`${base}/api/v3/${endpoint}?symbol=${encodeURIComponent(sym)}${tz}`, {
             signal: AbortSignal.timeout(5000),
           });
           if (!r.ok) return;
-          const row = (await r.json()) as Record<string, string>;
-          const price = Number(row.lastPrice);
-          if (!Number.isFinite(price)) return;
-          quotes[sym] = {
-            id: sym,
-            symbol: sym,
-            name: sym,
-            price,
-            prevClose: Number(row.prevClosePrice) || price,
-            change: Number(row.priceChange) || 0,
-            changePercent: Number(row.priceChangePercent) || 0,
-            high: Number(row.highPrice),
-            low: Number(row.lowPrice),
-            open: Number(row.openPrice),
-            volume: Number(row.volume),
-            updatedAt: Date.now(),
-          };
+          const quote = parseBinanceTickerRow((await r.json()) as Record<string, string>);
+          if (quote) quotes[sym] = quote;
         }),
       );
     }
