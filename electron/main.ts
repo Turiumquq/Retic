@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Agent, setGlobalDispatcher } from 'undici';
 import type {
   CustomScript,
   Instrument,
@@ -22,6 +23,10 @@ import { launchMt5Terminal } from './data/mt5Terminal.js';
 import { parseCsvKlines } from './data/localCsv.js';
 import { LogoCache } from './data/logos.js';
 import { fetchCompanyFundamentals, FundamentalsCache } from './data/fundamentals.js';
+
+// Node's fetch drops idle sockets after 4s, so every chart switch paid a fresh
+// TLS handshake (~1s). Quote polling every few seconds keeps these warm.
+setGlobalDispatcher(new Agent({ keepAliveTimeout: 60_000, keepAliveMaxTimeout: 120_000 }));
 
 // CRITICAL: Redirect ALL Electron userData / sessionData / cache paths off C: drive
 // into a portable `userdata/` folder alongside the project / executable, while

@@ -104,6 +104,7 @@ import {
   formatVolumeCompact,
 } from '../utils/chartFormat.js';
 import { getEffectivePrecision } from '../utils/watchlistUtils.js';
+import { getKlineSnapshot, saveKlineSnapshot, snapshotIsBehind } from '../utils/klineSnapshot.js';
 import { DrawingFloatingBar } from './DrawingFloatingBar.js';
 import { FeedStatusDot } from './FeedStatusDot.js';
 import { DrawingSettingsModal } from './DrawingSettingsModal.js';
@@ -794,18 +795,46 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
           const initLimit =
             curSlot.chartType === 'line' && curSlot.timeframe === '1m' ? 1500 : 500;
-          const bars = await window.tradingAPI.getKlines({
-            instrument: curSlot.instrument,
-            timeframe: curSlot.timeframe,
-            limit: type === 'init' ? initLimit : 300,
-            endTime: type === 'forward' ? (timestamp ?? undefined) : undefined,
-            fqt: curSettings.defaultFqt,
-            sessionFilter: filter,
-          });
+          const fetchBars = () =>
+            window.tradingAPI.getKlines({
+              instrument: curSlot.instrument,
+              timeframe: curSlot.timeframe,
+              limit: type === 'init' ? initLimit : 300,
+              endTime: type === 'forward' ? (timestamp ?? undefined) : undefined,
+              fqt: curSettings.defaultFqt,
+              sessionFilter: filter,
+            });
+          const snapshotKey =
+            type === 'init'
+              ? `${curSlot.instrument.id}|${curSlot.timeframe}|${initLimit}|${curSettings.defaultFqt}|${filter}|${curSettings.cryptoProvider}`
+              : null;
+          const snapshot = snapshotKey ? getKlineSnapshot(snapshotKey, curSlot.timeframe) : null;
 
-          if (seq !== loadSeqRef.current) {
-            callback([], { forward: false, backward: false });
-            return;
+          let bars: Candle[];
+          if (snapshot && snapshotKey) {
+            // Draw the last copy at once; reload only if bars were added since.
+            bars = snapshot;
+            void fetchBars()
+              .then((fresh) => {
+                saveKlineSnapshot(snapshotKey, fresh);
+                if (
+                  seq === loadSeqRef.current &&
+                  chartRef.current === chart &&
+                  snapshotIsBehind(snapshot, fresh)
+                ) {
+                  chart.resetData();
+                }
+              })
+              .catch(() => {
+                // keep showing the snapshot; the live stream still updates it
+              });
+          } else {
+            bars = await fetchBars();
+            if (seq !== loadSeqRef.current) {
+              callback([], { forward: false, backward: false });
+              return;
+            }
+            if (snapshotKey) saveKlineSnapshot(snapshotKey, bars);
           }
 
           const hasMoreOlder =

@@ -26,6 +26,7 @@
     "lucide-react": "^1.79.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "undici": "^7.30.2",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
