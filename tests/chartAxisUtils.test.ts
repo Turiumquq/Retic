@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   isChartYAxisAutoScale,
   resetChartYAxisAutoScale,
+  resolveAxisWheelAction,
   type AutoScaleYAxisLike,
   type ChartYAxisHostLike,
 } from '../src/renderer/engine/chartAxisUtils.js';
@@ -99,5 +100,42 @@ describe('Chart Y-Axis Auto-Scale Helpers', () => {
     ]);
     assert.equal(isChartYAxisAutoScale(chart, 'candle_pane'), true);
     assert.equal(isChartYAxisAutoScale(chart, 'pane_macd'), true);
+  });
+
+  it('inverts vertical wheel over main and sub-pane Y-axis strip and zooms X-axis consistently', () => {
+    const layout = {
+      yAxisStrip: { left: 900, top: 0, width: 70, height: 400 },
+      xAxisBox: { left: 0, top: 560, width: 970, height: 28 },
+      xAxisMain: { left: 0, top: 560, width: 900, height: 28 },
+    };
+
+    // Main-pane Y-axis -> invert so wheel-up magnifies vertically
+    assert.deepEqual(
+      resolveAxisWheelAction({ x: 930, y: 200 }, layout, { deltaX: 0, deltaY: -100 }),
+      { kind: 'invert-y-axis' },
+    );
+    // Sub-pane Y-axis (below candle_pane, above x_axis_pane) -> also invert
+    assert.deepEqual(
+      resolveAxisWheelAction({ x: 930, y: 480 }, layout, { deltaX: 0, deltaY: 100 }),
+      { kind: 'invert-y-axis' },
+    );
+    // Horizontal trackpad scroll over Y-axis -> untouched
+    assert.deepEqual(
+      resolveAxisWheelAction({ x: 930, y: 200 }, layout, { deltaX: 120, deltaY: -20 }),
+      { kind: 'none' },
+    );
+    // Main canvas -> untouched (klinecharts already zooms in on wheel-up)
+    assert.deepEqual(
+      resolveAxisWheelAction({ x: 400, y: 200 }, layout, { deltaX: 0, deltaY: -100 }),
+      { kind: 'none' },
+    );
+    // X-axis wheel-up -> zoom in (scale > 1); wheel-down -> zoom out (scale < 1)
+    const xUp = resolveAxisWheelAction({ x: 400, y: 572 }, layout, { deltaX: 0, deltaY: -100 });
+    assert.equal(xUp.kind, 'zoom-x-axis');
+    if (xUp.kind === 'zoom-x-axis') assert.ok(xUp.scale > 1);
+
+    const xDown = resolveAxisWheelAction({ x: 400, y: 572 }, layout, { deltaX: 0, deltaY: 100 });
+    assert.equal(xDown.kind, 'zoom-x-axis');
+    if (xDown.kind === 'zoom-x-axis') assert.ok(xDown.scale < 1);
   });
 });

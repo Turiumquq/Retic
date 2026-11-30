@@ -43,3 +43,138 @@ export function resetChartYAxisAutoScale(
     chart.overrideYAxis({ paneId: pid });
   }
 }
+
+export interface AxisWheelBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export type AxisWheelAction =
+  | { kind: 'none' }
+  | { kind: 'invert-y-axis' }
+  | { kind: 'zoom-x-axis'; scale: number };
+
+/**
+ * Decide how a vertical wheel gesture over chart axes should be handled:
+ * - klinecharts v10 computes Y-axis wheel zoom as `range * (1 + scale * 0.05)`,
+ *   which expands the price span (zooming OUT) on wheel-up — the exact opposite
+ *   of the main chart and TradingView. Inverting `deltaY` over the Y-axis strip
+ *   aligns wheel-up = zoom in / wheel-down = zoom out across every pane.
+ * - klinecharts ignores vertical wheel over the X-axis; map it to horizontal
+ *   zoom in the same direction (wheel-up = zoom in, wheel-down = zoom out).
+ */
+export function resolveAxisWheelAction(
+  point: { x: number; y: number },
+  layout: {
+    yAxisStrip: AxisWheelBox | null;
+    xAxisBox: AxisWheelBox | null;
+    xAxisMain: AxisWheelBox | null;
+  },
+  wheel: { deltaX: number; deltaY: number; deltaMode?: number },
+): AxisWheelAction {
+  if (!Number.isFinite(wheel.deltaY) || wheel.deltaY === 0) return { kind: 'none' };
+  if (Math.abs(wheel.deltaX) > Math.abs(wheel.deltaY)) return { kind: 'none' };
+
+  const xAxisTop = layout.xAxisBox ? layout.xAxisBox.top : Infinity;
+  const yStrip = layout.yAxisStrip;
+  if (
+    yStrip &&
+    yStrip.width > 0 &&
+    point.x >= yStrip.left &&
+    point.x <= yStrip.left + yStrip.width &&
+    point.y >= 0 &&
+    point.y < xAxisTop
+  ) {
+    return { kind: 'invert-y-axis' };
+  }
+
+  const xBox = layout.xAxisBox;
+  const xMain = layout.xAxisMain ?? xBox;
+  if (
+    xBox &&
+    xMain &&
+    xBox.height > 0 &&
+    point.y >= xBox.top &&
+    point.y <= xBox.top + xBox.height &&
+    point.x >= xMain.left &&
+    point.x <= xMain.left + xMain.width
+  ) {
+    let norm = -(wheel.deltaY / 100);
+    if (wheel.deltaMode === 1) norm *= 32; // DOM_DELTA_LINE
+    else if (wheel.deltaMode === 2) norm *= 120; // DOM_DELTA_PAGE
+    const step = Math.sign(norm) * Math.min(1, Math.abs(norm));
+    return { kind: 'zoom-x-axis', scale: Math.max(0.5, 1 + step * 0.1) };
+  }
+
+  return { kind: 'none' };
+}
+
+const INVERTED_Y_WHEEL_MARK = Symbol('antitrade.invertedYWheel');
+
+/**
+ * Attach a capture-phase wheel listener to the chart host element that fixes
+ * klinecharts' inverted Y-axis wheel direction and enables consistent X-axis
+ * wheel zooming. Returns a cleanup function.
+ */
+export function attachAxisWheelZoomFix(
+  hostEl: HTMLElement,
+  chart: Chart,
+  onAxisZoom?: () => void,
+): () => void {
+  const onWheelCapture = (ev: WheelEvent) => {
+    if ((ev as unknown as Record<symbol, boolean>)[INVERTED_Y_WHEEL_MARK]) return;
+    const rect = hostEl.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const y = ev.clientY - rect.top;
+
+    const action = resolveAxisWheelAction(
+      { x, y },
+      {
+        yAxisStrip: chart.getSize('candle_pane', 'yAxis'),
+        xAxisBox: chart.getSize('x_axis_pane', 'root'),
+        xAxisMain: chart.getSize('x_axis_pane', 'main'),
+      },
+      { deltaX: ev.deltaX, deltaY: ev.deltaY, deltaMode: ev.deltaMode },
+    );
+
+    if (action.kind === 'invert-y-axis') {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      const synthetic = new WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        clientX: ev.clientX,
+        clientY: ev.clientY,
+        screenX: ev.screenX,
+        screenY: ev.screenY,
+        deltaX: ev.deltaX,
+        deltaY: -ev.deltaY,
+        deltaZ: ev.deltaZ,
+        deltaMode: ev.deltaMode,
+        ctrlKey: ev.ctrlKey,
+        shiftKey: ev.shiftKey,
+        altKey: ev.altKey,
+        metaKey: ev.metaKey,
+      });
+      (synthetic as unknown as Record<symbol, boolean>)[INVERTED_Y_WHEEL_MARK] = true;
+      (ev.target ?? hostEl).dispatchEvent(synthetic);
+      if (onAxisZoom) requestAnimationFrame(onAxisZoom);
+      return;
+    }
+
+    if (action.kind === 'zoom-x-axis') {
+      if (!chart.isZoomEnabled()) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      chart.zoomAtCoordinate(action.scale, { x, y });
+      if (onAxisZoom) requestAnimationFrame(onAxisZoom);
+    }
+  };
+
+  hostEl.addEventListener('wheel', onWheelCapture, { capture: true, passive: false });
+  return () => {
+    hostEl.removeEventListener('wheel', onWheelCapture, { capture: true });
+  };
+}

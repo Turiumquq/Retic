@@ -94,6 +94,7 @@ import {
   type DrawingEventCallbacks,
   type SubPaneRect,
 } from '../engine/klineAdapter.js';
+import { attachAxisWheelZoomFix } from '../engine/chartAxisUtils.js';
 import {
   buildOverlayStylesPatch,
   type DrawingConfig,
@@ -534,8 +535,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       ),
     });
     if (!chart) return;
-    chart.setLayoutOptions({ barSpaceLimit: { min: 1, max: 600 } }); // lowered by the single-day line fit
+    chart.setLayoutOptions({ barSpaceLimit: { min: 1, max: 600 } }); // lowered by the single-day area fit
     chartRef.current = chart;
+    const detachAxisWheelFix = attachAxisWheelZoomFix(el, chart, syncYAxisAutoState);
 
     const onCrosshair = (raw?: unknown) => {
       const ch = raw as Crosshair | undefined;
@@ -1249,6 +1251,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       window.removeEventListener('mouseup', onWindowPointerDone, true);
       window.removeEventListener('pointerup', onWindowPointerDone, true);
       window.removeEventListener('beforeunload', onBeforeUnloadCapture, true);
+      detachAxisWheelFix();
       ro.disconnect();
       chart.unsubscribeAction('onCrosshairChange', onCrosshair);
       chart.unsubscribeAction('onPaneDrag', onPaneDrag);
