@@ -4856,15 +4856,6 @@ html[data-theme='light'] {
   flex-shrink: 0;
 }
 
-.fund-waffle-hover-info {
-  margin-top: 2px;
-  font-size: var(--ui-font-xs);
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* Full Bento Drawer Overlay */
 .fund-drawer-backdrop {
   position: fixed;

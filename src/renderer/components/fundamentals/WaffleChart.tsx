@@ -28,8 +28,6 @@ export const WaffleChart: React.FC<WaffleChartProps> = ({
     return <div className="fund-card-empty">暂无业务构成数据</div>;
   }
 
-  const hoveredSlice = hoveredIdx !== null ? slices[hoveredIdx] : undefined;
-
   return (
     <div
       className={`fund-waffle-wrap ${compact ? 'compact' : 'full'}`}
@@ -82,11 +80,6 @@ export const WaffleChart: React.FC<WaffleChartProps> = ({
             </div>
           );
         })}
-        {hoveredSlice && (
-          <div className="fund-waffle-hover-info mono">
-            {hoveredSlice.name} · {formatMoney(hoveredSlice.value, currency, unitMode)}
-          </div>
-        )}
       </div>
     </div>
   );
