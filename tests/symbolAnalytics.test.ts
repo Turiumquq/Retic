@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getMarketStatusInfo } from '../src/shared/marketHours.js';
+import {
+  getMarketStatusInfo,
+  shouldShowBarCountdown,
+} from '../src/shared/marketHours.js';
 import {
   computeSymbolAnalytics,
   getInstrumentCurrency,
@@ -183,4 +186,62 @@ test('computeSymbolAnalytics returns null for horizons beyond available listing 
   assert.equal(byKey['1Y'], null);
   assert.equal(res.seasonality.length, 1);
   assert.equal(res.seasonality[0].year, 2026);
+});
+
+test('shouldShowBarCountdown hides countdown on US symbols lacking live extended bars and stale bars', () => {
+  const soxx = { market: 'US' as const, symbol: 'SOXX', secid: '105.SOXX' };
+  const mu = { market: 'US' as const, symbol: 'MU', secid: '105.MU' };
+  const xau = { market: 'FUTURES' as const, symbol: 'XAUUSD', secid: 'XAUUSD' };
+
+  // During US pre-market: Tue 2026-12-01 07:42 AM EST (= 12:42 UTC)
+  const preNow = Date.parse('2026-12-01T12:42:00Z');
+  // SOXX only has prior day's RTH close bar (Mon 2026-11-30 15:55 EST = 20:55 UTC) -> NO countdown
+  assert.equal(
+    shouldShowBarCountdown(soxx, '5m', Date.parse('2026-11-30T20:55:00Z'), preNow),
+    false,
+  );
+  // MU on MT5 has fresh live pre-market 5m bar (07:40 AM EST = 12:40 UTC) -> SHOW countdown
+  assert.equal(
+    shouldShowBarCountdown(mu, '5m', Date.parse('2026-12-01T12:40:00Z'), preNow),
+    true,
+  );
+
+  // Immediately after RTH close: Tue 2026-12-01 16:02 EST (= 21:02 UTC)
+  const postNow = Date.parse('2026-12-01T21:02:00Z');
+  // Eastmoney close-stamped RTH bar at 16:00 EST -> NO countdown when closeStampedRthOnly=true
+  assert.equal(
+    shouldShowBarCountdown(soxx, '5m', Date.parse('2026-12-01T21:00:00Z'), postNow, {
+      closeStampedRthOnly: true,
+    }),
+    false,
+  );
+  // Real live post-market bar at 16:00 EST on MT5/Futu -> SHOW countdown
+  assert.equal(
+    shouldShowBarCountdown(mu, '5m', Date.parse('2026-12-01T21:00:00Z'), postNow, {
+      closeStampedRthOnly: false,
+    }),
+    true,
+  );
+
+  // Regular hours with fresh bar -> SHOW countdown
+  const rthNow = Date.parse('2026-12-01T15:32:00Z'); // 10:32 AM EST
+  assert.equal(
+    shouldShowBarCountdown(soxx, '5m', Date.parse('2026-12-01T15:30:00Z'), rthNow),
+    true,
+  );
+  // Exchange holiday during regular hours (last bar from yesterday) -> NO countdown
+  assert.equal(
+    shouldShowBarCountdown(soxx, '5m', Date.parse('2026-11-30T20:55:00Z'), rthNow),
+    false,
+  );
+  // Active 24x5 spot gold -> SHOW countdown
+  assert.equal(
+    shouldShowBarCountdown(xau, '15m', Date.parse('2026-12-01T12:30:00Z'), preNow),
+    true,
+  );
+  // Daily bars never show countdown
+  assert.equal(
+    shouldShowBarCountdown(xau, '1d', Date.parse('2026-12-01T00:00:00Z'), preNow),
+    false,
+  );
 });

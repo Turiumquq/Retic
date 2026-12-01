@@ -54,7 +54,11 @@ import {
   isOverlayVolumeIndicator,
 } from '../../shared/indicatorLayoutUtils.js';
 import { formatTimeframeLabel } from '../../shared/timeframeUtils.js';
-import { formatBarCountdown, isMarketTradingAt } from '../../shared/marketHours.js';
+import {
+  formatBarCountdown,
+  isMarketTradingAt,
+  shouldShowBarCountdown,
+} from '../../shared/marketHours.js';
 import type { Candle, ChartSlotState, IndicatorInstance, Timeframe } from '../../shared/types.js';
 
 const AREA_CHART_TIMEFRAME: Timeframe = '1m';
@@ -1155,8 +1159,18 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             ? effectiveSessionFilterRef.current === 'regular'
             : Boolean(settingsRef.current.usRegularHoursOnly);
         const now = Date.now();
-        const trading = isMarketTradingAt(cur.instrument, now, { usRegularOnly: regularOnly });
-        if (trading === false) return '';
+        const dataList = chart.getDataList();
+        const closeStampedRthOnly = isUsSessionInstrument(cur.instrument)
+          ? isCloseStampedRthOnlySeries(dataList.slice(-40).map((b) => b.timestamp))
+          : false;
+        if (
+          !shouldShowBarCountdown(cur.instrument, cur.timeframe, data.timestamp, now, {
+            usRegularOnly: regularOnly,
+            closeStampedRthOnly,
+          })
+        ) {
+          return '';
+        }
         const text = formatBarCountdown(cur.timeframe, data.timestamp, now) ?? '';
         if (!text) return '';
         if (index === 0) return ' ';
@@ -1284,16 +1298,20 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
   // Mirrors the formatExtendText rule set up with the chart, so the price tag knows
   // whether to join with the countdown row underneath.
+  const latestBarTs = chartDataList.length > 0 ? chartDataList[chartDataList.length - 1].timestamp : null;
+  const chartCloseStampedRthOnly = isUsSession
+    ? isCloseStampedRthOnlySeries(chartDataList.slice(-40).map((b) => b.timestamp))
+    : false;
   const countdownShown =
     settings.showLastPriceLine &&
     settings.showBarCountdown !== false &&
-    formatBarCountdown(slot.timeframe, clockMs, clockMs) !== null &&
     !(isAreaChart && areaDayOffset > 0) &&
-    isMarketTradingAt(slot.instrument, clockMs, {
+    shouldShowBarCountdown(slot.instrument, slot.timeframe, latestBarTs, clockMs, {
       usRegularOnly: isAreaChart
         ? effectiveSessionFilter === 'regular'
         : Boolean(settings.usRegularHoursOnly),
-    }) !== false;
+      closeStampedRthOnly: chartCloseStampedRthOnly,
+    });
 
   // Apply chart styles dynamically without destroying chart data
   useEffect(() => {

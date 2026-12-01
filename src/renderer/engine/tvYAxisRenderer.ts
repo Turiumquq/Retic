@@ -221,6 +221,27 @@ export function layoutAxisBadges(
     });
   }
 
+  // Preserve monotonic visual price order among same-priority equal-height indicator
+  // badges (e.g. EMA5=138.32 vs EMA20=138.51): higher price (smaller idealY) always
+  // takes the higher vertical slot instead of inverting when pushed past a fixed badge.
+  const inputById = new Map(items.map((it) => [it.id, it]));
+  const indicatorLayouts = results.filter((r) => inputById.get(r.id)?.priority === 2);
+  if (indicatorLayouts.length >= 2) {
+    const bySlotTop = [...indicatorLayouts].sort((a, b) => a.top - b.top);
+    const byIdealY = [...indicatorLayouts].sort(
+      (a, b) => (inputById.get(a.id)?.idealY ?? 0) - (inputById.get(b.id)?.idealY ?? 0),
+    );
+    const allEqualHeight = bySlotTop.every((r) => r.height === bySlotTop[0].height);
+    if (allEqualHeight) {
+      const slots = bySlotTop.map((r) => ({ anchorY: r.anchorY, top: r.top, bottom: r.bottom }));
+      for (let i = 0; i < byIdealY.length; i++) {
+        byIdealY[i].anchorY = slots[i].anchorY;
+        byIdealY[i].top = slots[i].top;
+        byIdealY[i].bottom = slots[i].bottom;
+      }
+    }
+  }
+
   return results;
 }
 

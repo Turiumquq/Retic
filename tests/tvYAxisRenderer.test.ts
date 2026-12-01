@@ -70,3 +70,20 @@ test('layoutAxisBadges clamps badges cleanly within pane height', () => {
   assert.ok(byId.last_price.bottom <= 400);
   assert.ok(byId.vis_high.top >= 0);
 });
+
+test('layoutAxisBadges preserves monotonic price order among colliding indicator badges', () => {
+  // Reproduces SOXX case: last_price blocks below, EMA20 (higher price, smaller y=266)
+  // and EMA5 (lower price, larger y=270) both squeeze above last_price -> EMA20 must stay above EMA5.
+  const items: AxisBadgeInput[] = [
+    { id: 'last_price', priority: 0, idealY: 290, topExtent: 10, bottomExtent: 10, preferDir: 'nearest' },
+    { id: 'ind:ema20', priority: 2, idealY: 266, topExtent: 10, bottomExtent: 10, preferDir: 'nearest' },
+    { id: 'ind:ema5', priority: 2, idealY: 270, topExtent: 10, bottomExtent: 10, preferDir: 'nearest' },
+  ];
+  const layouts = layoutAxisBadges(items, 500, 1);
+  const byId = Object.fromEntries(layouts.map((l) => [l.id, l]));
+  assert.ok(
+    byId['ind:ema20'].top < byId['ind:ema5'].top,
+    `Expected higher price ema20 (${byId['ind:ema20'].top}) above lower price ema5 (${byId['ind:ema5'].top})`,
+  );
+  assert.ok(byId['ind:ema5'].bottom <= byId.last_price.top - 1);
+});

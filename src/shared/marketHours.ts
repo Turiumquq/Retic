@@ -159,6 +159,63 @@ export function getMarketStatusInfo(
 const COUNTDOWN_UNIT_MS: Record<string, number> = { m: 60_000, h: 3_600_000 };
 
 /**
+ * Determine whether the chart is actively forming a live intraday bar right now and
+ * should display a bar-close countdown. Prevents bogus countdowns on US stocks that
+ * lack live pre/post/overnight K-line feeds (e.g. free RTH-only sources outside regular
+ * hours) as well as stale bars on market holidays or halted symbols.
+ */
+export function shouldShowBarCountdown(
+  instrument: Pick<Instrument, 'market' | 'symbol' | 'secid'>,
+  timeframe: Timeframe,
+  lastBarTimestamp: number | null | undefined,
+  nowMs: number,
+  options?: {
+    usRegularOnly?: boolean;
+    closeStampedRthOnly?: boolean;
+  },
+): boolean {
+  const parsed = parseTimeframe(timeframe);
+  const unitMs = parsed ? COUNTDOWN_UNIT_MS[parsed.unit] : undefined;
+  if (!parsed || !unitMs) return false;
+
+  const trading = isMarketTradingAt(instrument, nowMs, {
+    usRegularOnly: options?.usRegularOnly,
+  });
+  if (trading === false) return false;
+
+  if (typeof lastBarTimestamp !== 'number' || !Number.isFinite(lastBarTimestamp) || lastBarTimestamp <= 0) {
+    return false;
+  }
+
+  const periodMs = parsed.span * unitMs;
+  const ageMs = nowMs - lastBarTimestamp;
+
+  // Outside US regular trading hours (pre / post / overnight): only show a countdown
+  // if the chart actually carries fresh bars from the currently active extended session.
+  if (
+    isUsSessionInstrument(instrument) &&
+    !options?.usRegularOnly &&
+    isMarketTradingAt(instrument, nowMs, { usRegularOnly: true }) === false
+  ) {
+    if (options?.closeStampedRthOnly) return false;
+    const nowSession = classifyUsSession(nowMs);
+    const barSession = classifyUsSession(lastBarTimestamp, {
+      closeStampedRthOnly: options?.closeStampedRthOnly,
+    });
+    if (barSession !== nowSession) return false;
+    const maxExtendedAgeMs = Math.max(periodMs * 3, 45 * 60 * 1000);
+    if (ageMs >= maxExtendedAgeMs) return false;
+    return true;
+  }
+
+  // General stale-bar guard (exchange holidays, halted stocks, disconnected feeds).
+  const maxStaleAgeMs = Math.max(periodMs * 6, 4 * 60 * 60 * 1000);
+  if (ageMs >= maxStaleAgeMs) return false;
+
+  return true;
+}
+
+/**
  * Time left in the bar that started at `barStart`, as "mm:ss" or "h:mm:ss". Only for
  * minute/hour bars; daily and longer bars return null.
  */

@@ -906,6 +906,7 @@ export class MarketDataManager {
     const usStocks = instruments.filter(
       (inst) => inst.market === 'US' && inst.source !== 'local',
     );
+    const usStockIds = new Set(usStocks.map((inst) => inst.id));
     const usNowSession = classifyUsSession(nowMs);
     const isUsRegularOpen =
       usStocks.length > 0 &&
@@ -951,7 +952,17 @@ export class MarketDataManager {
           await this.ensureMt5Ready();
           const mt5Quotes = await this.mt5.getQuotes(mt5Candidates);
           Object.assign(mt5RawQuotes, mt5Quotes);
-          assignWithBasis(mt5Quotes, 'mt5');
+          // Outside US regular hours, avoid locking QuoteBasisStabilizer to MT5's
+          // broker prevClose before Sina's official regular-session quote is reconciled.
+          const mt5ForBasis: Record<string, Quote> = {};
+          for (const [k, v] of Object.entries(mt5Quotes)) {
+            if (!isUsRegularOpen && usStockIds.has(k)) {
+              result[k] = { ...v, quoteSource: 'mt5' };
+            } else {
+              mt5ForBasis[k] = v;
+            }
+          }
+          assignWithBasis(mt5ForBasis, 'mt5');
         } catch {
           // seamlessly fall through to free sources
         }
@@ -1077,6 +1088,8 @@ export class MarketDataManager {
             };
           }
           result[inst.id] = { ...regQuote, extendedQuote };
+        } else if (mt5Raw) {
+          result[inst.id] = this.quoteBasis.stabilize(mt5Raw, 'mt5');
         }
         continue;
       }
