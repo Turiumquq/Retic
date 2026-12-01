@@ -1178,9 +1178,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       placeAxisTag(axisLowTagRef.current, extremes.low, extremes);
     });
 
-    // Under the last-price tag: time left in the bar while the market trades; hidden on past area days.
+    // Under the last-price tag: slot 0 is an optional vertical gap spacer (shown only when
+    // countdownGap > 0), slot 1 is the bar countdown while the market trades.
     chart.setFormatter({
-      formatExtendText: ({ data }) => {
+      formatExtendText: ({ data, index }) => {
         if (!data) return '';
         if (isAreaChartRef.current && areaDayOffsetRef.current > 0) return '';
         const cur = slotRef.current;
@@ -1191,7 +1192,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         const now = Date.now();
         const trading = isMarketTradingAt(cur.instrument, now, { usRegularOnly: regularOnly });
         if (trading === false) return '';
-        return formatBarCountdown(cur.timeframe, data.timestamp, now) ?? '';
+        const text = formatBarCountdown(cur.timeframe, data.timestamp, now) ?? '';
+        if (!text) return '';
+        if (index === 0) return ' ';
+        return text;
       },
     });
 
@@ -1384,8 +1388,12 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       precision: effectivePrecision,
       yAxisPosition: settings.yAxisPosition,
       resolvedTheme,
-      axisFontSize: labOverrides?.axisTextSize,
-      fontFamily: labOverrides?.fontFamily,
+      axisFontSize: labOverrides?.highLowSize ?? labOverrides?.axisTextSize,
+      fontFamily: labOverrides?.highLowFont ?? labOverrides?.fontFamily,
+      vwapColor: labOverrides?.areaVwapColor,
+      baselineColor: labOverrides?.areaBaselineColor,
+      highColor: labOverrides?.highColor,
+      lowColor: labOverrides?.lowColor,
     });
   }, [
     isAreaChart,

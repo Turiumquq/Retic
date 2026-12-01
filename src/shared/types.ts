@@ -389,6 +389,15 @@ export type OrderBookUpdate =
   | { subId: string; status: 'unsupported'; reason: string; hint?: string }
   | { subId: string; status: 'error'; message: string };
 
+export interface SystemFontInfo {
+  /** DirectWrite canonical family name (used in CSS / Canvas `font-family`). */
+  family: string;
+  /** Localized display name (e.g. '微软雅黑'), falls back to `family`. */
+  displayName: string;
+  /** True when the font carries a CJK display name or is a known CJK typeface. */
+  hasCjk: boolean;
+}
+
 export interface TradingAPI {
   loadState: () => Promise<PersistedState>;
   saveState: (state: PersistedState) => Promise<void>;
@@ -431,7 +440,7 @@ export interface TradingAPI {
     instrument: Instrument,
     forceRefresh?: boolean,
   ) => Promise<CompanyFundamentalsResult>;
-  listSystemFonts?: () => Promise<string[]>;
+  listSystemFonts?: () => Promise<SystemFontInfo[]>;
 }
 
 export interface FinancialPeriod {

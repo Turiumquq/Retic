@@ -9,6 +9,7 @@ import type {
   KlineRequestParams,
   MarketCategory,
   PersistedState,
+  SystemFontInfo,
   ThemeMode,
   Timeframe,
   UsSessionFilter,
@@ -375,37 +376,55 @@ function registerIpcHandlers(): void {
     return await dataManager.testConnectivity();
   });
 
-  let cachedSystemFonts: string[] | null = null;
+  let cachedSystemFonts: SystemFontInfo[] | null = null;
+  const NON_UI_FONT_RE =
+    /^(?:AcadEref|AIGDT|AmdtSymbols|AMGDT|CityBlueprint|CountryBlueprint|EuroRoman|GDT|GENISO|GothicE|GothicG|GothicI|GreekC|GreekS|HoloLens MDL2 Assets|ISOCP|ISOCT|ItalicC|ItalicT|Marlett|MonoTxt|PanRoman|Proxy|RomanC|RomanD|RomanS|RomanT|Romantic|SansSerif|ScriptC|ScriptS|Segoe Fluent Icons|Segoe MDL2 Assets|Segoe UI Emoji|Segoe UI Symbol|Simplex|SuperFrench|SyAstro|SyMap|SyMath|SyMeteo|SyMusic|Symbol|Symap|Technic|Txt|Webdings|Wingdings|Global |FFont-Family)/i;
+  const KNOWN_CJK_FONT_RE =
+    /(?:^|\b)(?:MiSans|HarmonyOS|PingFang|Noto Sans (?:SC|TC|CJK|HK)|Noto Serif (?:SC|TC|CJK|HK)|Source Han|Sarasa|Alibaba|PuHuiTi|LXGW|OPPO|Vivo|Honor|Smiley|Hiragino|Microsoft YaHei|Microsoft JhengHei|DengXian|SimSun|NSimSun|SimHei|KaiTi|FangSong|YouYuan|LiSu|MingLiU|PMingLiU|DFKai|ST(?:Xihei|Heiti|Song|Fangsong|Kaiti|Zhongsong|Xingkai|Xinwei|Hupo|Liti|Caiyun)|FZ|HY|WenQuanYi|Meiryo|Yu Gothic|MS Gothic|Malgun)/i;
+
   ipcMain.handle('system:list-fonts', async () => {
     if (cachedSystemFonts) return cachedSystemFonts;
     if (process.platform !== 'win32') {
       cachedSystemFonts = [];
       return cachedSystemFonts;
     }
-    cachedSystemFonts = await new Promise<string[]>((resolve) => {
+    const psCmd = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      'Add-Type -AssemblyName PresentationCore',
+      '$enLang = [System.Windows.Markup.XmlLanguage]::GetLanguage("en-us")',
+      '$zhLang = [System.Windows.Markup.XmlLanguage]::GetLanguage("zh-cn")',
+      '$zhTw = [System.Windows.Markup.XmlLanguage]::GetLanguage("zh-tw")',
+      '[System.Windows.Media.Fonts]::SystemFontFamilies | ForEach-Object {',
+      '  $names = $_.FamilyNames',
+      '  $en = if ($names.ContainsKey($enLang)) { $names[$enLang] } else { $_.Source }',
+      '  $zh = if ($names.ContainsKey($zhLang)) { $names[$zhLang] } elseif ($names.ContainsKey($zhTw)) { $names[$zhTw] } else { "" }',
+      '  if ($en) { "$en`t$zh" }',
+      '}',
+    ].join('; ');
+    cachedSystemFonts = await new Promise<SystemFontInfo[]>((resolve) => {
       execFile(
         'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          'Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }',
-        ],
-        { timeout: 6000, maxBuffer: 2 * 1024 * 1024 },
+        ['-NoProfile', '-NonInteractive', '-Command', psCmd],
+        { timeout: 8000, maxBuffer: 4 * 1024 * 1024 },
         (err, stdout) => {
           if (err || !stdout) {
             resolve([]);
             return;
           }
-          const unique = Array.from(
-            new Set(
-              stdout
-                .split(/\r?\n/)
-                .map((s) => s.trim())
-                .filter(Boolean),
-            ),
-          ).sort((a, b) => a.localeCompare(b, 'zh-CN'));
-          resolve(unique);
+          const byFamily = new Map<string, SystemFontInfo>();
+          for (const line of stdout.split(/\r?\n/)) {
+            const parts = line.split('\t');
+            const family = (parts[0] ?? '').trim();
+            const zh = (parts[1] ?? '').trim();
+            if (!family || NON_UI_FONT_RE.test(family) || byFamily.has(family)) continue;
+            const displayName = zh || family;
+            const hasCjk = /[\u4e00-\u9fff]/.test(displayName) || KNOWN_CJK_FONT_RE.test(family);
+            byFamily.set(family, { family, displayName, hasCjk });
+          }
+          const sorted = Array.from(byFamily.values()).sort((a, b) =>
+            a.displayName.localeCompare(b.displayName, 'zh-CN'),
+          );
+          resolve(sorted);
         },
       );
     });

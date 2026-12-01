@@ -183,27 +183,73 @@ export function buildChartStyles(
   const gridColor =
     overrides?.gridColor ??
     (isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.06)');
-  const axisLineColor =
+  const sharedAxisLineColor =
     overrides?.axisLineColor ?? (isDark ? 'rgba(255, 255, 255, 0.08)' : '#dfe2e8');
-  const tickLineColor = isDark ? 'rgba(255, 255, 255, 0.09)' : '#cfd4dc';
-  const tickTextColor = overrides?.tickTextColor ?? (isDark ? '#707076' : '#6c727e');
+  const sharedTickLineColor = isDark ? 'rgba(255, 255, 255, 0.09)' : '#cfd4dc';
+  const sharedTickTextColor = overrides?.tickTextColor ?? (isDark ? '#707076' : '#6c727e');
+
+  const yAxisLineColor = overrides?.yAxisLineColor ?? sharedAxisLineColor;
+  const yAxisTickLineColor = overrides?.yAxisTickLineColor ?? sharedTickLineColor;
+  const yAxisTickTextColor = overrides?.yAxisTickTextColor ?? sharedTickTextColor;
+  const yAxisFont = overrides?.yAxisFont ?? monoFont;
+  const yAxisSize = overrides?.yAxisSize ?? axisFontSize;
+  const yAxisWeight = overrides?.yAxisWeight ?? 'normal';
+
+  const xAxisLineColor = overrides?.xAxisLineColor ?? sharedAxisLineColor;
+  const xAxisTickLineColor = overrides?.xAxisTickLineColor ?? sharedTickLineColor;
+  const xAxisTickTextColor = overrides?.xAxisTickTextColor ?? sharedTickTextColor;
+  const xAxisFont = overrides?.xAxisFont ?? monoFont;
+  const xAxisSize = overrides?.xAxisSize ?? axisFontSize;
+  const xAxisWeight = overrides?.xAxisWeight ?? 'normal';
+
+  const separatorColor = overrides?.separatorColor ?? sharedAxisLineColor;
   const noChangeColor = overrides?.noChangeColor ?? (isDark ? '#68686d' : '#8b919e');
   const defaultHighLow = isDark ? '#9c9ca0' : '#5a606d';
   const highColor = overrides?.highColor ?? defaultHighLow;
   const lowColor = overrides?.lowColor ?? defaultHighLow;
+  const highLowFont = overrides?.highLowFont ?? yAxisFont;
+  const highLowSize = overrides?.highLowSize ?? axisFontSize;
+
   const crosshairLineColor =
     overrides?.crosshairLineColor ?? (isDark ? '#525258' : '#9ca3af');
-  const crosshairTextBg =
+  const defaultCrosshairBg =
     overrides?.crosshairTextBg ??
     (settings.accentPreset === 'graphite'
       ? isDark
         ? '#2c2c30'
         : '#18181b'
       : accentHex);
-  const crosshairTextColor = overrides?.crosshairTextColor ?? '#ffffff';
-  const lastLineColor = overrides?.lastLineColor ?? null;
-  const lastTagBg = overrides?.lastTagBg ?? null;
+  const defaultCrosshairColor = overrides?.crosshairTextColor ?? '#ffffff';
+  const crosshairPriceBg = overrides?.crosshairPriceBg ?? defaultCrosshairBg;
+  const crosshairPriceColor = overrides?.crosshairPriceColor ?? defaultCrosshairColor;
+  const crosshairPriceFont = overrides?.crosshairPriceFont ?? yAxisFont;
+  const crosshairPriceSize = overrides?.crosshairPriceSize ?? yAxisSize;
+  const crosshairPriceWeight = overrides?.crosshairPriceWeight ?? 'normal';
+
+  const crosshairTimeBg = overrides?.crosshairTimeBg ?? defaultCrosshairBg;
+  const crosshairTimeColor = overrides?.crosshairTimeColor ?? defaultCrosshairColor;
+  const crosshairTimeFont = overrides?.crosshairTimeFont ?? xAxisFont;
+  const crosshairTimeSize = overrides?.crosshairTimeSize ?? xAxisSize;
+  const crosshairTimeWeight = overrides?.crosshairTimeWeight ?? 'normal';
+
+  const lastLineColor =
+    overrides?.lastLineMode === 'follow'
+      ? null
+      : (overrides?.lastLineColor ?? null);
+  const lastTagBg =
+    overrides?.lastTagMode === 'follow'
+      ? null
+      : (overrides?.lastTagBg ?? null);
   const lastTagTextColor = overrides?.lastTagTextColor ?? '#ffffff';
+  const lastTagBorderColor = overrides?.lastTagBorderColor ?? 'transparent';
+  const lastTagBorderSize = overrides?.lastTagBorderColor ? 1 : 0;
+  const lastPriceFont = overrides?.lastPriceFont ?? yAxisFont;
+  const lastPriceSize = overrides?.lastPriceSize ?? yAxisSize;
+  const lastPriceWeight = overrides?.lastPriceWeight ?? 'normal';
+  const lastTagRadius = overrides?.lastTagRadius ?? 3;
+  const lastTagPadX = overrides?.lastTagPadX ?? 5;
+  const lastTagPadY = overrides?.lastTagPadY ?? 2;
+
   const countdownBg =
     overrides?.countdownMode === 'custom' && overrides.countdownBg
       ? overrides.countdownBg
@@ -215,12 +261,21 @@ export function buildChartStyles(
       : 'transparent';
   const countdownBorderSize =
     overrides?.countdownMode === 'custom' && overrides.countdownBorderColor ? 1 : 0;
+  const countdownFont = overrides?.countdownFont ?? lastPriceFont;
+  const countdownSize = overrides?.countdownSize ?? lastPriceSize;
+  const countdownWeight = overrides?.countdownWeight ?? 'normal';
+  const countdownGap = Math.max(0, Math.min(8, overrides?.countdownGap ?? 0));
+  const countdownRadius = overrides?.countdownRadius ?? lastTagRadius;
+  const countdownPadY = overrides?.countdownPadY ?? 2;
+  const countdownJoined = countdownShown && countdownGap === 0;
+
   const tooltipTitleColor = isDark ? '#9c9ca0' : '#5a606d';
   const tooltipLegendColor = isDark ? '#ececed' : '#141518';
   const overlayColor = settings.drawingColor || accentHex;
   const overlayLineWidth = settings.drawingLineWidth || 1.5;
   const isLine = chartType === 'line';
   const isArea = chartType === 'area';
+  const lineChartColor = overrides?.lineColor ?? accentHex;
   const areaTrend = areaOptions?.trend ?? 'neutral';
   const areaColor =
     areaTrend === 'up'
@@ -269,7 +324,7 @@ export function buildChartStyles(
       area: isLine
         ? {
             lineSize: 1.5,
-            lineColor: accentHex,
+            lineColor: lineChartColor,
             value: 'close',
             smooth: false,
             backgroundColor: 'rgba(0, 0, 0, 0)',
@@ -300,15 +355,15 @@ export function buildChartStyles(
           show: settings.showHighLowMark && !isArea,
           color: highColor,
           textOffset: 4,
-          textSize: axisFontSize,
-          textFamily: monoFont,
+          textSize: highLowSize,
+          textFamily: highLowFont,
         },
         low: {
           show: settings.showHighLowMark && !isArea,
           color: lowColor,
           textOffset: 4,
-          textSize: axisFontSize,
-          textFamily: monoFont,
+          textSize: highLowSize,
+          textFamily: highLowFont,
         },
         last: {
           show: settings.showLastPriceLine,
@@ -324,39 +379,68 @@ export function buildChartStyles(
           },
           text: {
             show: settings.showLastPriceLine,
-            size: axisFontSize,
-            family: monoFont,
-            paddingLeft: 5,
-            paddingRight: 5,
-            // Joined with the countdown: square bottom corners, a 3px line gap split
-            // between the two rows, same outer padding as the lone tag.
-            paddingTop: 2,
-            paddingBottom: countdownShown ? 1.5 : 2,
-            borderRadius: countdownShown ? [3, 3, 0, 0] : 3,
+            size: lastPriceSize,
+            family: lastPriceFont,
+            weight: lastPriceWeight,
+            paddingLeft: lastTagPadX,
+            paddingRight: lastTagPadX,
+            paddingTop: lastTagPadY,
+            paddingBottom: countdownJoined ? Math.max(1, lastTagPadY - 0.5) : lastTagPadY,
+            borderStyle: 'solid',
+            borderDashedValue: [],
+            borderSize: lastTagBorderSize,
+            borderColor: lastTagBorderColor,
+            borderRadius: countdownJoined ? [lastTagRadius, lastTagRadius, 0, 0] : lastTagRadius,
             color: lastTagTextColor,
             backgroundColor: lastTagBg,
           },
-          // Under the price tag: time left in the bar while the market trades.
+          // Slot 0: optional transparent vertical gap spacer when countdownGap > 0.
+          // Slot 1: bar countdown under the price tag while the market trades.
           extendTexts: [
+            {
+              show:
+                settings.showLastPriceLine &&
+                settings.showBarCountdown !== false &&
+                countdownGap > 0,
+              position: 'below_price',
+              updateInterval: 0,
+              style: 'fill',
+              size: Math.max(1, countdownGap),
+              family: countdownFont,
+              weight: 'normal',
+              color: 'transparent',
+              backgroundColor: 'transparent',
+              borderStyle: 'solid',
+              borderDashedValue: [],
+              borderSize: 0,
+              borderColor: 'transparent',
+              borderRadius: 0,
+              paddingLeft: 0,
+              paddingRight: 0,
+              paddingTop: 0,
+              paddingBottom: 0,
+            },
             {
               show: settings.showLastPriceLine && settings.showBarCountdown !== false,
               position: 'below_price',
               updateInterval: 1000,
               style: 'fill',
-              size: axisFontSize,
-              family: monoFont,
-              weight: 'normal',
+              size: countdownSize,
+              family: countdownFont,
+              weight: countdownWeight,
               color: countdownTextColor,
               backgroundColor: countdownBg,
               borderStyle: 'solid',
               borderDashedValue: [],
               borderSize: countdownBorderSize,
               borderColor: countdownBorderColor,
-              borderRadius: [0, 0, 3, 3],
-              paddingLeft: 5,
-              paddingRight: 5,
-              paddingTop: 1.5,
-              paddingBottom: 2,
+              borderRadius: countdownJoined
+                ? [0, 0, countdownRadius, countdownRadius]
+                : countdownRadius,
+              paddingLeft: lastTagPadX,
+              paddingRight: lastTagPadX,
+              paddingTop: countdownJoined ? Math.max(1, countdownPadY - 0.5) : countdownPadY,
+              paddingBottom: countdownPadY,
             },
           ],
         },
@@ -411,19 +495,31 @@ export function buildChartStyles(
     },
     xAxis: {
       show: true,
-      axisLine: { show: true, color: axisLineColor, size: 1 },
-      tickLine: { show: true, color: tickLineColor, size: 1, length: 3 },
-      tickText: { show: true, color: tickTextColor, size: axisFontSize, family: monoFont },
+      axisLine: { show: true, color: xAxisLineColor, size: 1 },
+      tickLine: { show: true, color: xAxisTickLineColor, size: 1, length: 3 },
+      tickText: {
+        show: true,
+        color: xAxisTickTextColor,
+        size: xAxisSize,
+        family: xAxisFont,
+        weight: xAxisWeight,
+      },
     },
     yAxis: {
       show: true,
-      axisLine: { show: true, color: axisLineColor, size: 1 },
-      tickLine: { show: true, color: tickLineColor, size: 1, length: 3 },
-      tickText: { show: true, color: tickTextColor, size: axisFontSize, family: monoFont },
+      axisLine: { show: true, color: yAxisLineColor, size: 1 },
+      tickLine: { show: true, color: yAxisTickLineColor, size: 1, length: 3 },
+      tickText: {
+        show: true,
+        color: yAxisTickTextColor,
+        size: yAxisSize,
+        family: yAxisFont,
+        weight: yAxisWeight,
+      },
     },
     separator: {
       size: 1,
-      color: axisLineColor,
+      color: separatorColor,
       fill: true,
       activeBackgroundColor: hexToRgba(accentHex, 0.38),
     },
@@ -441,10 +537,11 @@ export function buildChartStyles(
         text: {
           show: true,
           style: 'fill',
-          color: crosshairTextColor,
-          size: axisFontSize,
-          family: monoFont,
-          backgroundColor: crosshairTextBg,
+          color: crosshairPriceColor,
+          size: crosshairPriceSize,
+          family: crosshairPriceFont,
+          weight: crosshairPriceWeight,
+          backgroundColor: crosshairPriceBg,
           borderRadius: 4,
           paddingLeft: 5,
           paddingRight: 5,
@@ -464,10 +561,11 @@ export function buildChartStyles(
         text: {
           show: true,
           style: 'fill',
-          color: crosshairTextColor,
-          size: axisFontSize,
-          family: monoFont,
-          backgroundColor: crosshairTextBg,
+          color: crosshairTimeColor,
+          size: crosshairTimeSize,
+          family: crosshairTimeFont,
+          weight: crosshairTimeWeight,
+          backgroundColor: crosshairTimeBg,
           borderRadius: 4,
           paddingLeft: 5,
           paddingRight: 5,
@@ -1000,6 +1098,10 @@ export interface AreaOverlayRuntimeConfig {
   resolvedTheme: 'dark' | 'light';
   axisFontSize?: number;
   fontFamily?: string;
+  vwapColor?: string;
+  baselineColor?: string;
+  highColor?: string;
+  lowColor?: string;
 }
 
 interface AreaOverlayRuntimeEntry extends AreaOverlayRuntimeConfig {
@@ -1095,9 +1197,9 @@ function ensureAreaOverlayIndicatorRegistered(): string {
         ) {
           const y = Math.round(rawY) + 0.5;
           ctx.save();
-          ctx.strokeStyle = isDark
-            ? 'rgba(161, 161, 170, 0.42)'
-            : 'rgba(100, 116, 139, 0.42)';
+          ctx.strokeStyle =
+            runtime.baselineColor ??
+            (isDark ? 'rgba(161, 161, 170, 0.42)' : 'rgba(100, 116, 139, 0.42)');
           ctx.lineWidth = 1;
           ctx.setLineDash([4, 4]);
           ctx.beginPath();
@@ -1138,7 +1240,9 @@ function ensureAreaOverlayIndicatorRegistered(): string {
       if (runtime.showVwap && runtime.vwap.length === dataList.length) {
         ctx.save();
         ctx.setLineDash([]);
-        ctx.strokeStyle = isDark ? 'rgba(245, 180, 65, 0.85)' : 'rgba(217, 119, 6, 0.85)';
+        ctx.strokeStyle =
+          runtime.vwapColor ??
+          (isDark ? 'rgba(245, 180, 65, 0.85)' : 'rgba(217, 119, 6, 0.85)');
         ctx.lineWidth = 1.3;
         ctx.beginPath();
         let started = false;
@@ -1183,13 +1287,15 @@ function ensureAreaOverlayIndicatorRegistered(): string {
             minIdx = i;
           }
         }
-        const markerColor = isDark ? '#9c9ca0' : '#5a606d';
+        const defaultMarkerColor = isDark ? '#9c9ca0' : '#5a606d';
         const drawExtremum = (idx: number, val: number, isHigh: boolean) => {
           const x = xAxis.convertToPixel(idx);
           const y = yAxis.convertToPixel(val);
           if (!Number.isFinite(x) || !Number.isFinite(y)) return;
           ctx.save();
-          ctx.fillStyle = markerColor;
+          ctx.fillStyle = isHigh
+            ? (runtime.highColor ?? defaultMarkerColor)
+            : (runtime.lowColor ?? defaultMarkerColor);
           ctx.beginPath();
           ctx.arc(x, y, 2.5, 0, Math.PI * 2);
           ctx.fill();
@@ -1262,6 +1368,10 @@ export function syncAreaChartOverlay(
     yAxisPosition: options.yAxisPosition,
     axisFontSize: options.axisFontSize,
     fontFamily: options.fontFamily,
+    vwapColor: options.vwapColor,
+    baselineColor: options.baselineColor,
+    highColor: options.highColor,
+    lowColor: options.lowColor,
   });
 
   const exists = chart.getIndicators({ id: AREA_OVERLAY_INDICATOR_ID }).length > 0;

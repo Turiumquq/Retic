@@ -1,8 +1,10 @@
 import { APP_FONT_STACK } from '../../shared/defaults.js';
 
 export type ThemeMode = 'dark' | 'light';
+export type FontWeightPreset = 'normal' | '500' | '600';
 
 export interface ThemeLabChartOverrides {
+  // Candle bars
   upColor?: string;
   downColor?: string;
   upBorderColor?: string;
@@ -10,31 +12,134 @@ export interface ThemeLabChartOverrides {
   upWickColor?: string;
   downWickColor?: string;
   noChangeColor?: string;
+
+  // Grid & separators & line/area
   gridColor?: string;
+  separatorColor?: string;
+  lineColor?: string;
+  areaVwapColor?: string;
+  areaBaselineColor?: string;
+
+  // Shared legacy axis fallbacks (backward compatible)
   axisLineColor?: string;
   tickTextColor?: string;
+
+  // Y-axis (price scale)
+  yAxisLineColor?: string;
+  yAxisTickLineColor?: string;
+  yAxisTickTextColor?: string;
+  yAxisFont?: string;
+  yAxisSize?: number;
+  yAxisWeight?: FontWeightPreset;
+
+  // X-axis (time scale)
+  xAxisLineColor?: string;
+  xAxisTickLineColor?: string;
+  xAxisTickTextColor?: string;
+  xAxisFont?: string;
+  xAxisSize?: number;
+  xAxisWeight?: FontWeightPreset;
+
+  // Crosshair lines & price/time pills
   crosshairLineColor?: string;
   crosshairTextBg?: string;
   crosshairTextColor?: string;
+  crosshairPriceBg?: string;
+  crosshairPriceColor?: string;
+  crosshairPriceFont?: string;
+  crosshairPriceSize?: number;
+  crosshairPriceWeight?: FontWeightPreset;
+  crosshairTimeBg?: string;
+  crosshairTimeColor?: string;
+  crosshairTimeFont?: string;
+  crosshairTimeSize?: number;
+  crosshairTimeWeight?: FontWeightPreset;
+
+  // High/Low canvas marks
   highColor?: string;
   lowColor?: string;
+  highLowFont?: string;
+  highLowSize?: number;
+
+  // Latest price line & pill box
+  lastLineMode?: 'follow' | 'custom';
   lastLineColor?: string;
+  lastTagMode?: 'follow' | 'custom';
   lastTagBg?: string;
   lastTagTextColor?: string;
+  lastTagBorderColor?: string;
+  lastTagRadius?: number;
+  lastTagPadX?: number;
+  lastTagPadY?: number;
+  lastPriceFont?: string;
+  lastPriceSize?: number;
+  lastPriceWeight?: FontWeightPreset;
+
+  // Bar countdown pill box
   countdownMode?: 'follow' | 'custom';
   countdownBg?: string;
   countdownTextColor?: string;
   countdownBorderColor?: string;
+  countdownGap?: number;
+  countdownRadius?: number;
+  countdownPadY?: number;
+  countdownFont?: string;
+  countdownSize?: number;
+  countdownWeight?: FontWeightPreset;
+
+  // Global chart font fallbacks
   fontFamily?: string;
   axisTextSize?: number;
 }
 
 export interface ThemeLabFontOverrides {
+  // Global UI & numeric stacks
   latinFont?: string;
   cjkFont?: string;
   numFont?: string;
   uiFontSize?: number;
   axisTextSize?: number;
+
+  // Granular axis & tag fonts / sizes / weights
+  yAxisFont?: string;
+  yAxisSize?: number;
+  yAxisWeight?: FontWeightPreset;
+
+  lastPriceFont?: string;
+  lastPriceSize?: number;
+  lastPriceWeight?: FontWeightPreset;
+
+  countdownFont?: string;
+  countdownSize?: number;
+  countdownWeight?: FontWeightPreset;
+
+  xAxisFont?: string;
+  xAxisSize?: number;
+  xAxisWeight?: FontWeightPreset;
+
+  crosshairPriceFont?: string;
+  crosshairPriceSize?: number;
+  crosshairPriceWeight?: FontWeightPreset;
+
+  crosshairTimeFont?: string;
+  crosshairTimeSize?: number;
+  crosshairTimeWeight?: FontWeightPreset;
+
+  highLowFont?: string;
+  highLowSize?: number;
+
+  extremeTagFont?: string;
+  extremeTagSize?: number;
+  extremeTagWeight?: FontWeightPreset;
+
+  statusbarFont?: string;
+  statusbarSize?: number;
+
+  replayBarFont?: string;
+  hudFont?: string;
+
+  fundFont?: string;
+  fundNumFont?: string;
 }
 
 export interface ThemeLabThemeLayer {
@@ -61,22 +166,28 @@ export interface ThemeLabExportPayload {
 const STORAGE_KEY = 'antitrade.themeLab.v1';
 
 const MANAGED_CSS_VARS = [
+  // Core UI surfaces & text
   '--bg-shell',
   '--bg-titlebar',
   '--bg-surface',
   '--bg-surface-2',
   '--bg-elevated',
   '--bg-input',
+  '--bg-subtle',
   '--bg-hover',
   '--bg-active-row',
+  '--bg-footer',
   '--border-subtle',
+  '--border-row',
   '--border-strong',
   '--text-primary',
   '--text-secondary',
   '--text-muted',
   '--icon-fg',
+  '--scrollbar-thumb',
   '--accent',
   '--accent-hover',
+  '--accent-fg',
   '--accent-soft',
   '--accent-text',
   '--accent-border',
@@ -84,15 +195,62 @@ const MANAGED_CSS_VARS = [
   '--up-soft',
   '--down-color',
   '--down-soft',
+
+  // Chart canvas, HUD, hover card, watermark
   '--chart-bg',
+  '--bg-hud',
+  '--bg-hud-hover',
+  '--hud-font',
+  '--tooltip-bg',
+  '--tooltip-border',
+  '--watermark-color',
+  '--watermark-opacity',
+
+  // Bottom status bar (below time axis)
+  '--statusbar-bg',
+  '--statusbar-border',
+  '--statusbar-fg',
+  '--statusbar-active-bg',
+  '--statusbar-active-fg',
+  '--statusbar-font',
+  '--statusbar-font-size',
+
+  // Replay bar
   '--replay-bar-bg',
   '--replay-bar-border',
   '--replay-bar-fg',
   '--replay-bar-muted',
   '--replay-cursor-color',
+  '--replay-bar-font',
+
+  // Price axis extreme tags
   '--extreme-tag-bg',
   '--extreme-tag-color',
   '--extreme-tag-border',
+  '--extreme-tag-font',
+  '--extreme-tag-size',
+  '--extreme-tag-weight',
+
+  // Company / fundamentals panel
+  '--fund-drawer-bg',
+  '--fund-card-bg',
+  '--fund-card-hover-bg',
+  '--fund-card-border',
+  '--bento-spotlight',
+  '--amber',
+  '--market-blue',
+  '--seg-0',
+  '--seg-1',
+  '--seg-2',
+  '--seg-3',
+  '--seg-4',
+  '--seg-5',
+  '--seg-6',
+  '--seg-7',
+  '--fund-font',
+  '--fund-num-font',
+
+  // Global typography
   '--font-cjk',
   '--font-sans',
   '--font-mono',
@@ -152,6 +310,17 @@ function sanitizeRecord(raw: unknown): Record<string, string> {
   return out;
 }
 
+function parseWeight(v: unknown): FontWeightPreset | undefined {
+  return v === 'normal' || v === '500' || v === '600' ? v : undefined;
+}
+
+function parseNum(v: unknown, min: number, max: number): number | undefined {
+  if (typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max) {
+    return v;
+  }
+  return undefined;
+}
+
 function sanitizeChartOverrides(raw: unknown): ThemeLabChartOverrides {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const src = raw as Record<string, unknown>;
@@ -165,19 +334,41 @@ function sanitizeChartOverrides(raw: unknown): ThemeLabChartOverrides {
     'downWickColor',
     'noChangeColor',
     'gridColor',
+    'separatorColor',
+    'lineColor',
+    'areaVwapColor',
+    'areaBaselineColor',
     'axisLineColor',
     'tickTextColor',
+    'yAxisLineColor',
+    'yAxisTickLineColor',
+    'yAxisTickTextColor',
+    'yAxisFont',
+    'xAxisLineColor',
+    'xAxisTickLineColor',
+    'xAxisTickTextColor',
+    'xAxisFont',
     'crosshairLineColor',
     'crosshairTextBg',
     'crosshairTextColor',
+    'crosshairPriceBg',
+    'crosshairPriceColor',
+    'crosshairPriceFont',
+    'crosshairTimeBg',
+    'crosshairTimeColor',
+    'crosshairTimeFont',
     'highColor',
     'lowColor',
+    'highLowFont',
     'lastLineColor',
     'lastTagBg',
     'lastTagTextColor',
+    'lastTagBorderColor',
+    'lastPriceFont',
     'countdownBg',
     'countdownTextColor',
     'countdownBorderColor',
+    'countdownFont',
     'fontFamily',
   ];
   for (const key of strKeys) {
@@ -186,17 +377,50 @@ function sanitizeChartOverrides(raw: unknown): ThemeLabChartOverrides {
       (out as Record<string, unknown>)[key] = v.trim();
     }
   }
+  if (src.lastLineMode === 'follow' || src.lastLineMode === 'custom') {
+    out.lastLineMode = src.lastLineMode;
+  }
+  if (src.lastTagMode === 'follow' || src.lastTagMode === 'custom') {
+    out.lastTagMode = src.lastTagMode;
+  }
   if (src.countdownMode === 'follow' || src.countdownMode === 'custom') {
     out.countdownMode = src.countdownMode;
   }
-  if (
-    typeof src.axisTextSize === 'number' &&
-    Number.isFinite(src.axisTextSize) &&
-    src.axisTextSize >= 10 &&
-    src.axisTextSize <= 16
-  ) {
-    out.axisTextSize = src.axisTextSize;
+
+  const numFields: Array<[keyof ThemeLabChartOverrides, number, number]> = [
+    ['axisTextSize', 10, 16],
+    ['yAxisSize', 10, 16],
+    ['xAxisSize', 10, 16],
+    ['lastPriceSize', 10, 16],
+    ['countdownSize', 10, 16],
+    ['crosshairPriceSize', 10, 16],
+    ['crosshairTimeSize', 10, 16],
+    ['highLowSize', 10, 16],
+    ['lastTagRadius', 0, 8],
+    ['lastTagPadX', 2, 12],
+    ['lastTagPadY', 0, 8],
+    ['countdownGap', 0, 8],
+    ['countdownRadius', 0, 8],
+    ['countdownPadY', 0, 8],
+  ];
+  for (const [k, min, max] of numFields) {
+    const n = parseNum(src[k], min, max);
+    if (n !== undefined) (out as Record<string, unknown>)[k] = n;
   }
+
+  const weightFields: Array<keyof ThemeLabChartOverrides> = [
+    'yAxisWeight',
+    'xAxisWeight',
+    'lastPriceWeight',
+    'countdownWeight',
+    'crosshairPriceWeight',
+    'crosshairTimeWeight',
+  ];
+  for (const k of weightFields) {
+    const w = parseWeight(src[k]);
+    if (w) (out as Record<string, unknown>)[k] = w;
+  }
+
   return out;
 }
 
@@ -204,31 +428,63 @@ function sanitizeFontOverrides(raw: unknown): ThemeLabFontOverrides {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const src = raw as Record<string, unknown>;
   const out: ThemeLabFontOverrides = {};
-  if (typeof src.latinFont === 'string' && src.latinFont.trim()) {
-    out.latinFont = src.latinFont.trim();
+  const strFields: Array<keyof ThemeLabFontOverrides> = [
+    'latinFont',
+    'cjkFont',
+    'numFont',
+    'yAxisFont',
+    'lastPriceFont',
+    'countdownFont',
+    'xAxisFont',
+    'crosshairPriceFont',
+    'crosshairTimeFont',
+    'highLowFont',
+    'extremeTagFont',
+    'statusbarFont',
+    'replayBarFont',
+    'hudFont',
+    'fundFont',
+    'fundNumFont',
+  ];
+  for (const key of strFields) {
+    const v = src[key];
+    if (typeof v === 'string' && v.trim()) {
+      (out as Record<string, unknown>)[key] = v.trim();
+    }
   }
-  if (typeof src.cjkFont === 'string' && src.cjkFont.trim()) {
-    out.cjkFont = src.cjkFont.trim();
+
+  const numFields: Array<[keyof ThemeLabFontOverrides, number, number]> = [
+    ['uiFontSize', 11, 15],
+    ['axisTextSize', 10, 16],
+    ['yAxisSize', 10, 16],
+    ['lastPriceSize', 10, 16],
+    ['countdownSize', 10, 16],
+    ['xAxisSize', 10, 16],
+    ['crosshairPriceSize', 10, 16],
+    ['crosshairTimeSize', 10, 16],
+    ['highLowSize', 10, 16],
+    ['extremeTagSize', 10, 16],
+    ['statusbarSize', 10, 15],
+  ];
+  for (const [k, min, max] of numFields) {
+    const n = parseNum(src[k], min, max);
+    if (n !== undefined) (out as Record<string, unknown>)[k] = n;
   }
-  if (typeof src.numFont === 'string' && src.numFont.trim()) {
-    out.numFont = src.numFont.trim();
+
+  const weightFields: Array<keyof ThemeLabFontOverrides> = [
+    'yAxisWeight',
+    'lastPriceWeight',
+    'countdownWeight',
+    'xAxisWeight',
+    'crosshairPriceWeight',
+    'crosshairTimeWeight',
+    'extremeTagWeight',
+  ];
+  for (const k of weightFields) {
+    const w = parseWeight(src[k]);
+    if (w) (out as Record<string, unknown>)[k] = w;
   }
-  if (
-    typeof src.uiFontSize === 'number' &&
-    Number.isFinite(src.uiFontSize) &&
-    src.uiFontSize >= 11 &&
-    src.uiFontSize <= 15
-  ) {
-    out.uiFontSize = src.uiFontSize;
-  }
-  if (
-    typeof src.axisTextSize === 'number' &&
-    Number.isFinite(src.axisTextSize) &&
-    src.axisTextSize >= 11 &&
-    src.axisTextSize <= 14
-  ) {
-    out.axisTextSize = src.axisTextSize;
-  }
+
   return out;
 }
 
@@ -292,7 +548,7 @@ export function saveThemeLabState(next: ThemeLabState): void {
   }
 }
 
-function quoteFontName(name: string): string {
+export function quoteFontName(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) return '';
   if (
@@ -304,6 +560,11 @@ function quoteFontName(name: string): string {
     return trimmed;
   }
   return `'${trimmed.replace(/'/g, "\\'")}'`;
+}
+
+export function buildSingleFontStack(primary: string | undefined, fallback: string): string | undefined {
+  if (!primary || !primary.trim()) return undefined;
+  return `${quoteFontName(primary)}, ${fallback}`;
 }
 
 export function buildFontStacks(fonts: ThemeLabFontOverrides): {
@@ -377,6 +638,8 @@ export function applyThemeLabToDocument(
   }
 
   const stacks = buildFontStacks(state.fonts);
+  const baseSans = stacks.sans ?? APP_FONT_STACK.sans;
+  const baseMono = stacks.mono ?? APP_FONT_STACK.num;
   if (stacks.cjk) toApply.set('--font-cjk', stacks.cjk);
   if (stacks.sans) toApply.set('--font-sans', stacks.sans);
   if (stacks.mono) toApply.set('--font-mono', stacks.mono);
@@ -393,6 +656,27 @@ export function applyThemeLabToDocument(
     toApply.set('--axis-font-size', `${state.fonts.axisTextSize}px`);
   }
 
+  // Granular CSS typography overrides
+  const extremeFont = buildSingleFontStack(state.fonts.extremeTagFont, baseMono);
+  if (extremeFont) toApply.set('--extreme-tag-font', extremeFont);
+  if (state.fonts.extremeTagSize) toApply.set('--extreme-tag-size', `${state.fonts.extremeTagSize}px`);
+  if (state.fonts.extremeTagWeight) toApply.set('--extreme-tag-weight', state.fonts.extremeTagWeight);
+
+  const statusbarFont = buildSingleFontStack(state.fonts.statusbarFont, baseMono);
+  if (statusbarFont) toApply.set('--statusbar-font', statusbarFont);
+  if (state.fonts.statusbarSize) toApply.set('--statusbar-font-size', `${state.fonts.statusbarSize}px`);
+
+  const replayBarFont = buildSingleFontStack(state.fonts.replayBarFont, baseSans);
+  if (replayBarFont) toApply.set('--replay-bar-font', replayBarFont);
+
+  const hudFont = buildSingleFontStack(state.fonts.hudFont, baseMono);
+  if (hudFont) toApply.set('--hud-font', hudFont);
+
+  const fundFont = buildSingleFontStack(state.fonts.fundFont, baseSans);
+  if (fundFont) toApply.set('--fund-font', fundFont);
+  const fundNumFont = buildSingleFontStack(state.fonts.fundNumFont, baseMono);
+  if (fundNumFont) toApply.set('--fund-num-font', fundNumFont);
+
   for (const key of MANAGED_CSS_VARS) {
     const val = toApply.get(key);
     if (val !== undefined) {
@@ -405,7 +689,7 @@ export function applyThemeLabToDocument(
 
 /**
  * Resolves effective K-line chart overrides for `buildChartStyles`, cascading
- * UI `--up-color` / `--down-color` and font overrides when chart-specific
+ * UI `--up-color` / `--down-color` and granular font overrides when chart-specific
  * overrides are not separately specified.
  */
 export function resolveActiveChartOverrides(
@@ -423,11 +707,77 @@ export function resolveActiveChartOverrides(
   }
 
   const stacks = buildFontStacks(state.fonts);
+  const baseChartFont = out.fontFamily ?? stacks.chartFont ?? APP_FONT_STACK.num;
   if (!out.fontFamily && stacks.chartFont) {
     out.fontFamily = stacks.chartFont;
   }
   if (out.axisTextSize === undefined && state.fonts.axisTextSize !== undefined) {
     out.axisTextSize = state.fonts.axisTextSize;
+  }
+
+  // Cascade granular font / size / weight from `state.fonts` into chart overrides
+  const applyFont = (
+    chartKey: keyof ThemeLabChartOverrides,
+    fontVal: string | undefined,
+    fallback: string,
+  ) => {
+    const existing = out[chartKey] as string | undefined;
+    if (existing) {
+      (out as Record<string, unknown>)[chartKey] = buildSingleFontStack(existing, fallback) ?? existing;
+    } else if (fontVal) {
+      (out as Record<string, unknown>)[chartKey] = buildSingleFontStack(fontVal, fallback);
+    }
+  };
+
+  applyFont('yAxisFont', state.fonts.yAxisFont, baseChartFont);
+  const yFallback = out.yAxisFont ?? baseChartFont;
+  applyFont('lastPriceFont', state.fonts.lastPriceFont, yFallback);
+  const lastFallback = out.lastPriceFont ?? yFallback;
+  applyFont('countdownFont', state.fonts.countdownFont, lastFallback);
+  applyFont('xAxisFont', state.fonts.xAxisFont, baseChartFont);
+  const xFallback = out.xAxisFont ?? baseChartFont;
+  applyFont('crosshairPriceFont', state.fonts.crosshairPriceFont, yFallback);
+  applyFont('crosshairTimeFont', state.fonts.crosshairTimeFont, xFallback);
+  applyFont('highLowFont', state.fonts.highLowFont, yFallback);
+
+  if (out.yAxisSize === undefined && state.fonts.yAxisSize !== undefined) {
+    out.yAxisSize = state.fonts.yAxisSize;
+  }
+  if (out.yAxisWeight === undefined && state.fonts.yAxisWeight !== undefined) {
+    out.yAxisWeight = state.fonts.yAxisWeight;
+  }
+  if (out.lastPriceSize === undefined && state.fonts.lastPriceSize !== undefined) {
+    out.lastPriceSize = state.fonts.lastPriceSize;
+  }
+  if (out.lastPriceWeight === undefined && state.fonts.lastPriceWeight !== undefined) {
+    out.lastPriceWeight = state.fonts.lastPriceWeight;
+  }
+  if (out.countdownSize === undefined && state.fonts.countdownSize !== undefined) {
+    out.countdownSize = state.fonts.countdownSize;
+  }
+  if (out.countdownWeight === undefined && state.fonts.countdownWeight !== undefined) {
+    out.countdownWeight = state.fonts.countdownWeight;
+  }
+  if (out.xAxisSize === undefined && state.fonts.xAxisSize !== undefined) {
+    out.xAxisSize = state.fonts.xAxisSize;
+  }
+  if (out.xAxisWeight === undefined && state.fonts.xAxisWeight !== undefined) {
+    out.xAxisWeight = state.fonts.xAxisWeight;
+  }
+  if (out.crosshairPriceSize === undefined && state.fonts.crosshairPriceSize !== undefined) {
+    out.crosshairPriceSize = state.fonts.crosshairPriceSize;
+  }
+  if (out.crosshairPriceWeight === undefined && state.fonts.crosshairPriceWeight !== undefined) {
+    out.crosshairPriceWeight = state.fonts.crosshairPriceWeight;
+  }
+  if (out.crosshairTimeSize === undefined && state.fonts.crosshairTimeSize !== undefined) {
+    out.crosshairTimeSize = state.fonts.crosshairTimeSize;
+  }
+  if (out.crosshairTimeWeight === undefined && state.fonts.crosshairTimeWeight !== undefined) {
+    out.crosshairTimeWeight = state.fonts.crosshairTimeWeight;
+  }
+  if (out.highLowSize === undefined && state.fonts.highLowSize !== undefined) {
+    out.highLowSize = state.fonts.highLowSize;
   }
 
   return Object.keys(out).length > 0 ? out : undefined;

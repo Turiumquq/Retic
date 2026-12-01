@@ -98,4 +98,69 @@ describe('Theme Lab Utilities', () => {
     assert.equal(resolveUiFontScale(14).sm, '14px');
     assert.ok(parseFloat(resolveUiFontScale(13).sm) > parseFloat(resolveUiFontScale(12).sm));
   });
+
+  it('cascades granular axis, last-price, countdown, time-axis, and company overrides cleanly', () => {
+    const state = sanitizeThemeLabState({
+      dark: {
+        css: {
+          '--fund-card-bg': '#17171a',
+          '--seg-0': '#2563eb',
+          '--statusbar-bg': '#101012',
+        },
+        chart: {
+          yAxisTickTextColor: '#a1a1aa',
+          xAxisTickTextColor: '#888890',
+          lastLineMode: 'custom',
+          lastLineColor: '#fbbf24',
+          lastTagMode: 'custom',
+          lastTagBg: '#1d4ed8',
+          lastTagRadius: 4,
+          lastTagPadX: 7,
+          countdownMode: 'custom',
+          countdownBg: '#18181b',
+          countdownGap: 3,
+          crosshairTimeBg: '#3f3f46',
+          areaVwapColor: '#f59e0b',
+        },
+      },
+      light: { css: {}, chart: {} },
+      fonts: {
+        numFont: 'Cascadia Mono',
+        yAxisFont: 'Consolas',
+        yAxisSize: 12,
+        yAxisWeight: '500',
+        countdownFont: 'Ubuntu Mono',
+        countdownSize: 11,
+        countdownWeight: '600',
+        xAxisFont: 'Segoe UI',
+        xAxisSize: 11,
+        xAxisWeight: '500',
+        fundFont: 'MiSans',
+        fundNumFont: 'Cascadia Mono',
+      },
+    });
+
+    const chart = resolveActiveChartOverrides(state, 'dark');
+    assert.ok(chart);
+    assert.equal(chart.yAxisTickTextColor, '#a1a1aa');
+    assert.equal(chart.xAxisTickTextColor, '#888890');
+    assert.equal(chart.countdownGap, 3);
+    assert.equal(chart.lastTagRadius, 4);
+    assert.equal(chart.lastTagPadX, 7);
+    assert.ok(chart.yAxisFont?.startsWith("'Consolas'"));
+    assert.equal(chart.yAxisSize, 12);
+    assert.equal(chart.yAxisWeight, '500');
+    assert.ok(chart.countdownFont?.startsWith("'Ubuntu Mono'"));
+    assert.equal(chart.countdownSize, 11);
+    assert.equal(chart.countdownWeight, '600');
+    assert.ok(chart.xAxisFont?.startsWith("'Segoe UI'"));
+    assert.equal(chart.xAxisWeight, '500');
+
+    const json = buildThemeLabExportJson(state, {
+      activeTheme: 'dark',
+      colorScheme: 'cn',
+      accentPreset: 'graphite',
+    });
+    assert.deepEqual(parseThemeLabImportJson(json), state);
+  });
 });
