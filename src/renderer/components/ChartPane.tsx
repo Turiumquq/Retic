@@ -505,7 +505,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     }
     const lastIdx = list.length - 1;
     const last = list[lastIdx];
-    const prev = list.length > 1 ? list[lastIdx - 1] : last;
+    const prevClose = list.length > 1 ? list[lastIdx - 1].close : last.open;
     setHudBar({
       dataIndex: lastIdx,
       timestamp: last.timestamp,
@@ -515,7 +515,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       close: last.close,
       volume: last.volume ?? 0,
       turnover: last.turnover,
-      prevClose: prev.close,
+      prevClose,
     });
   };
 
@@ -1896,15 +1896,26 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const barPct =
+  const barDiffRaw = hudBar ? hudBar.close - hudBar.prevClose : 0;
+  const barDiff =
+    Math.abs(barDiffRaw) < Math.pow(10, -effectivePrecision) * 0.5 ? 0 : barDiffRaw;
+  const barPctRaw =
     hudBar && hudBar.prevClose > 0
       ? ((hudBar.close - hudBar.prevClose) / hudBar.prevClose) * 100
       : 0;
+  const barPct = Math.abs(barPctRaw) < 0.005 ? 0 : barPctRaw;
   const barColor = !hudBar
     ? 'var(--text-secondary)'
     : hudBar.close >= hudBar.open
       ? 'var(--up-color)'
       : 'var(--down-color)';
+  const barChangeColor = !hudBar
+    ? 'var(--text-secondary)'
+    : barDiffRaw > 0
+      ? 'var(--up-color)'
+      : barDiffRaw < 0
+        ? 'var(--down-color)'
+        : 'var(--text-secondary)';
 
   const selectedSnapshot =
     chartRef.current && selectedOverlayId
@@ -2448,9 +2459,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                     <span>
                       收 <span style={{ color: barColor }}>{hudBar.close.toFixed(effectivePrecision)}</span>
                     </span>
-                    <span style={{ color: barColor, fontWeight: 600 }}>
-                      {barPct >= 0 ? '+' : ''}
-                      {barPct.toFixed(2)}%
+                    <span style={{ color: barChangeColor, fontWeight: 600 }}>
+                      {barDiff >= 0 ? '+' : ''}
+                      {barDiff.toFixed(effectivePrecision)} ({barPct >= 0 ? '+' : ''}
+                      {barPct.toFixed(2)}%)
                     </span>
                     <span style={{ color: 'var(--text-muted)' }}>
                       量 {formatVolumeCompact(hudBar.volume)}
