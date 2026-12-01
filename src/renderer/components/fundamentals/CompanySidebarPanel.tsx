@@ -152,11 +152,15 @@ export const CompanySidebarPanel: React.FC = () => {
               <div className="fund-compact-company-top">
                 <SymbolIcon instrument={activeInst} size={32} />
                 <div className="fund-compact-company-meta">
-                  <div className="fund-compact-name" data-tip={data.profile.name} data-tip-overflow>
-                    {data.profile.name}
+                  <div
+                    className="fund-compact-name"
+                    data-tip={activeInst.name || data.profile.name}
+                    data-tip-overflow
+                  >
+                    {activeInst.name || data.profile.name}
                   </div>
                   <div className="fund-compact-sub mono">
-                    <span>{data.secucode}</span>
+                    <span>{activeInst.symbol}</span>
                     {data.profile.exchange && <span>· {data.profile.exchange}</span>}
                   </div>
                 </div>
@@ -340,6 +344,7 @@ export const CompanySidebarPanel: React.FC = () => {
       <MetricTrendModal
         open={trendMetric !== null}
         initialMetric={trendMetric ?? 'revenue'}
+        instrument={activeInst}
         fundamentals={data}
         unitMode={unitMode}
         onClose={() => setTrendMetric(null)}

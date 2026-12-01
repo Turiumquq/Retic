@@ -18,13 +18,14 @@ export const CompanyProfileCard: React.FC<CompanyProfileCardProps> = ({
   fastFade = false,
   onRetry,
 }) => {
-  const { profile, secucode, moduleErrors } = fundamentals;
+  const { profile, moduleErrors } = fundamentals;
+  const displayName = instrument.name || profile.name;
   const concepts = (profile.concepts ?? []).slice(0, 6);
 
   return (
     <BentoCard
       title="公司概况"
-      periodTag={secucode}
+      periodTag={instrument.symbol}
       accentTone="blue"
       hero
       staggerIndex={staggerIndex}
@@ -37,8 +38,8 @@ export const CompanyProfileCard: React.FC<CompanyProfileCardProps> = ({
         <div className="fund-profile-head">
           <SymbolIcon instrument={instrument} size={42} />
           <div className="fund-profile-names">
-            <div className="fund-profile-cn" data-tip={profile.name} data-tip-overflow>
-              {profile.name}
+            <div className="fund-profile-cn" data-tip={displayName} data-tip-overflow>
+              {displayName}
             </div>
             {profile.enName && (
               <div className="fund-profile-en" data-tip={profile.enName} data-tip-overflow>

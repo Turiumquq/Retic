@@ -147,10 +147,12 @@ export const FundamentalsDrawer: React.FC = () => {
         <header className="fund-drawer-header">
           <div className="fund-drawer-title-group">
             <SymbolIcon instrument={activeInst} size={22} />
-            <span className="fund-drawer-name">{data?.profile.name ?? activeInst.name}</span>
-            <span className="fund-drawer-code mono">
-              {data?.secucode ?? activeInst.symbol}
+            <span className="fund-drawer-name">
+              {activeInst.name || data?.profile.name}
             </span>
+            {activeInst.name !== activeInst.symbol && (
+              <span className="fund-drawer-code mono">{activeInst.symbol}</span>
+            )}
             {data?.profile.industry && (
               <span className="fund-drawer-industry">{data.profile.industry}</span>
             )}
@@ -409,6 +411,7 @@ export const FundamentalsDrawer: React.FC = () => {
         <MetricTrendModal
           open={trendMetric !== null}
           initialMetric={trendMetric ?? 'revenue'}
+          instrument={activeInst}
           fundamentals={data}
           unitMode={unitMode}
           onClose={() => setTrendMetric(null)}

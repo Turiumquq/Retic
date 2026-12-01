@@ -6269,12 +6269,17 @@ html[data-motion='reduced'] .fund-seg-thumb {
 }
 
 .fund-trend-company-chip {
-  font-size: var(--ui-font-xs);
-  padding: 2px 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  font-size: var(--ui-font-sm);
+  font-weight: 500;
+  padding: 0 7px 0 4px;
   border-radius: var(--radius-pill);
   background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
+  color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

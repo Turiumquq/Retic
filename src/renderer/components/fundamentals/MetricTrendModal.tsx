@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDownRight, ArrowUpRight, X } from 'lucide-react';
-import type { CompanyFundamentals, EarningsForecastPeriod } from '../../../shared/types.js';
+import type { CompanyFundamentals, EarningsForecastPeriod, Instrument } from '../../../shared/types.js';
 import {
   buildSmoothLinePath,
   estimateSvgTextWidth,
@@ -13,7 +13,10 @@ import {
   selectNonOverlappingValueLabels,
   type LabelBox,
 } from '../../../shared/fundamentalsUtils.js';
+import { resolveInstrumentLabel } from '../../../shared/tabUtils.js';
+import { useAppStore } from '../../store/useAppStore.js';
 import { useBackdropDismiss } from '../../utils/useDismiss.js';
+import { SymbolIcon } from '../SymbolIcon.js';
 import { AnimatedNumber } from './AnimatedNumber.js';
 import type { BentoAccentTone } from './BentoCard.js';
 import { SegmentedControl } from './SegmentedControl.js';
@@ -105,6 +108,7 @@ const METRIC_CONFIGS: MetricConfig[] = [
 interface MetricTrendModalProps {
   open: boolean;
   initialMetric: KpiMetricKey;
+  instrument: Instrument;
   fundamentals: CompanyFundamentals;
   unitMode: 'cn' | 'intl';
   onClose: () => void;
@@ -113,11 +117,14 @@ interface MetricTrendModalProps {
 export const MetricTrendModal: React.FC<MetricTrendModalProps> = ({
   open,
   initialMetric,
+  instrument,
   fundamentals,
   unitMode,
   onClose,
 }) => {
   const backdropDismiss = useBackdropDismiss();
+  const watchlistLabelMode = useAppStore((s) => s.uiState.watchlistLabelMode ?? 'smart');
+  const companyChipLabel = resolveInstrumentLabel(instrument, watchlistLabelMode);
   const reduced = useReducedMotion();
   const uid = useId().replace(/:/g, '');
   const gradId = `trend-area-${uid}`;
@@ -610,7 +617,7 @@ export const MetricTrendModal: React.FC<MetricTrendModalProps> = ({
       {...backdropDismiss(onClose)}
       role="dialog"
       aria-modal="true"
-      aria-label={`${fundamentals.profile.name} ${activeCfg.label} 多期趋势`}
+      aria-label={`${companyChipLabel} ${activeCfg.label} 多期趋势`}
     >
       <div
         className="modal-card fund-trend-modal"
@@ -625,8 +632,11 @@ export const MetricTrendModal: React.FC<MetricTrendModalProps> = ({
           <div className="fund-trend-title-group">
             <span className={`bento-marker tone-${activeCfg.accentTone}`} aria-hidden="true" />
             <span className="fund-trend-title">{activeCfg.label}</span>
-            <span className="fund-trend-company-chip mono">
-              {fundamentals.profile.name} · {fundamentals.secucode}
+            <span className="fund-trend-company-chip">
+              <SymbolIcon instrument={instrument} size={15} />
+              <span className={companyChipLabel === instrument.symbol ? 'mono' : ''}>
+                {companyChipLabel}
+              </span>
             </span>
           </div>
 
