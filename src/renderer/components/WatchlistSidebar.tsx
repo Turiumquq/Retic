@@ -44,6 +44,11 @@ import {
   WATCHLIST_FLAG_COLORS,
 } from '../../shared/defaults.js';
 import { resolveInstrumentLabel, splitCryptoPair } from '../../shared/tabUtils.js';
+import { getMarketStatusInfo } from '../../shared/marketHours.js';
+import {
+  getInstrumentCurrency,
+  isVolumeComparisonCompatible,
+} from '../../shared/symbolAnalytics.js';
 import type {
   ExtendedSessionKind,
   Instrument,
@@ -72,6 +77,11 @@ import { WatchlistItemModal } from './WatchlistItemModal.js';
 import { SegmentedControl } from './fundamentals/SegmentedControl.js';
 import { CompanySidebarPanel } from './fundamentals/CompanySidebarPanel.js';
 import { OrderBookSidebarPanel } from './orderbook/OrderBookSidebarPanel.js';
+import {
+  SymbolPerformanceAndSeasonality,
+  VolumeComparisonBar,
+  useSymbolDailyAnalytics,
+} from './SymbolDetailsAnalytics.js';
 
 const EXT_SESSION_META: Record<
   ExtendedSessionKind,
@@ -303,6 +313,17 @@ export const WatchlistSidebar: React.FC = () => {
   const activeInst = activeSlot.instrument;
   const activeMeta = watchlistMeta[activeInst.id];
   const activeInWatchlist = collectionInstruments.some((w) => w.id === activeInst.id);
+  const activeQuoteForHook = quotes[activeInst.id];
+  const [statusClock, setStatusClock] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setStatusClock(Date.now()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  const { analytics: dailyAnalytics, loading: dailyAnalyticsLoading } = useSymbolDailyAnalytics(
+    activeInst,
+    activeQuoteForHook?.price,
+    Boolean(uiState.watchlistOpen && sidebarTab === 'watchlist' && !uiState.watchlistDetailsCollapsed),
+  );
 
   const filterActive = flagFilter !== 'ALL' || filterQuery.trim().length > 0;
 
@@ -436,7 +457,7 @@ export const WatchlistSidebar: React.FC = () => {
 
     const onMove = (mv: MouseEvent) => {
       const sidebarH = sidebarRef.current?.clientHeight ?? window.innerHeight - 100;
-      const maxH = Math.max(220, Math.min(460, Math.floor(sidebarH - 180)));
+      const maxH = Math.max(240, Math.floor(sidebarH - 140));
       const next = Math.round(Math.max(84, Math.min(maxH, startH + (startY - mv.clientY))));
       detailsHRef.current = next;
       setResizingDetailsH(next);
@@ -907,6 +928,18 @@ export const WatchlistSidebar: React.FC = () => {
       : extChgRaw < 0
         ? 'var(--down-soft)'
         : 'var(--bg-subtle)';
+  const activeCurrency = getInstrumentCurrency(activeInst);
+  const rawMarketStatus = getMarketStatusInfo(activeInst, statusClock);
+  const displayMarketStatus =
+    rawMarketStatus &&
+    activeExtQuote &&
+    (rawMarketStatus.kind === 'pre' ||
+      rawMarketStatus.kind === 'post' ||
+      rawMarketStatus.kind === 'overnight')
+      ? { kind: 'closed' as const, label: '盘中已收盘' }
+      : rawMarketStatus;
+  const activeVol = activeQuote?.volume ?? 0;
+  const hasVolCompare = isVolumeComparisonCompatible(activeVol, dailyAnalytics?.avgVolume30);
 
   return (
     <aside
@@ -1510,7 +1543,7 @@ export const WatchlistSidebar: React.FC = () => {
       {/* Collapsible & Resizable Bottom Symbol Details Strip */}
       <div
         ref={detailsCardRef}
-        className={`symbol-details-card ${!uiState.watchlistDetailsCollapsed && (resizingDetailsH ?? uiState.watchlistDetailsHeight) ? 'has-custom-height' : ''}`}
+        className={`symbol-details-card ${uiState.watchlistDetailsCollapsed ? 'collapsed' : ''} ${!uiState.watchlistDetailsCollapsed && (resizingDetailsH ?? uiState.watchlistDetailsHeight) ? 'has-custom-height' : ''}`}
         style={
           !uiState.watchlistDetailsCollapsed && (resizingDetailsH ?? uiState.watchlistDetailsHeight)
             ? { height: resizingDetailsH ?? uiState.watchlistDetailsHeight }
@@ -1580,20 +1613,31 @@ export const WatchlistSidebar: React.FC = () => {
 
         {!uiState.watchlistDetailsCollapsed && (
           <div className="symbol-details-body">
-            <div className="sd-price-row">
-              <span className="sd-main-price mono" style={{ color: activeColor }}>
-                {activeQuote ? activeQuote.price.toFixed(activePrec) : '--'}
-              </span>
-              <div className="sd-main-delta">
-                <span className="sd-main-chg mono" style={{ color: activeColor }}>
-                  {activeQuote
-                    ? `${activeQuote.change >= 0 ? '+' : ''}${activeQuote.change.toFixed(activePrec)}`
-                    : '--'}
-                </span>
-                <span className="pct-pill mono sd-main-pct" style={{ color: activeColor, background: activeBg }}>
-                  {activeQuote ? `${activePct >= 0 ? '+' : ''}${activePct.toFixed(2)}%` : '--'}
-                </span>
+            <div className="sd-price-block">
+              <div className="sd-price-row">
+                <div className="sd-price-left">
+                  <span className="sd-main-price mono" style={{ color: activeColor }}>
+                    {activeQuote ? activeQuote.price.toFixed(activePrec) : '--'}
+                  </span>
+                  {activeCurrency && <span className="sd-currency mono">{activeCurrency}</span>}
+                </div>
+                <div className="sd-main-delta">
+                  <span className="sd-main-chg mono" style={{ color: activeColor }}>
+                    {activeQuote
+                      ? `${activeQuote.change >= 0 ? '+' : ''}${activeQuote.change.toFixed(activePrec)}`
+                      : '--'}
+                  </span>
+                  <span className="pct-pill mono sd-main-pct" style={{ color: activeColor, background: activeBg }}>
+                    {activeQuote ? `${activePct >= 0 ? '+' : ''}${activePct.toFixed(2)}%` : '--'}
+                  </span>
+                </div>
               </div>
+              {displayMarketStatus && (
+                <div className={`sd-status-row ${displayMarketStatus.kind}`}>
+                  <span className="sd-status-dot" />
+                  <span>{displayMarketStatus.label}</span>
+                </div>
+              )}
             </div>
 
             {activeExtQuote && (() => {
@@ -1679,34 +1723,71 @@ export const WatchlistSidebar: React.FC = () => {
                   )}
                 </div>
 
-                <div className="sd-stats-grid">
-                  <div className="sd-stat-item">
-                    <span className="sd-stat-label">今开</span>
-                    <span className="sd-stat-val mono">
-                      {(activeQuote.open ?? activeQuote.prevClose).toFixed(activePrec)}
-                    </span>
+                {hasVolCompare ? (
+                  <>
+                    <div className="sd-stats-strip">
+                      <div className="sd-strip-cell">
+                        <span className="sd-stat-label">今开</span>
+                        <span className="sd-stat-val mono">
+                          {(activeQuote.open ?? activeQuote.prevClose).toFixed(activePrec)}
+                        </span>
+                      </div>
+                      <div className="sd-strip-cell center">
+                        <span className="sd-stat-label">昨收</span>
+                        <span className="sd-stat-val mono">
+                          {activeQuote.prevClose.toFixed(activePrec)}
+                        </span>
+                      </div>
+                      <div className="sd-strip-cell right">
+                        <span className="sd-stat-label">振幅</span>
+                        <span className="sd-stat-val mono">
+                          {activeQuote.prevClose > 0 && dayHigh >= dayLow
+                            ? `${(((dayHigh - dayLow) / activeQuote.prevClose) * 100).toFixed(2)}%`
+                            : '--'}
+                        </span>
+                      </div>
+                    </div>
+                    <VolumeComparisonBar
+                      volume={activeVol}
+                      avgVolume30={dailyAnalytics!.avgVolume30!}
+                      formatVol={formatVol}
+                    />
+                  </>
+                ) : (
+                  <div className="sd-stats-grid">
+                    <div className="sd-stat-item">
+                      <span className="sd-stat-label">今开</span>
+                      <span className="sd-stat-val mono">
+                        {(activeQuote.open ?? activeQuote.prevClose).toFixed(activePrec)}
+                      </span>
+                    </div>
+                    <div className="sd-stat-item">
+                      <span className="sd-stat-label">昨收</span>
+                      <span className="sd-stat-val mono">
+                        {activeQuote.prevClose.toFixed(activePrec)}
+                      </span>
+                    </div>
+                    <div className="sd-stat-item">
+                      <span className="sd-stat-label">成交量</span>
+                      <span className="sd-stat-val mono">{formatVol(activeQuote.volume)}</span>
+                    </div>
+                    <div className="sd-stat-item">
+                      <span className="sd-stat-label">振幅</span>
+                      <span className="sd-stat-val mono">
+                        {activeQuote.prevClose > 0 && dayHigh >= dayLow
+                          ? `${(((dayHigh - dayLow) / activeQuote.prevClose) * 100).toFixed(2)}%`
+                          : '--'}
+                      </span>
+                    </div>
                   </div>
-                  <div className="sd-stat-item">
-                    <span className="sd-stat-label">昨收</span>
-                    <span className="sd-stat-val mono">
-                      {activeQuote.prevClose.toFixed(activePrec)}
-                    </span>
-                  </div>
-                  <div className="sd-stat-item">
-                    <span className="sd-stat-label">成交量</span>
-                    <span className="sd-stat-val mono">{formatVol(activeQuote.volume)}</span>
-                  </div>
-                  <div className="sd-stat-item">
-                    <span className="sd-stat-label">振幅</span>
-                    <span className="sd-stat-val mono">
-                      {activeQuote.prevClose > 0 && dayHigh >= dayLow
-                        ? `${(((dayHigh - dayLow) / activeQuote.prevClose) * 100).toFixed(2)}%`
-                        : '--'}
-                    </span>
-                  </div>
-                </div>
+                )}
               </>
             )}
+
+            <SymbolPerformanceAndSeasonality
+              analytics={dailyAnalytics}
+              loading={dailyAnalyticsLoading}
+            />
 
             {!activeInWatchlist && (
               <button

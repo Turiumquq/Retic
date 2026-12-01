@@ -2480,10 +2480,19 @@ body.wl-resizing * {
   min-height: 0;
 }
 
-.symbol-details-card.has-custom-height .symbol-details-body {
+.symbol-details-card:not(.collapsed):not(.has-custom-height) {
+  max-height: min(264px, 44%);
+}
+
+.symbol-details-card.has-custom-height {
+  max-height: none;
+}
+
+.symbol-details-card:not(.collapsed) .symbol-details-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .sd-resizer {
@@ -2539,6 +2548,12 @@ body.wl-resizing-y * {
   gap: 8px;
 }
 
+.sd-price-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
 .sd-price-row {
   display: flex;
   align-items: baseline;
@@ -2546,11 +2561,75 @@ body.wl-resizing-y * {
   gap: 8px;
 }
 
+.sd-price-left {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+
 .sd-main-price {
   font-size: 20px;
   font-weight: 700;
   line-height: 1.15;
   letter-spacing: -0.02em;
+}
+
+.sd-currency {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+.sd-status-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--text-muted);
+}
+
+.sd-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.sd-status-row.open {
+  color: #2dd4a0;
+}
+
+html[data-theme='light'] .sd-status-row.open {
+  color: #009e68;
+}
+
+.sd-status-row.pre {
+  color: #f5b446;
+}
+
+html[data-theme='light'] .sd-status-row.pre {
+  color: #c27803;
+}
+
+.sd-status-row.post {
+  color: #60a5fa;
+}
+
+html[data-theme='light'] .sd-status-row.post {
+  color: #2563eb;
+}
+
+.sd-status-row.overnight {
+  color: #a78bfa;
+}
+
+html[data-theme='light'] .sd-status-row.overnight {
+  color: #6d28d9;
 }
 
 .sd-main-delta {
@@ -2708,6 +2787,313 @@ html[data-theme='light'] .sd-ext-session.overnight {
   color: var(--text-primary);
   font-weight: 500;
   white-space: nowrap;
+}
+
+/* Compact 3-column strip used when Volume vs 30D Avg bar is shown below */
+.sd-stats-strip {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-row);
+  font-size: var(--ui-font-xs);
+}
+
+.sd-strip-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sd-strip-cell.center {
+  align-items: center;
+}
+
+.sd-strip-cell.right {
+  align-items: flex-end;
+}
+
+/* Volume vs 30-day Average Volume bar */
+.sd-vol-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-row);
+}
+
+.sd-vol-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sd-vol-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sd-vol-col.right {
+  align-items: flex-end;
+}
+
+.sd-vol-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.sd-vol-val {
+  font-size: var(--ui-font-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.sd-vol-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 5px;
+  width: 100%;
+}
+
+.sd-vol-seg {
+  border-radius: 99px;
+  min-width: 6px;
+  transition: width 0.25s ease;
+}
+
+.sd-vol-seg.current {
+  background: #2962ff;
+}
+
+.sd-vol-seg.avg {
+  background: #18c5d6;
+}
+
+html[data-theme='dark'] .sd-vol-seg.current {
+  background: #3b82f6;
+}
+
+html[data-theme='dark'] .sd-vol-seg.avg {
+  background: #22d3ee;
+}
+
+/* Scrollable Analytics: Performance (6-grid) & Seasonality */
+.sd-analytics-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-row);
+}
+
+.sd-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.sd-section-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.sd-perf-block {
+  display: flex;
+  flex-direction: column;
+}
+
+.sd-perf-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.sd-perf-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 7px 4px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  min-width: 0;
+}
+
+.sd-perf-card.up {
+  background: var(--up-soft);
+}
+
+.sd-perf-card.down {
+  background: var(--down-soft);
+}
+
+.sd-perf-card.skeleton {
+  opacity: 0.55;
+}
+
+.sd-perf-val {
+  font-size: var(--ui-font-size);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.sd-perf-card.up .sd-perf-val {
+  color: var(--up-color);
+}
+
+.sd-perf-card.down .sd-perf-val {
+  color: var(--down-color);
+}
+
+.sd-perf-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  line-height: 1.2;
+}
+
+/* Seasonality multi-year chart */
+.sd-seasonality-block {
+  display: flex;
+  flex-direction: column;
+}
+
+.sd-season-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.sd-season-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+
+.sd-season-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.sd-season-pill.muted {
+  opacity: 0.38;
+}
+
+.sd-season-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.sd-season-chart-wrap {
+  position: relative;
+  width: 100%;
+  user-select: none;
+}
+
+.sd-season-svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+  cursor: crosshair;
+}
+
+.sd-season-grid {
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.sd-season-zero {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.sd-season-crosshair {
+  stroke: var(--text-muted);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+  opacity: 0.7;
+}
+
+.sd-season-end-dot {
+  stroke: var(--bg-panel);
+  stroke-width: 1.5;
+}
+
+.sd-season-axis-text {
+  font-size: 11px;
+  fill: var(--text-muted);
+}
+
+.sd-season-tooltip {
+  position: absolute;
+  top: 6px;
+  min-width: 126px;
+  width: max-content;
+  white-space: nowrap;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(17, 20, 26, 0.92);
+  color: #f3f4f6;
+  pointer-events: none;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
+.sd-season-tip-date {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.72);
+  padding-bottom: 2px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.sd-season-tip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.sd-season-tip-year {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.sd-season-tip-val {
+  font-weight: 600;
+  color: #ffffff;
 }
 
 .range-track {

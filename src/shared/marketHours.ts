@@ -1,4 +1,4 @@
-import { isUsSessionInstrument } from './sessionUtils.js';
+import { classifyUsSession, isUsSessionInstrument } from './sessionUtils.js';
 import { parseTimeframe } from './timeframeUtils.js';
 import type { Instrument, Timeframe } from './types.js';
 
@@ -88,6 +88,13 @@ function localWeekdayMinute(ts: number, tz: string): { weekday: number; minute: 
   return { weekday, minute: hour * 60 + minute };
 }
 
+const SPOT_METAL_OR_FX_RE = /^(XAU|XAG|XPT|XPD)(USD|EUR|CNH|AUD|GBP)?$|^(EUR|GBP|AUD|NZD|USD|CAD|CHF|JPY){2}$/;
+
+function isSpotMetalOrFxSymbol(symbol: string): boolean {
+  const clean = symbol.toUpperCase().replace(/[^A-Z]/g, '');
+  return SPOT_METAL_OR_FX_RE.test(clean);
+}
+
 /**
  * true / false when the market's hours are known, null when they aren't (futures,
  * non-US indices, local data) so callers can fall back to always showing the clock.
@@ -103,10 +110,50 @@ export function isMarketTradingAt(
     ? options?.usRegularOnly
       ? US_REGULAR
       : US_EXTENDED
-    : SCHEDULES[instrument.market];
+    : instrument.market === 'FUTURES' && isSpotMetalOrFxSymbol(instrument.symbol)
+      ? SCHEDULES.FOREX
+      : SCHEDULES[instrument.market];
   if (!schedule) return null;
   const { weekday, minute } = localWeekdayMinute(ts, schedule.tz);
   return (schedule.days[weekday] ?? []).some(([start, end]) => minute >= start && minute < end);
+}
+
+export type MarketStatusKind = 'open' | 'pre' | 'post' | 'overnight' | 'closed';
+
+export interface MarketStatusInfo {
+  kind: MarketStatusKind;
+  label: string;
+}
+
+/**
+ * Human-readable live market session status for the bottom symbol details card.
+ * Returns null when the instrument's schedule is unknown (futures, non-US indices, local).
+ */
+export function getMarketStatusInfo(
+  instrument: Pick<Instrument, 'market' | 'symbol' | 'secid'>,
+  ts: number = Date.now(),
+): MarketStatusInfo | null {
+  if (instrument.market === 'CRYPTO') {
+    return { kind: 'open', label: '开市' };
+  }
+  if (instrument.market === 'LOCAL') {
+    return null;
+  }
+  if (isUsSessionInstrument(instrument)) {
+    if (isMarketTradingAt(instrument, ts, { usRegularOnly: true })) {
+      return { kind: 'open', label: '开市' };
+    }
+    if (isMarketTradingAt(instrument, ts, { usRegularOnly: false })) {
+      const session = classifyUsSession(ts);
+      if (session === 'pre') return { kind: 'pre', label: '盘前交易' };
+      if (session === 'post') return { kind: 'post', label: '盘后交易' };
+      if (session === 'overnight') return { kind: 'overnight', label: '夜盘交易' };
+    }
+    return { kind: 'closed', label: '休市' };
+  }
+  const open = isMarketTradingAt(instrument, ts);
+  if (open === null) return null;
+  return open ? { kind: 'open', label: '开市' } : { kind: 'closed', label: '休市' };
 }
 
 const COUNTDOWN_UNIT_MS: Record<string, number> = { m: 60_000, h: 3_600_000 };
