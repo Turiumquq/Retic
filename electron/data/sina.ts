@@ -1,5 +1,7 @@
 import type {
   Candle,
+  ExtendedHoursQuote,
+  ExtendedSessionKind,
   Instrument,
   MarketCategory,
   OrderBookLevel,
@@ -315,8 +317,35 @@ export async function fetchSinaForexKlines(
   return filtered.slice(-limit);
 }
 
+export function parseSinaUsExtendedSession(timeStr: string | undefined): ExtendedSessionKind | null {
+  if (!timeStr) return null;
+  const m = timeStr.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+  if (!m) return null;
+  let hh = Number(m[1]);
+  const mm = Number(m[2]);
+  const ampm = m[3].toUpperCase();
+  if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 1 || hh > 12 || mm < 0 || mm > 59) {
+    return null;
+  }
+  if (ampm === 'AM') {
+    if (hh === 12) hh = 0;
+  } else if (hh !== 12) {
+    hh += 12;
+  }
+  const mins = hh * 60 + mm;
+  if (mins >= 240 && mins < 570) return 'pre';
+  if (mins >= 960 && mins < 1200) return 'post';
+  if (mins >= 1200 || mins < 240) return 'overnight';
+  return null;
+}
+
 export function instrumentToSinaQuoteCode(inst: Instrument): string | null {
   const secid = inst.secid || inst.id;
+  if (inst.market === 'US') {
+    const usSym = secidToSinaUsSymbol(secid, inst.market);
+    if (!usSym || usSym.startsWith('.')) return null;
+    return `gb_${usSym.toLowerCase()}`;
+  }
   if (inst.market === 'FOREX' || secid.startsWith('119.')) {
     const sym = (secid.includes('.') ? secid.split('.')[1] : inst.symbol).toLowerCase();
     return sym ? `fx_s${sym}` : null;
@@ -333,14 +362,70 @@ export function parseSinaQuotePayload(
   const quotes: Record<string, Quote> = {};
   const lines = rawText.split(/;\s*\r?\n?/);
   for (const line of lines) {
-    const m = line.match(/var\s+hq_str_([a-zA-Z0-9_]+)="([^"]*)"/);
+    const m = line.match(/var\s+hq_str_([a-zA-Z0-9_.$]+)="([^"]*)"/);
     if (!m) continue;
     const code = m[1];
     const inst = codeToInst.get(code);
     if (!inst || !m[2]) continue;
     const parts = m[2].split(',');
 
-    if (code.startsWith('nf_') && parts.length >= 15) {
+    if (code.startsWith('gb_') && parts.length >= 27) {
+      const price = toFiniteNumber(parts[1], 0);
+      if (price <= 0) continue;
+      const prevClose = toFiniteNumber(parts[26], price);
+      const change = Number.isFinite(Number(parts[4]))
+        ? Number(parts[4])
+        : price - prevClose;
+      const changePercent = Number.isFinite(Number(parts[2]))
+        ? Number(parts[2])
+        : prevClose > 0
+          ? (change / prevClose) * 100
+          : 0;
+      const open = toFiniteNumber(parts[5], price);
+      const high = toFiniteNumber(parts[6], price);
+      const low = toFiniteNumber(parts[7], price);
+      const volume = toFiniteNumber(parts[10], 0);
+
+      let extendedQuote: ExtendedHoursQuote | undefined;
+      const extPrice = toFiniteNumber(parts[21], 0);
+      const extSession = parseSinaUsExtendedSession(parts[24]);
+      if (extPrice > 0 && extSession) {
+        const extRef = toFiniteNumber(parts[35], price) || price;
+        const extChange = Number.isFinite(Number(parts[23]))
+          ? Number(parts[23])
+          : extPrice - extRef;
+        const extPct = Number.isFinite(Number(parts[22]))
+          ? Number(parts[22])
+          : extRef > 0
+            ? (extChange / extRef) * 100
+            : 0;
+        const extVol = toFiniteNumber(parts[27], 0);
+        extendedQuote = {
+          session: extSession,
+          price: extPrice,
+          change: extChange,
+          changePercent: extPct,
+          volume: extVol > 0 ? extVol : undefined,
+          updatedAt: Date.now(),
+        };
+      }
+
+      quotes[inst.id] = {
+        id: inst.id,
+        symbol: inst.symbol,
+        name: inst.name,
+        price,
+        prevClose,
+        change,
+        changePercent,
+        high,
+        low,
+        open,
+        volume,
+        updatedAt: Date.now(),
+        extendedQuote,
+      };
+    } else if (code.startsWith('nf_') && parts.length >= 15) {
       const open = toFiniteNumber(parts[2], 0);
       const high = toFiniteNumber(parts[3], 0);
       const low = toFiniteNumber(parts[4], 0);

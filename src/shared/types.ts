@@ -51,6 +51,19 @@ export type QuoteSource =
   | 'gate'
   | 'local';
 
+export type ExtendedSessionKind = 'pre' | 'post' | 'overnight';
+
+export interface ExtendedHoursQuote {
+  /** Which extended session produced this price: 盘前 / 盘后 / 夜盘. */
+  session: ExtendedSessionKind;
+  price: number;
+  /** Change relative to regular-session close price. */
+  change: number;
+  changePercent: number;
+  volume?: number;
+  updatedAt?: number;
+}
+
 export interface Quote {
   id: string;
   symbol: string;
@@ -72,6 +85,16 @@ export interface Quote {
    * describe the current bar and must not overwrite the daily quote.
    */
   priceOnly?: boolean;
+  /**
+   * Set on streaming `priceOnly` ticks emitted during US extended hours so
+   * `mergeLiveQuote` updates `extendedQuote` without overwriting the regular-session price.
+   */
+  extendedSession?: ExtendedSessionKind;
+  /**
+   * Extended-hours quote for US stocks (盘前 / 盘后 / 夜盘), strictly separated
+   * from the main regular-session `price` / `change` / `changePercent`.
+   */
+  extendedQuote?: ExtendedHoursQuote;
 }
 
 export type LayoutMode = '1' | '2h' | '2v' | '4';
@@ -201,6 +224,8 @@ export interface PersistedUiState {
   watchlistWidth: number;
   watchlistTabsCollapsed?: boolean;
   watchlistDetailsCollapsed: boolean;
+  /** Optional custom height (px) for the bottom symbol details panel; undefined = auto fit. */
+  watchlistDetailsHeight?: number;
   watchlistViewMode?: WatchlistViewMode;
   watchlistGroupBy?: WatchlistGroupBy;
   watchlistLabelMode?: WatchlistLabelMode;

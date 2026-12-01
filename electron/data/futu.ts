@@ -3,6 +3,8 @@ import type ftWebsocket from 'futu-api';
 import type {
   Candle,
   DataSourceHealth,
+  ExtendedHoursQuote,
+  ExtendedSessionKind,
   Instrument,
   OrderBookLevel,
   OrderBookSnapshot,
@@ -10,6 +12,7 @@ import type {
   Timeframe,
   TradeTick,
 } from '../../src/shared/types.js';
+import { classifyUsSession } from '../../src/shared/sessionUtils.js';
 import { parseEastmoneyTimestamp, toFiniteNumber } from './eastmoney.js';
 import { parseUsEasternTimestamp } from './sina.js';
 
@@ -239,9 +242,39 @@ export function parseFutuKLine(kl: Record<string, unknown>, market: number): Can
   };
 }
 
+function parseFutuExtendedData(
+  raw: unknown,
+  session: ExtendedSessionKind,
+  regularPrice: number,
+  updatedAt: number,
+): ExtendedHoursQuote | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const extPrice = toFiniteNumber(obj.price, 0);
+  if (extPrice <= 0) return undefined;
+  const hasChangeVal = obj.changeVal !== undefined && Number.isFinite(Number(obj.changeVal));
+  const change = hasChangeVal ? Number(obj.changeVal) : extPrice - regularPrice;
+  const hasChangeRate = obj.changeRate !== undefined && Number.isFinite(Number(obj.changeRate));
+  const changePercent = hasChangeRate
+    ? Number(obj.changeRate)
+    : regularPrice > 0
+      ? (change / regularPrice) * 100
+      : 0;
+  const volume = fromProtobufNumber(obj.volume);
+  return {
+    session,
+    price: extPrice,
+    change,
+    changePercent,
+    volume: volume > 0 ? volume : undefined,
+    updatedAt,
+  };
+}
+
 export function parseFutuSnapshot(
   snapshot: Record<string, unknown>,
   inst: Instrument,
+  nowMs = Date.now(),
 ): Quote | null {
   const basic = snapshot?.basic as Record<string, unknown> | undefined;
   if (!basic) return null;
@@ -257,7 +290,24 @@ export function parseFutuSnapshot(
   const change = price - prevClose;
   const changePercent = prevClose > 0 ? (change / prevClose) * 100 : 0;
   const upd = Number(basic.updateTimestamp);
-  const updatedAt = Number.isFinite(upd) && upd > 0 ? Math.round(upd * 1000) : Date.now();
+  const updatedAt = Number.isFinite(upd) && upd > 0 ? Math.round(upd * 1000) : nowMs;
+
+  let extendedQuote: ExtendedHoursQuote | undefined;
+  if (inst.market === 'US') {
+    const usSession = classifyUsSession(nowMs);
+    if (usSession !== 'regular') {
+      const pre = parseFutuExtendedData(basic.preMarket, 'pre', price, updatedAt);
+      const post = parseFutuExtendedData(basic.afterMarket, 'post', price, updatedAt);
+      const overnight = parseFutuExtendedData(basic.overnight, 'overnight', price, updatedAt);
+      if (usSession === 'pre') {
+        extendedQuote = pre ?? overnight ?? post;
+      } else if (usSession === 'post') {
+        extendedQuote = post;
+      } else {
+        extendedQuote = overnight ?? post;
+      }
+    }
+  }
 
   return {
     id: inst.id,
@@ -272,6 +322,7 @@ export function parseFutuSnapshot(
     open,
     volume,
     updatedAt,
+    extendedQuote,
   };
 }
 

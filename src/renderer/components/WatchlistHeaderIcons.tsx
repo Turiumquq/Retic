@@ -96,3 +96,81 @@ export const AddSymbolIcon: React.FC<IconProps> = ({ className }) => (
     <CutOut base={<path d={STAR} />} cut={STAR_PLUS} top={<path d={STAR_PLUS} />} />
   </Svg>
 );
+
+/** 美股盘前：地平线日出（琥珀金） */
+export const SessionPreIcon: React.FC<IconProps> = ({ className }) => (
+  <svg
+    width={14}
+    height={14}
+    viewBox="0 0 16 16"
+    fill="none"
+    aria-hidden="true"
+    className={className}
+    style={{ flexShrink: 0 }}
+  >
+    <path
+      d="M4.2 11.2a3.8 3.8 0 0 1 7.6 0Z"
+      fill="currentColor"
+      fillOpacity="0.22"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M2.2 11.4h11.6M8 3.2v1.6M4.1 5.1l1.1 1.1M11.9 5.1l-1.1 1.1"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+/** 美股盘后：暮色弯月（蔚蓝） */
+export const SessionPostIcon: React.FC<IconProps> = ({ className }) => (
+  <svg
+    width={14}
+    height={14}
+    viewBox="0 0 16 16"
+    fill="none"
+    aria-hidden="true"
+    className={className}
+    style={{ flexShrink: 0 }}
+  >
+    <path
+      d="M12.4 10.1a4.7 4.7 0 0 1-6.5-6.5A5.1 5.1 0 1 0 12.4 10.1Z"
+      fill="currentColor"
+      fillOpacity="0.22"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+/** 美股夜盘：深夜星月（靛紫） */
+export const SessionOvernightIcon: React.FC<IconProps> = ({ className }) => (
+  <svg
+    width={14}
+    height={14}
+    viewBox="0 0 16 16"
+    fill="none"
+    aria-hidden="true"
+    className={className}
+    style={{ flexShrink: 0 }}
+  >
+    <path
+      d="M11.1 11.1a4.4 4.4 0 0 1-5.8-5.8A4.7 4.7 0 1 0 11.1 11.1Z"
+      fill="currentColor"
+      fillOpacity="0.22"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M11.7 2.4l.48 1.25 1.25.48-1.25.48-.48 1.25-.48-1.25-1.25-.48 1.25-.48.48-1.25Z"
+      fill="currentColor"
+    />
+  </svg>
+);

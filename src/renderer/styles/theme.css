@@ -2469,21 +2469,63 @@ body.wl-resizing * {
   animation: flashDown 0.65s ease-out;
 }
 
-/* Collapsible Bottom Symbol Details Strip inside Watchlist */
+/* Collapsible & Resizable Bottom Symbol Details Strip inside Watchlist */
 .symbol-details-card {
+  position: relative;
   border-top: 1px solid var(--border-subtle);
   background: transparent;
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
+}
+
+.symbol-details-card.has-custom-height .symbol-details-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.sd-resizer {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 7px;
+  cursor: ns-resize;
+  z-index: 6;
+}
+
+.sd-resizer::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 3px;
+  height: 2px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+.sd-resizer:hover::after,
+.sd-resizer.dragging::after {
+  background: var(--accent);
+}
+
+body.wl-resizing-y,
+body.wl-resizing-y * {
+  cursor: ns-resize !important;
+  user-select: none !important;
 }
 
 .symbol-details-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 10px;
+  padding: 7px 11px 6px;
   cursor: pointer;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .symbol-details-head:hover {
@@ -2491,10 +2533,181 @@ body.wl-resizing * {
 }
 
 .symbol-details-body {
-  padding: 0 12px 10px;
+  padding: 2px 12px 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.sd-price-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sd-main-price {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.sd-main-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sd-main-chg {
+  font-size: var(--ui-font-sm);
+  font-weight: 500;
+}
+
+.sd-main-pct {
+  min-width: 54px;
+}
+
+/* Extended-hours strip: 盘前 / 盘后 / 夜盘 */
+.sd-ext-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+  white-space: nowrap;
+}
+
+.sd-ext-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sd-ext-session {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--ui-font-xs);
+  font-weight: 600;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.sd-ext-session.pre {
+  color: #f5b446;
+}
+
+.sd-ext-session.post {
+  color: #60a5fa;
+}
+
+.sd-ext-session.overnight {
+  color: #a78bfa;
+}
+
+html[data-theme='light'] .sd-ext-session.pre {
+  color: #c27803;
+}
+
+html[data-theme='light'] .sd-ext-session.post {
+  color: #2563eb;
+}
+
+html[data-theme='light'] .sd-ext-session.overnight {
+  color: #6d28d9;
+}
+
+.sd-ext-price {
+  font-size: var(--ui-font-lg);
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.sd-ext-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.sd-ext-chg {
+  font-size: var(--ui-font-xs);
+  font-weight: 500;
+}
+
+.sd-ext-pct {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  min-width: 50px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: var(--ui-font-xs);
+  font-weight: 600;
+}
+
+.sd-note {
+  font-size: var(--ui-font-xs);
+  color: var(--text-secondary);
+  border-left: 2px solid var(--amber);
+  padding-left: 8px;
+}
+
+.sd-range-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sd-range-labels {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  font-size: var(--ui-font-xs);
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+
+.sd-range-mid {
+  text-align: center;
+}
+
+.sd-range-hi {
+  text-align: right;
+}
+
+.sd-stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px 14px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-row);
+  font-size: var(--ui-font-xs);
+}
+
+.sd-stat-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sd-stat-label {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.sd-stat-val {
+  color: var(--text-primary);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .range-track {

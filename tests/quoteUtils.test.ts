@@ -157,4 +157,44 @@ describe('QuoteBasisStabilizer', () => {
     const afterSwitch = stab.stabilize(makeQuote('BTCUSDT', 95000, 96200), 'gate');
     assert.equal(afterSwitch.prevClose, 96200);
   });
+
+  it('routes US extended-hours streaming ticks into extendedQuote without altering regular-session price', () => {
+    const regularSnap: Quote = {
+      ...makeQuote('105.NVDA', 152.55, 150.49),
+      open: 147.32,
+      high: 153.47,
+      low: 146.88,
+      quoteSource: 'sina',
+    };
+
+    const preTick: Quote = {
+      ...makeQuote('105.NVDA', 157.35, 157.0),
+      priceOnly: true,
+      extendedSession: 'pre',
+      updatedAt: 2000,
+    };
+
+    const merged = mergeLiveQuote(regularSnap, preTick);
+    // Main regular-session price & change stay untouched
+    assert.equal(merged.price, 152.55);
+    assert.equal(merged.prevClose, 150.49);
+    assert.ok(Math.abs(merged.change - 2.06) < 1e-9);
+    assert.equal(merged.high, 153.47);
+    // Extended-hours row reflects live pre-market vs regular close
+    assert.ok(merged.extendedQuote);
+    assert.equal(merged.extendedQuote.session, 'pre');
+    assert.equal(merged.extendedQuote.price, 157.35);
+    assert.ok(Math.abs(merged.extendedQuote.change - 4.8) < 1e-9);
+    assert.ok(Math.abs(merged.extendedQuote.changePercent - (4.8 / 152.55) * 100) < 1e-9);
+
+    // Eastmoney regular-only SSE refresh preserves existing extendedQuote
+    const sseRegular: Quote = {
+      ...makeQuote('105.NVDA', 152.55, 150.49),
+      quoteSource: 'eastmoney',
+      updatedAt: 3000,
+    };
+    const afterSse = mergeLiveQuote(merged, sseRegular);
+    assert.equal(afterSse.extendedQuote?.price, 157.35);
+    assert.equal(afterSse.extendedQuote?.session, 'pre');
+  });
 });

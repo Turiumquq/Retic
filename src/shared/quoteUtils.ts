@@ -10,7 +10,33 @@ import type { Quote, QuoteSource } from './types.js';
  * reference and only move the price (and widen the day's high/low).
  */
 export function mergeLiveQuote(prev: Quote | undefined, incoming: Quote): Quote {
-  if (!incoming.priceOnly || !prev) return incoming;
+  if (!prev) return incoming;
+  if (incoming.priceOnly && incoming.extendedSession) {
+    const refClose = prev.price > 0 ? prev.price : incoming.prevClose;
+    const extChange = incoming.price - refClose;
+    return {
+      ...prev,
+      updatedAt: incoming.updatedAt,
+      extendedQuote: {
+        session: incoming.extendedSession,
+        price: incoming.price,
+        change: extChange,
+        changePercent: refClose > 0 ? (extChange / refClose) * 100 : 0,
+        volume: prev.extendedQuote?.session === incoming.extendedSession
+          ? prev.extendedQuote.volume
+          : undefined,
+        updatedAt: incoming.updatedAt,
+      },
+    };
+  }
+  if (!incoming.priceOnly) {
+    // Preserve existing extended-hours quote when a regular-only push (e.g. Eastmoney SSE)
+    // refreshes the main snapshot without extended-hours fields.
+    if (!incoming.extendedQuote && prev.extendedQuote && incoming.quoteSource === 'eastmoney') {
+      return { ...incoming, extendedQuote: prev.extendedQuote };
+    }
+    return incoming;
+  }
   const change = incoming.price - prev.prevClose;
   return {
     ...prev,

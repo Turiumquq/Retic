@@ -20,9 +20,11 @@ import {
   secidToTencentCode,
 } from '../electron/data/tencent.js';
 import {
+  instrumentToSinaQuoteCode,
   parseSinaFuturesRow,
   parseSinaJsonpArray,
   parseSinaQuotePayload,
+  parseSinaUsExtendedSession,
   parseUsEasternTimestamp,
   secidToSinaFuturesCode,
   secidToSinaUsSymbol,
@@ -727,5 +729,68 @@ describe('Multi-market Data Adapters', () => {
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  it('parses Sina US gb_* regular + extended-hours quotes and Futu pre/post/overnight snapshots', () => {
+    assert.equal(parseSinaUsExtendedSession('Dec 01 05:54AM EST'), 'pre');
+    assert.equal(parseSinaUsExtendedSession('Nov 30 07:59PM EST'), 'post');
+    assert.equal(parseSinaUsExtendedSession('Nov 30 08:15PM EST'), 'overnight');
+    assert.equal(parseSinaUsExtendedSession('Dec 01 12:10AM EST'), 'overnight');
+    assert.equal(parseSinaUsExtendedSession('Nov 30 02:30PM EST'), null);
+
+    const nvda: Instrument = {
+      id: '105.NVDA',
+      symbol: 'NVDA',
+      name: '英伟达',
+      market: 'US',
+      source: 'eastmoney',
+      secid: '105.NVDA',
+    };
+    assert.equal(instrumentToSinaQuoteCode(nvda), 'gb_nvda');
+
+    const rawSina =
+      'var hq_str_gb_nvda="英伟达,152.5500,1.37,2026-12-01 18:54:42,2.0600,147.3200,153.4670,146.8750,243.3700,124.5000,282857893,403933921,3676455000000,9.34,16.330000,0.00,0.00,0.00,0.00,24100000000,69,157.3500,3.15,4.80,Dec 01 05:54AM EST,Nov 30 04:00PM EST,150.4900,5597059,1,2026,42667814064.2477,158.0900,151.4185,869667127.6539,152.8700,152.5500,,";';
+    const parsed = parseSinaQuotePayload(rawSina, new Map([['gb_nvda', nvda]]));
+    const q = parsed['105.NVDA'];
+    assert.ok(q);
+    assert.equal(q.price, 152.55);
+    assert.equal(q.prevClose, 150.49);
+    assert.equal(q.change, 2.06);
+    assert.equal(q.changePercent, 1.37);
+    assert.ok(q.extendedQuote);
+    assert.equal(q.extendedQuote.session, 'pre');
+    assert.equal(q.extendedQuote.price, 157.35);
+    assert.equal(q.extendedQuote.change, 4.8);
+    assert.equal(q.extendedQuote.changePercent, 3.15);
+
+    // Futu snapshot with preMarket / afterMarket / overnight
+    const futuSnap = {
+      basic: {
+        curPrice: 152.55,
+        lastClosePrice: 150.49,
+        openPrice: 147.32,
+        highPrice: 153.47,
+        lowPrice: 146.88,
+        volume: 282858208,
+        preMarket: { price: 157.35, changeVal: 4.8, changeRate: 3.15, volume: 5597059 },
+        afterMarket: { price: 153.1, changeVal: 0.55, changeRate: 0.36, volume: 1200000 },
+        overnight: { price: 154.0, changeVal: 1.45, changeRate: 0.95, volume: 400000 },
+      },
+    };
+    const preTimeUtc = Date.UTC(2026, 11, 1, 11, 0, 0); // 06:00 EST (pre)
+    const rthTimeUtc = Date.UTC(2026, 11, 1, 16, 0, 0); // 11:00 EST (regular)
+    const nightTimeUtc = Date.UTC(2026, 11, 1, 3, 0, 0); // 22:00 EST (overnight)
+
+    const futuPre = parseFutuSnapshot(futuSnap, nvda, preTimeUtc);
+    assert.equal(futuPre?.price, 152.55);
+    assert.equal(futuPre?.extendedQuote?.session, 'pre');
+    assert.equal(futuPre?.extendedQuote?.price, 157.35);
+
+    const futuRth = parseFutuSnapshot(futuSnap, nvda, rthTimeUtc);
+    assert.equal(futuRth?.extendedQuote, undefined);
+
+    const futuNight = parseFutuSnapshot(futuSnap, nvda, nightTimeUtc);
+    assert.equal(futuNight?.extendedQuote?.session, 'overnight');
+    assert.equal(futuNight?.extendedQuote?.price, 154.0);
   });
 });

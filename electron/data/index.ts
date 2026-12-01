@@ -19,6 +19,7 @@ import { isBuiltinTimeframe, parseTimeframe } from '../../src/shared/timeframeUt
 import {
   aggregateUsRthCandles,
   canResampleUsRthFrom30m,
+  classifyUsSession,
   doesBarMatchUsSessionFilter,
   filterCandlesByUsSession,
   filterUsRegularCandles,
@@ -27,6 +28,7 @@ import {
   isUsSessionInstrument,
   type UsSessionFilter,
 } from '../../src/shared/sessionUtils.js';
+import { isMarketTradingAt } from '../../src/shared/marketHours.js';
 import type { LocalStore } from '../store.js';
 import {
   aggregateByBucket,
@@ -900,7 +902,29 @@ export class MarketDataManager {
       }
     }
 
+    const nowMs = Date.now();
+    const usStocks = instruments.filter(
+      (inst) => inst.market === 'US' && inst.source !== 'local',
+    );
+    const usNowSession = classifyUsSession(nowMs);
+    const isUsRegularOpen =
+      usStocks.length > 0 &&
+      usNowSession === 'regular' &&
+      isMarketTradingAt(usStocks[0], nowMs, { usRegularOnly: true }) === true;
+    const isUsExtendedOpen =
+      usStocks.length > 0 &&
+      !isUsRegularOpen &&
+      isMarketTradingAt(usStocks[0], nowMs) === true;
+
+    // Fetch batched Sina US quotes in parallel outside US regular hours so we always
+    // have BOTH official regular-session (盘中) close/change AND live pre/post quotes.
+    const sinaUsPromise: Promise<Record<string, Quote>> =
+      usStocks.length > 0 && !isUsRegularOpen
+        ? fetchSinaQuotes(usStocks).catch(() => ({}))
+        : Promise.resolve({});
+
     const result: Record<string, Quote> = {};
+    const mt5RawQuotes: Record<string, Quote> = {};
     const assignWithBasis = (quotes: Record<string, Quote>, source: QuoteSource, overwrite = true) => {
       for (const [k, v] of Object.entries(quotes)) {
         if (!overwrite && result[k]) continue;
@@ -926,6 +950,7 @@ export class MarketDataManager {
         try {
           await this.ensureMt5Ready();
           const mt5Quotes = await this.mt5.getQuotes(mt5Candidates);
+          Object.assign(mt5RawQuotes, mt5Quotes);
           assignWithBasis(mt5Quotes, 'mt5');
         } catch {
           // seamlessly fall through to free sources
@@ -992,6 +1017,76 @@ export class MarketDataManager {
       if (qqRes.status === 'fulfilled') assignWithBasis(qqRes.value, 'tencent');
       if (sinaRes.status === 'fulfilled') {
         assignWithBasis(sinaRes.value, 'sina', false);
+      }
+    }
+
+    // Reconcile US stocks: primary quote is always regular-session (盘中), while
+    // extendedQuote carries live 盘前 / 盘后 / 夜盘 outside regular market hours.
+    const sinaUsQuotes = await sinaUsPromise;
+    for (const inst of usStocks) {
+      const cur = result[inst.id];
+      const sinaQ = sinaUsQuotes[inst.id];
+      if (isUsRegularOpen) {
+        if (cur?.extendedQuote) {
+          result[inst.id] = { ...cur, extendedQuote: undefined };
+        }
+        continue;
+      }
+
+      if (cur?.quoteSource === 'futu') {
+        if (!cur.extendedQuote && sinaQ?.extendedQuote) {
+          result[inst.id] = { ...cur, extendedQuote: sinaQ.extendedQuote };
+        }
+        continue;
+      }
+
+      if (cur?.quoteSource === 'mt5') {
+        const mt5Raw = mt5RawQuotes[inst.id];
+        if (sinaQ) {
+          const regQuote = this.quoteBasis.stabilize(sinaQ, 'sina');
+          const sinaExt = sinaQ.extendedQuote;
+          let extendedQuote = sinaExt;
+          if (
+            usNowSession === 'overnight' &&
+            isUsExtendedOpen &&
+            mt5Raw &&
+            mt5Raw.price > 0
+          ) {
+            const diff = mt5Raw.price - regQuote.price;
+            extendedQuote = {
+              session: 'overnight',
+              price: mt5Raw.price,
+              change: diff,
+              changePercent: regQuote.price > 0 ? (diff / regQuote.price) * 100 : 0,
+              updatedAt: mt5Raw.updatedAt,
+            };
+          } else if (
+            (!sinaExt || sinaExt.session !== usNowSession) &&
+            isUsExtendedOpen &&
+            usNowSession !== 'regular' &&
+            mt5Raw &&
+            mt5Raw.price > 0
+          ) {
+            const diff = mt5Raw.price - regQuote.price;
+            extendedQuote = {
+              session: usNowSession,
+              price: mt5Raw.price,
+              change: diff,
+              changePercent: regQuote.price > 0 ? (diff / regQuote.price) * 100 : 0,
+              updatedAt: mt5Raw.updatedAt,
+            };
+          }
+          result[inst.id] = { ...regQuote, extendedQuote };
+        }
+        continue;
+      }
+
+      if (cur) {
+        if (!cur.extendedQuote && sinaQ?.extendedQuote) {
+          result[inst.id] = { ...cur, extendedQuote: sinaQ.extendedQuote };
+        }
+      } else if (sinaQ) {
+        result[inst.id] = this.quoteBasis.stabilize(sinaQ, 'sina');
       }
     }
 
@@ -1191,6 +1286,21 @@ export class MarketDataManager {
       });
       return;
     }
+
+    const rawOnQuote = onQuote;
+    onQuote = rawOnQuote
+      ? (q) => {
+          if (instrument.market === 'US' && !q.extendedQuote && q.quoteSource !== 'eastmoney') {
+            const now = Date.now();
+            const usSession = classifyUsSession(now);
+            if (usSession !== 'regular' && isMarketTradingAt(instrument, now) === true) {
+              rawOnQuote({ ...q, priceOnly: true, extendedSession: usSession });
+              return;
+            }
+          }
+          rawOnQuote(q);
+        }
+      : undefined;
 
     const effectiveOnCandle = applyUsFilter
       ? (candle: Candle) => {

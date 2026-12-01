@@ -33,6 +33,9 @@ import {
   FolderAddIcon,
   RefreshIcon,
   SearchIcon,
+  SessionOvernightIcon,
+  SessionPostIcon,
+  SessionPreIcon,
 } from './WatchlistHeaderIcons.js';
 import { ChevronDownSmallIcon } from './IndicatorIcons.js';
 import {
@@ -42,6 +45,7 @@ import {
 } from '../../shared/defaults.js';
 import { resolveInstrumentLabel, splitCryptoPair } from '../../shared/tabUtils.js';
 import type {
+  ExtendedSessionKind,
   Instrument,
   WatchlistFlag,
   WatchlistFolder,
@@ -68,6 +72,15 @@ import { WatchlistItemModal } from './WatchlistItemModal.js';
 import { SegmentedControl } from './fundamentals/SegmentedControl.js';
 import { CompanySidebarPanel } from './fundamentals/CompanySidebarPanel.js';
 import { OrderBookSidebarPanel } from './orderbook/OrderBookSidebarPanel.js';
+
+const EXT_SESSION_META: Record<
+  ExtendedSessionKind,
+  { label: string; Icon: React.FC<{ className?: string }> }
+> = {
+  pre: { label: '盘前', Icon: SessionPreIcon },
+  post: { label: '盘后', Icon: SessionPostIcon },
+  overnight: { label: '夜盘', Icon: SessionOvernightIcon },
+};
 
 function getDisplayLabel(item: Instrument, mode: WatchlistLabelMode): string {
   return resolveInstrumentLabel(item, mode);
@@ -198,9 +211,16 @@ export const WatchlistSidebar: React.FC = () => {
   const prevPriceRef = useRef<Record<string, number>>({});
 
   // Resizable sidebar width
+  const sidebarRef = useRef<HTMLElement | null>(null);
   const [resizingWidth, setResizingWidth] = useState<number | null>(null);
   const widthRef = useRef(uiState.watchlistWidth);
   widthRef.current = resizingWidth ?? uiState.watchlistWidth;
+
+  // Resizable bottom symbol-details height (drag divider up/down to split watchlist height)
+  const detailsCardRef = useRef<HTMLDivElement | null>(null);
+  const [resizingDetailsH, setResizingDetailsH] = useState<number | null>(null);
+  const detailsHRef = useRef<number | undefined>(uiState.watchlistDetailsHeight);
+  detailsHRef.current = resizingDetailsH ?? uiState.watchlistDetailsHeight;
 
   // Horizontal scroll / drag-to-pan state for narrow widths or extra columns
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
@@ -396,6 +416,41 @@ export const WatchlistSidebar: React.FC = () => {
       const finalW = widthRef.current;
       setResizingWidth(null);
       updateUiState({ watchlistWidth: finalW });
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
+  };
+
+  const startDetailsResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startY = e.clientY;
+    const startH =
+      detailsCardRef.current?.getBoundingClientRect().height ??
+      uiState.watchlistDetailsHeight ??
+      196;
+    detailsHRef.current = Math.round(startH);
+    document.body.classList.add('wl-resizing-y');
+
+    const onMove = (mv: MouseEvent) => {
+      const sidebarH = sidebarRef.current?.clientHeight ?? window.innerHeight - 100;
+      const maxH = Math.max(220, Math.min(460, Math.floor(sidebarH - 180)));
+      const next = Math.round(Math.max(84, Math.min(maxH, startH + (startY - mv.clientY))));
+      detailsHRef.current = next;
+      setResizingDetailsH(next);
+    };
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+      document.body.classList.remove('wl-resizing-y');
+      const finalH = detailsHRef.current;
+      setResizingDetailsH(null);
+      if (typeof finalH === 'number' && Number.isFinite(finalH)) {
+        updateUiState({ watchlistDetailsHeight: finalH });
+      }
     };
 
     window.addEventListener('mousemove', onMove);
@@ -831,9 +886,31 @@ export const WatchlistSidebar: React.FC = () => {
   const rangeBar = activeQuote
     ? computeDayRangeBar(activeQuote.prevClose, dayLow, dayHigh, activeQuote.price)
     : null;
+  const activeExtQuote =
+    activeInst.market === 'US' && activeQuote?.extendedQuote && activeQuote.extendedQuote.price > 0
+      ? activeQuote.extendedQuote
+      : undefined;
+  const extChgRaw = activeExtQuote?.change ?? 0;
+  const extChg =
+    Math.abs(extChgRaw) < Math.pow(10, -activePrec) * 0.5 ? 0 : extChgRaw;
+  const extPctRaw = activeExtQuote?.changePercent ?? 0;
+  const extPct = Math.abs(extPctRaw) < 0.005 ? 0 : extPctRaw;
+  const extColor =
+    extChgRaw > 0
+      ? 'var(--up-color)'
+      : extChgRaw < 0
+        ? 'var(--down-color)'
+        : 'var(--text-secondary)';
+  const extBg =
+    extChgRaw > 0
+      ? 'var(--up-soft)'
+      : extChgRaw < 0
+        ? 'var(--down-soft)'
+        : 'var(--bg-subtle)';
 
   return (
     <aside
+      ref={sidebarRef}
       className={`watchlist-sidebar ${uiState.watchlistShowChange ? '' : 'wl-no-chg'}`}
       style={{ width: resizingWidth ?? uiState.watchlistWidth }}
     >
@@ -1430,8 +1507,24 @@ export const WatchlistSidebar: React.FC = () => {
         </div>
       </div>
 
-      {/* Collapsible Bottom Symbol Details Strip */}
-      <div className="symbol-details-card">
+      {/* Collapsible & Resizable Bottom Symbol Details Strip */}
+      <div
+        ref={detailsCardRef}
+        className={`symbol-details-card ${!uiState.watchlistDetailsCollapsed && (resizingDetailsH ?? uiState.watchlistDetailsHeight) ? 'has-custom-height' : ''}`}
+        style={
+          !uiState.watchlistDetailsCollapsed && (resizingDetailsH ?? uiState.watchlistDetailsHeight)
+            ? { height: resizingDetailsH ?? uiState.watchlistDetailsHeight }
+            : undefined
+        }
+      >
+        {!uiState.watchlistDetailsCollapsed && (
+          <div
+            className={`sd-resizer ${resizingDetailsH !== null ? 'dragging' : ''}`}
+            onMouseDown={startDetailsResize}
+            onDoubleClick={() => updateUiState({ watchlistDetailsHeight: undefined })}
+            aria-label="调整自选列表与详情区高度"
+          />
+        )}
         <div
           className="symbol-details-head"
           onClick={() =>
@@ -1487,55 +1580,69 @@ export const WatchlistSidebar: React.FC = () => {
 
         {!uiState.watchlistDetailsCollapsed && (
           <div className="symbol-details-body">
-            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-              <span className="mono" style={{ fontSize: 19, fontWeight: 700, color: activeColor }}>
+            <div className="sd-price-row">
+              <span className="sd-main-price mono" style={{ color: activeColor }}>
                 {activeQuote ? activeQuote.price.toFixed(activePrec) : '--'}
               </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span className="mono" style={{ fontSize: 'var(--ui-font-sm)', color: activeColor }}>
+              <div className="sd-main-delta">
+                <span className="sd-main-chg mono" style={{ color: activeColor }}>
                   {activeQuote
                     ? `${activeQuote.change >= 0 ? '+' : ''}${activeQuote.change.toFixed(activePrec)}`
                     : '--'}
                 </span>
-                <span className="pct-pill mono" style={{ color: activeColor, background: activeBg }}>
+                <span className="pct-pill mono sd-main-pct" style={{ color: activeColor, background: activeBg }}>
                   {activeQuote ? `${activePct >= 0 ? '+' : ''}${activePct.toFixed(2)}%` : '--'}
                 </span>
               </div>
             </div>
 
+            {activeExtQuote && (() => {
+              const meta = EXT_SESSION_META[activeExtQuote.session];
+              const SessionIcon = meta.Icon;
+              return (
+                <div className={`sd-ext-row ${activeExtQuote.session}`}>
+                  <div className="sd-ext-left">
+                    <span className={`sd-ext-session ${activeExtQuote.session}`}>
+                      <SessionIcon className="sd-ext-icon" />
+                      <span>{meta.label}</span>
+                    </span>
+                    <span className="sd-ext-price mono">
+                      {activeExtQuote.price.toFixed(activePrec)}
+                    </span>
+                  </div>
+                  <div className="sd-ext-delta">
+                    <span className="sd-ext-chg mono" style={{ color: extColor }}>
+                      {extChg >= 0 ? '+' : ''}
+                      {extChg.toFixed(activePrec)}
+                    </span>
+                    <span
+                      className="sd-ext-pct mono"
+                      style={{ color: extColor, background: extBg }}
+                    >
+                      {extPct >= 0 ? '+' : ''}
+                      {extPct.toFixed(2)}%
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
+
             {activeMeta?.note && (
-              <div
-                style={{
-                  fontSize: 'var(--ui-font-xs)',
-                  color: 'var(--text-secondary)',
-                  borderLeft: '2px solid var(--amber)',
-                  paddingLeft: 8,
-                }}
-              >
+              <div className="sd-note">
                 {activeMeta.note}
               </div>
             )}
 
             {activeQuote && (
               <>
-                <div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      fontSize: 'var(--ui-font-xs)',
-                      color: 'var(--text-muted)',
-                      marginBottom: 4,
-                    }}
-                  >
+                <div className="sd-range-wrap">
+                  <div className="sd-range-labels">
                     <span className="mono">低 {dayLow.toFixed(activePrec)}</span>
-                    <span>昨收</span>
-                    <span className="mono">高 {dayHigh.toFixed(activePrec)}</span>
+                    <span className="sd-range-mid">昨收</span>
+                    <span className="mono sd-range-hi">高 {dayHigh.toFixed(activePrec)}</span>
                   </div>
                   {rangeBar && (
-                    <div
-                      className="range-track"
-                    >
+                    <div className="range-track">
                       {/* Day range, split at the previous close */}
                       {rangeBar.lowPos < 50 && (
                         <div
@@ -1572,33 +1679,26 @@ export const WatchlistSidebar: React.FC = () => {
                   )}
                 </div>
 
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 1fr',
-                    gap: '4px 12px',
-                    fontSize: 'var(--ui-font-xs)',
-                    color: 'var(--text-secondary)',
-                    paddingTop: 2,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--text-muted)' }}>今开</span>
-                    <span className="mono">
+                <div className="sd-stats-grid">
+                  <div className="sd-stat-item">
+                    <span className="sd-stat-label">今开</span>
+                    <span className="sd-stat-val mono">
                       {(activeQuote.open ?? activeQuote.prevClose).toFixed(activePrec)}
                     </span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--text-muted)' }}>昨收</span>
-                    <span className="mono">{activeQuote.prevClose.toFixed(activePrec)}</span>
+                  <div className="sd-stat-item">
+                    <span className="sd-stat-label">昨收</span>
+                    <span className="sd-stat-val mono">
+                      {activeQuote.prevClose.toFixed(activePrec)}
+                    </span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--text-muted)' }}>成交量</span>
-                    <span className="mono">{formatVol(activeQuote.volume)}</span>
+                  <div className="sd-stat-item">
+                    <span className="sd-stat-label">成交量</span>
+                    <span className="sd-stat-val mono">{formatVol(activeQuote.volume)}</span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--text-muted)' }}>振幅</span>
-                    <span className="mono">
+                  <div className="sd-stat-item">
+                    <span className="sd-stat-label">振幅</span>
+                    <span className="sd-stat-val mono">
                       {activeQuote.prevClose > 0 && dayHigh >= dayLow
                         ? `${(((dayHigh - dayLow) / activeQuote.prevClose) * 100).toFixed(2)}%`
                         : '--'}
