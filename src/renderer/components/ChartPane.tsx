@@ -86,15 +86,14 @@ import {
   syncAreaChartOverlay,
   syncAreaSessionXAxis,
   syncIndicatorsOnChart,
-  syncAxisExtremes,
   syncUsSessionBackground,
   timeframeToPeriod,
   updateChartDrawing,
-  type AxisExtremes,
   type DrawingEventCallbacks,
   type SubPaneRect,
 } from '../engine/klineAdapter.js';
 import { attachAxisWheelZoomFix } from '../engine/chartAxisUtils.js';
+import { attachTradingViewYAxis } from '../engine/tvYAxisRenderer.js';
 import {
   buildOverlayStylesPatch,
   type DrawingConfig,
@@ -238,7 +237,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const setSlotYAxisAuto = useAppStore((s) => s.setSlotYAxisAuto);
   const setSlotAreaSessionFilter = useAppStore((s) => s.setSlotAreaSessionFilter);
   const updateSettings = useAppStore((s) => s.updateSettings);
-  const setSlotTimeframe = useAppStore((s) => s.setSlotTimeframe);
   const showToast = useAppStore((s) => s.showToast);
   const slotQuote = useAppStore((s) => s.quotes[slot.instrument.id]);
 
@@ -301,8 +299,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   );
   const effectivePrecisionRef = useRef(effectivePrecision);
   effectivePrecisionRef.current = effectivePrecision;
-  const axisHighTagRef = useRef<HTMLDivElement | null>(null);
-  const axisLowTagRef = useRef<HTMLDivElement | null>(null);
 
   const isAreaChart = slot.chartType === 'area';
   const isUsSession = isUsSessionInstrument(slot.instrument);
@@ -538,6 +534,11 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     chart.setLayoutOptions({ barSpaceLimit: { min: 1, max: 600 } }); // lowered by the single-day area fit
     chartRef.current = chart;
     const detachAxisWheelFix = attachAxisWheelZoomFix(el, chart, syncYAxisAutoState);
+    const detachTvYAxis = attachTradingViewYAxis(chart, el, () => ({
+      symbol: slotRef.current.instrument.symbol,
+      resolvedTheme: resolvedThemeRef.current,
+      showHighLowAxisTags: true,
+    }));
 
     const onCrosshair = (raw?: unknown) => {
       const ch = raw as Crosshair | undefined;
@@ -1142,42 +1143,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       resolvedTheme: resolvedThemeRef.current,
     });
 
-    // Price-axis high / low tags: positioned on every redraw of the main pane.
-    const placeAxisTag = (
-      tag: HTMLDivElement | null,
-      point: { price: number; y: number } | null,
-      extremes: AxisExtremes,
-    ) => {
-      if (!tag) return;
-      const main = chart.getSize('candle_pane', 'main');
-      const axis = chart.getSize('candle_pane', 'yAxis');
-      const tagHalfH = Math.max(9, (tag.offsetHeight || 18) / 2);
-      const hidden =
-        !point ||
-        !main ||
-        !axis ||
-        point.y < tagHalfH ||
-        point.y > extremes.paneHeight - tagHalfH ||
-        // The last-price tag already shows this price.
-        (settingsRef.current.showLastPriceLine &&
-          extremes.lastY !== null &&
-          Math.abs(point.y - extremes.lastY) < tagHalfH * 2);
-      if (hidden) {
-        tag.style.display = 'none';
-        return;
-      }
-      const text = point.price.toFixed(effectivePrecisionRef.current);
-      if (tag.textContent !== text) tag.textContent = text;
-      tag.style.display = 'block';
-      tag.style.left = `${axis.left}px`;
-      tag.style.width = `${axis.width}px`;
-      tag.style.top = `${main.top + point.y}px`;
-    };
-    syncAxisExtremes(chart, (extremes) => {
-      placeAxisTag(axisHighTagRef.current, extremes.high, extremes);
-      placeAxisTag(axisLowTagRef.current, extremes.low, extremes);
-    });
-
     // Under the last-price tag: slot 0 is an optional vertical gap spacer (shown only when
     // countdownGap > 0), slot 1 is the bar countdown while the market trades.
     chart.setFormatter({
@@ -1256,6 +1221,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       window.removeEventListener('pointerup', onWindowPointerDone, true);
       window.removeEventListener('beforeunload', onBeforeUnloadCapture, true);
       detachAxisWheelFix();
+      detachTvYAxis();
       ro.disconnect();
       chart.unsubscribeAction('onCrosshairChange', onCrosshair);
       chart.unsubscribeAction('onPaneDrag', onPaneDrag);
@@ -1263,7 +1229,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       chart.unsubscribeAction('onScroll', onViewChange);
       chart.unsubscribeAction('onVisibleRangeChange', onViewChange);
       offLive();
-      syncAxisExtremes(chart, null);
       liveCbRef.current = null;
       void window.tradingAPI.unsubscribeKline(subId);
       cleanupChartCustomRuntimes(chart);
@@ -2080,8 +2045,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       checked: rthOnly,
       onClick: () => {
         updateSettings({ usRegularHoursOnly: !rthOnly });
-        // RTH only filters intraday bars; turning it on from a daily chart goes to 5m.
-        if (!rthOnly && !isIntraday) setSlotTimeframe(slot.slotId, '5m');
       },
     },
   ];
@@ -2395,9 +2358,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             </button>
           )}
         </div>
-
-        <div ref={axisHighTagRef} className="axis-extreme-tag" aria-hidden="true" />
-        <div ref={axisLowTagRef} className="axis-extreme-tag" aria-hidden="true" />
 
         {/* Floating Chart HUD */}
         <div className="chart-hud">

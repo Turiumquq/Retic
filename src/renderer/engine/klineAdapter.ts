@@ -245,9 +245,9 @@ export function buildChartStyles(
   const lastTagBorderSize = overrides?.lastTagBorderColor ? 1 : 0;
   const lastPriceFont = overrides?.lastPriceFont ?? yAxisFont;
   const lastPriceSize = overrides?.lastPriceSize ?? yAxisSize;
-  const lastPriceWeight = overrides?.lastPriceWeight ?? 'normal';
+  const lastPriceWeight = overrides?.lastPriceWeight ?? '600';
   const lastTagRadius = overrides?.lastTagRadius ?? 3;
-  const lastTagPadX = overrides?.lastTagPadX ?? 5;
+  const lastTagPadX = overrides?.lastTagPadX ?? 7;
   const lastTagPadY = overrides?.lastTagPadY ?? 2;
 
   const countdownBg =
@@ -373,7 +373,7 @@ export function buildChartStyles(
           line: {
             show: settings.showLastPriceLine,
             style: 'dashed',
-            dashedValue: [4, 4],
+            dashedValue: [2, 3],
             size: 1,
             color: lastLineColor,
           },
@@ -474,6 +474,26 @@ export function buildChartStyles(
         { style: 'solid', smooth: false, size: 1.4, dashedValue: [2, 2], color: '#06b6d4' },
         { style: 'solid', smooth: false, size: 1.4, dashedValue: [2, 2], color: '#ec4899' },
       ],
+      lastValueMark: {
+        show: true,
+        text: {
+          show: true,
+          style: 'fill',
+          color: '#ffffff',
+          size: yAxisSize,
+          family: yAxisFont,
+          weight: '600',
+          borderStyle: 'solid',
+          borderColor: 'transparent',
+          borderSize: 0,
+          borderDashedValue: [2, 2],
+          paddingLeft: 6,
+          paddingRight: 6,
+          paddingTop: 2,
+          paddingBottom: 2,
+          borderRadius: 2,
+        },
+      },
       tooltip: {
         showRule: 'follow_cross',
         showType: 'standard',
@@ -542,6 +562,8 @@ export function buildChartStyles(
           family: crosshairPriceFont,
           weight: crosshairPriceWeight,
           backgroundColor: crosshairPriceBg,
+          borderSize: 0,
+          borderColor: 'transparent',
           borderRadius: 4,
           paddingLeft: 5,
           paddingRight: 5,
@@ -566,6 +588,8 @@ export function buildChartStyles(
           family: crosshairTimeFont,
           weight: crosshairTimeWeight,
           backgroundColor: crosshairTimeBg,
+          borderSize: 0,
+          borderColor: 'transparent',
           borderRadius: 4,
           paddingLeft: 5,
           paddingRight: 5,
