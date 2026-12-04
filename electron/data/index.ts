@@ -91,6 +91,7 @@ import {
 import { FutuOpenDClient, instrumentToFutuSecurity } from './futu.js';
 import { isMt5NativeTimeframe, Mt5GatewayClient } from './mt5.js';
 import { Mt5GatewayProcessManager } from './mt5GatewayProcess.js';
+import { rankSearchResults } from './searchRank.js';
 
 interface CacheEntry {
   expiresAt: number;
@@ -379,7 +380,7 @@ export class MarketDataManager {
       }
     }
 
-    return merged.slice(0, 40);
+    return rankSearchResults(merged, q).slice(0, 40);
   }
 
   async getKlines(params: KlineRequestParams): Promise<Candle[]> {

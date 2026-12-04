@@ -230,6 +230,18 @@ export function warmupCryptoPairs(options?: CryptoSearchOptions): void {
   inFlightPairsLoad = { key, promise };
 }
 
+/**
+ * Word-start match on a pair name, splitting camelCase too, so "AMD" finds
+ * "AMD Ondo Tokenized" but not "AmazingTeamDAO".
+ */
+function nameHasWordStartingWith(name: string, upperQuery: string): boolean {
+  const words = name
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean);
+  return words.some((w) => w.toUpperCase().startsWith(upperQuery));
+}
+
 export async function searchBinance(
   query: string,
   restBaseUrl = 'https://data-api.binance.vision',
@@ -257,12 +269,11 @@ export async function searchBinance(
 
   for (const item of pairs) {
     const sym = item.symbol.toUpperCase();
-    const nm = item.name.toUpperCase();
     if (sym === q || sym === `${q}USDT`) {
       exact.push(item);
     } else if (sym.startsWith(q)) {
       startsWith.push(item);
-    } else if (sym.includes(q) || nm.includes(q)) {
+    } else if (sym.includes(q) || nameHasWordStartingWith(item.name, q)) {
       contains.push(item);
     }
   }
