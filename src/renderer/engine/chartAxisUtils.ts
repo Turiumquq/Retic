@@ -1,4 +1,79 @@
-import type { Chart } from 'klinecharts';
+import type { AxisRange, Chart } from 'klinecharts';
+
+/**
+ * Format a percentage Y-axis value with explicit sign for positive values,
+ * normalizing near-zero negative floats (`-0.00%`) to `0.00%`.
+ */
+export function formatPercentageAxisText(value: number): string {
+  if (!Number.isFinite(value)) return '0.00%';
+  const rounded = Number(value.toFixed(2));
+  const safe = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
+  return `${safe > 0 ? '+' : ''}${safe.toFixed(2)}%`;
+}
+
+/**
+ * Resolve the 0% reference price for the percentage Y-axis:
+ * - When a chart has an explicit baseline registered (e.g. intraday area chart's
+ *   previous close / session baseline), anchor 0% to that baseline.
+ * - Otherwise (e.g. multi-day K-line charts), keep klinecharts' default of
+ *   anchoring 0% to the first visible bar's close.
+ */
+export function resolvePercentageAxisBasePrice(
+  chart: Pick<Chart, 'id' | 'getDataList' | 'getVisibleRange'>,
+  baselineByChartId: ReadonlyMap<string, number>,
+): number | null {
+  const registered = baselineByChartId.get(chart.id);
+  if (typeof registered === 'number' && Number.isFinite(registered) && registered > 0) {
+    return registered;
+  }
+  const dataList = chart.getDataList();
+  const visibleRange = chart.getVisibleRange();
+  const firstVisible = dataList[visibleRange.from];
+  if (
+    firstVisible &&
+    typeof firstVisible.close === 'number' &&
+    Number.isFinite(firstVisible.close) &&
+    firstVisible.close > 0
+  ) {
+    return firstVisible.close;
+  }
+  return null;
+}
+
+/**
+ * Convert a price-space `defaultRange` into a percentage `AxisRange` anchored
+ * at `basePrice` (`(price - basePrice) / basePrice * 100`).
+ */
+export function computePercentageAxisRange(
+  defaultRange: AxisRange,
+  basePrice: number,
+): AxisRange {
+  if (!Number.isFinite(basePrice) || basePrice <= 0) {
+    return defaultRange;
+  }
+  let from = defaultRange.from;
+  let to = defaultRange.to;
+  if (from === to) {
+    const span = Math.max(Math.abs(basePrice) * 1e-4, 1e-6);
+    from -= span;
+    to += span;
+  }
+  const range = to - from;
+  const realFrom = ((from - basePrice) / basePrice) * 100;
+  const realTo = ((to - basePrice) / basePrice) * 100;
+  const realRange = realTo - realFrom;
+  return {
+    from,
+    to,
+    range,
+    realFrom,
+    realTo,
+    realRange,
+    displayFrom: realFrom,
+    displayTo: realTo,
+    displayRange: realRange,
+  };
+}
 
 export interface AutoScaleYAxisLike {
   id?: string;

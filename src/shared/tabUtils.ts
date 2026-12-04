@@ -44,7 +44,10 @@ export function cloneIndicators(
   idFactory: IdFactory,
 ): IndicatorInstance[] {
   return indicators.map((ind) =>
-    cloneIndicatorInstance(ind, idFactory(ind.kind === 'custom' ? 'cs' : 'bi')),
+    cloneIndicatorInstance(
+      ind,
+      idFactory(ind.kind === 'custom' ? 'cs' : ind.kind === 'fundamental' ? 'fn' : 'bi'),
+    ),
   );
 }
 

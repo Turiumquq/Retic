@@ -21,7 +21,7 @@ import { fetchEmJsonWithRetry, toFiniteNumber } from './eastmoney.js';
 const DATACENTER_BASE = 'https://datacenter.eastmoney.com/securities/api/data/v1/get';
 const DATACENTER_WEB_BASE = 'https://datacenter-web.eastmoney.com/api/data/v1/get';
 export const FUNDAMENTALS_TTL_MS = 12 * 60 * 60 * 1000;
-export const FUNDAMENTALS_SCHEMA_VERSION = 2;
+export const FUNDAMENTALS_SCHEMA_VERSION = 3;
 
 interface EastmoneyDatacenterResponse {
   success?: boolean;
@@ -594,6 +594,16 @@ export function parseUsDividendRows(
   return list.sort((a, b) => b.exDate.localeCompare(a.exDate));
 }
 
+function extractTopCategory(raw: unknown): string | undefined {
+  const s = cleanString(raw);
+  if (!s) return undefined;
+  const parts = s
+    .split(/[-—/]/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return parts.length > 0 ? parts[0] : undefined;
+}
+
 export function parseCnProfileRow(
   row: Record<string, unknown> | undefined,
   instrument: Instrument,
@@ -610,10 +620,16 @@ export function parseCnProfileRow(
         .slice(0, 6)
     : undefined;
   const founded = toIsoDate(row.FOUND_DATE) ?? cleanString(row.FOUND_DATE);
+  const industry = cleanString(row.EM2016) ?? cleanString(row.CSRC_INDUSTRY_NAME);
+  const sector =
+    extractTopCategory(row.EM2016) ??
+    cleanString(row.BOARD_NAME_1LEVEL) ??
+    extractTopCategory(row.CSRC_INDUSTRY_NAME);
   return {
     name: cleanString(row.ORG_NAME) ?? cleanString(row.SECURITY_NAME_ABBR) ?? instrument.name,
     enName: cleanString(row.ORG_NAME_EN),
-    industry: cleanString(row.EM2016) ?? cleanString(row.CSRC_INDUSTRY_NAME),
+    sector,
+    industry,
     concepts,
     founded: founded ? founded.slice(0, 4) : undefined,
     exchange: cleanString(row.TRADE_MARKET_ZF) ?? cleanString(row.TRADE_MARKET) ?? instrument.exchange,
@@ -625,14 +641,21 @@ export function parseCnProfileRow(
 export function parseHkOrUsProfileRow(
   row: Record<string, unknown> | undefined,
   instrument: Instrument,
+  sectorOverride?: string,
 ): CompanyFundamentals['profile'] {
   if (!row) {
-    return { name: instrument.name, exchange: instrument.exchange };
+    return {
+      name: instrument.name,
+      exchange: instrument.exchange,
+      ...(sectorOverride ? { sector: sectorOverride } : {}),
+    };
   }
   const founded = cleanString(row.FOUND_DATE);
+  const sector = cleanString(sectorOverride) ?? extractTopCategory(row.INDUSTRY_TYPE);
   return {
     name: cleanString(row.ORG_NAME) ?? cleanString(row.SECURITY_NAME_ABBR) ?? instrument.name,
     enName: cleanString(row.ORG_EN_ABBR),
+    sector,
     industry: cleanString(row.BELONG_INDUSTRY),
     founded: founded ? founded.slice(0, 4) : undefined,
     exchange: cleanString(row.BELONG_MARKET) ?? instrument.exchange,
@@ -1475,8 +1498,13 @@ export async function fetchCompanyFundamentals(
     };
   } else {
     // US
-    const usTicker = encodeURIComponent(secucode.split('.')[0].toUpperCase());
-    const [finRes, prodRes, regRes, divRes, valRes, profRes, nqFcRes, nqDateRes] =
+    const [usCode, usSuffix] = secucode.split('.');
+    const usTicker = encodeURIComponent(usCode.toUpperCase());
+    const usSecid =
+      instrument.secid && /^10[567]\./.test(instrument.secid)
+        ? instrument.secid
+        : `${usSuffix === 'N' ? '106' : usSuffix === 'A' ? '107' : '105'}.${usCode.toUpperCase()}`;
+    const [finRes, prodRes, regRes, divRes, valRes, profRes, nqFcRes, nqDateRes, usSectorRes] =
       await Promise.allSettled([
         fetchDatacenterRows('RPT_USF10_FN_GMAININDICATOR', secucode, 'REPORT_DATE', 40),
         fetchDatacenterRows('RPT_USF10_INFO_PRODUCTSTRUCTURE', secucode, 'REPORT_DATE', 30),
@@ -1486,6 +1514,10 @@ export async function fetchCompanyFundamentals(
         fetchDatacenterRows('RPT_USF10_INFO_ORGPROFILE', secucode, 'SECUCODE', 1),
         fetchNasdaqJson(`https://api.nasdaq.com/api/analyst/${usTicker}/earnings-forecast`),
         fetchNasdaqJson(`https://api.nasdaq.com/api/analyst/${usTicker}/earnings-date`),
+        fetchEmJsonWithRetry<{ data?: { f127?: string } }>(
+          `https://push2.eastmoney.com/api/qt/stock/get?secid=${encodeURIComponent(usSecid)}&fields=f127`,
+          4000,
+        ),
       ]);
 
     const fin =
@@ -1511,11 +1543,18 @@ export async function fetchCompanyFundamentals(
         ? (succeededCount++, parseUsValuationRow(valRes.value[0]))
         : ((moduleErrors.snapshot = '估值快照获取失败'), {});
 
+    const usSector =
+      usSectorRes.status === 'fulfilled' ? cleanString(usSectorRes.value?.data?.f127) : undefined;
+
     const profile =
       profRes.status === 'fulfilled'
-        ? (succeededCount++, parseHkOrUsProfileRow(profRes.value[0], instrument))
+        ? (succeededCount++, parseHkOrUsProfileRow(profRes.value[0], instrument, usSector))
         : ((moduleErrors.profile = '公司简介获取失败'),
-          { name: instrument.name, exchange: instrument.exchange });
+          {
+            name: instrument.name,
+            exchange: instrument.exchange,
+            ...(usSector ? { sector: usSector } : {}),
+          });
 
     const latestActualDate = fin.periods[fin.periods.length - 1]?.reportDate;
     const forecast = parseNasdaqEarningsForecast(

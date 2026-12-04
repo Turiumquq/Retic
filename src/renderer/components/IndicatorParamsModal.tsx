@@ -21,6 +21,14 @@ import {
   resolveIndicatorLineStyles,
   suggestNextPeriod,
 } from '../engine/builtins.js';
+import {
+  FUNDAMENTAL_PERIOD_MODE_LABELS,
+  getFundamentalMeta,
+  resolveFundamentalDisplayStyle,
+  resolveFundamentalPeriodMode,
+  type FundamentalDisplayStyle,
+  type FundamentalPeriodMode,
+} from '../engine/fundamentalIndicators.js';
 import { executeScript, type ScriptInputDef } from '../engine/scriptEngine.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore.js';
@@ -146,6 +154,11 @@ export const IndicatorParamsModal: React.FC = () => {
       ? BUILTIN_INDICATORS.find((b) => b.name === indicator.name)
       : undefined;
 
+  const fundamentalMeta =
+    indicator?.kind === 'fundamental'
+      ? getFundamentalMeta(indicator.name)
+      : undefined;
+
   const customScript =
     indicator?.kind === 'custom'
       ? scripts.find((s) => s.id === indicator.scriptId)
@@ -182,6 +195,18 @@ export const IndicatorParamsModal: React.FC = () => {
 
   const fixedLineDefs: CustomLineDef[] = useMemo(() => {
     if (!indicator) return [];
+    if (indicator.kind === 'fundamental' && fundamentalMeta) {
+      return [
+        {
+          label: fundamentalMeta.shortTitle,
+          defaultStyle: {
+            color: fundamentalMeta.defaultColor,
+            size: 1.5,
+            style: 'solid',
+          },
+        },
+      ];
+    }
     if (indicator.kind === 'builtin' && meta && !meta.variablePeriods) {
       return (meta.lineLabels ?? []).map((label, idx) => ({
         label,
@@ -205,7 +230,7 @@ export const IndicatorParamsModal: React.FC = () => {
         }));
     }
     return [];
-  }, [indicator?.instanceId, indicator?.kind, meta, customProbe]);
+  }, [indicator?.instanceId, indicator?.kind, meta, fundamentalMeta, customProbe]);
 
   const initialRef = useRef<InitialSnapshot | null>(null);
   const [activeTab, setActiveTab] = useState<'main' | 'visibility'>('main');
@@ -217,6 +242,10 @@ export const IndicatorParamsModal: React.FC = () => {
   // Fixed-param mode state
   const [paramDraft, setParamDraft] = useState<Record<string, number>>({});
   const [paramStrs, setParamStrs] = useState<Record<string, string>>({});
+
+  // Fundamental indicator params state
+  const [fundPeriodMode, setFundPeriodMode] = useState<FundamentalPeriodMode>('FQ');
+  const [fundDisplayStyle, setFundDisplayStyle] = useState<FundamentalDisplayStyle>('bar');
 
   // Shared line styles state
   const [lineStyles, setLineStyles] = useState<IndicatorLineStyleConfig[]>([]);
@@ -264,6 +293,23 @@ export const IndicatorParamsModal: React.FC = () => {
       setPeriods(resolvedPeriods);
       setPeriodStrs(resolvedPeriods.map((n) => String(n)));
       setLineStyles(resolvedStyles);
+    } else if (fundamentalMeta) {
+      setFundPeriodMode(resolveFundamentalPeriodMode(fundamentalMeta, indicator));
+      setFundDisplayStyle(resolveFundamentalDisplayStyle(fundamentalMeta, indicator));
+      const saved = indicator.lineStyles?.[0];
+      setLineStyles([
+        {
+          color:
+            typeof saved?.color === 'string' && saved.color.trim()
+              ? saved.color.trim()
+              : fundamentalMeta.defaultColor,
+          size:
+            typeof saved?.size === 'number' && Number.isFinite(saved.size) && saved.size > 0
+              ? saved.size
+              : 1.5,
+          style: saved?.style === 'dashed' ? 'dashed' : 'solid',
+        },
+      ]);
     } else {
       const initVals: Record<string, number> = {};
       const initStrs: Record<string, string> = {};
@@ -400,12 +446,42 @@ export const IndicatorParamsModal: React.FC = () => {
         dynamicPeriods: periods,
         lineStyles: nextStyles,
       });
+    } else if (fundamentalMeta) {
+      updateIndicatorConfig(slot.slotId, indicator.instanceId, {
+        params: {
+          periodMode: fundPeriodMode,
+          displayStyle: fundDisplayStyle,
+        },
+        lineStyles: nextStyles,
+      });
     } else {
       updateIndicatorConfig(slot.slotId, indicator.instanceId, {
         params: paramDraft,
         lineStyles: nextStyles,
       });
     }
+  };
+
+  const handleFundPeriodModeChange = (mode: FundamentalPeriodMode) => {
+    setFundPeriodMode(mode);
+    updateIndicatorConfig(slot.slotId, indicator.instanceId, {
+      params: {
+        periodMode: mode,
+        displayStyle: fundDisplayStyle,
+      },
+      lineStyles: lineStyles.length > 0 ? lineStyles : undefined,
+    });
+  };
+
+  const handleFundDisplayStyleChange = (style: FundamentalDisplayStyle) => {
+    setFundDisplayStyle(style);
+    updateIndicatorConfig(slot.slotId, indicator.instanceId, {
+      params: {
+        periodMode: fundPeriodMode,
+        displayStyle: style,
+      },
+      lineStyles: lineStyles.length > 0 ? lineStyles : undefined,
+    });
   };
 
   const handleFixedParamChange = (f: ParamField, raw: string) => {
@@ -484,6 +560,24 @@ export const IndicatorParamsModal: React.FC = () => {
       updateIndicatorConfig(slot.slotId, indicator.instanceId, {
         params: builtinArrayToParamsRecord(defPeriods),
         dynamicPeriods: defPeriods,
+        lineStyles: defStyles,
+        visibility: null,
+      });
+      return;
+    }
+
+    if (fundamentalMeta) {
+      const defStyles: IndicatorLineStyleConfig[] = [
+        { color: fundamentalMeta.defaultColor, size: 1.5, style: 'solid' },
+      ];
+      setFundPeriodMode(fundamentalMeta.defaultPeriodMode);
+      setFundDisplayStyle(fundamentalMeta.defaultDisplayStyle);
+      setLineStyles(defStyles);
+      updateIndicatorConfig(slot.slotId, indicator.instanceId, {
+        params: {
+          periodMode: fundamentalMeta.defaultPeriodMode,
+          displayStyle: fundamentalMeta.defaultDisplayStyle,
+        },
         lineStyles: defStyles,
         visibility: null,
       });
@@ -570,7 +664,76 @@ export const IndicatorParamsModal: React.FC = () => {
         <div className="ind-muted-note">主图背景模式下不显示均量线</div>
       )}
 
-      {isVariable && meta ? (
+      {fundamentalMeta ? (
+        <>
+          <div className="ind-params-list">
+            {fundamentalMeta.supportsPeriodMode && (
+              <div className="ind-param-row">
+                <label className="ind-param-label">报告口径</label>
+                <div className="dm-seg">
+                  {(['FQ', 'FY', 'YTD'] as FundamentalPeriodMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`dm-seg-btn ${fundPeriodMode === mode ? 'active' : ''}`}
+                      style={{ padding: '0 9px' }}
+                      onClick={() => handleFundPeriodModeChange(mode)}
+                    >
+                      {FUNDAMENTAL_PERIOD_MODE_LABELS[mode]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {fundamentalMeta.name !== 'FUND_PE_TTM' && (
+              <div className="ind-param-row">
+                <label className="ind-param-label">展示样式</label>
+                <div className="dm-seg">
+                  <button
+                    type="button"
+                    className={`dm-seg-btn ${fundDisplayStyle === 'bar' ? 'active' : ''}`}
+                    style={{ padding: '0 10px' }}
+                    onClick={() => handleFundDisplayStyleChange('bar')}
+                  >
+                    柱状
+                  </button>
+                  <button
+                    type="button"
+                    className={`dm-seg-btn ${fundDisplayStyle === 'line' ? 'active' : ''}`}
+                    style={{ padding: '0 10px' }}
+                    onClick={() => handleFundDisplayStyleChange('line')}
+                  >
+                    折线
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="ind-section-sep" />
+
+          {fixedLineDefs.length > 0 && (
+            <div className="ind-rows-stack">
+              {fixedLineDefs.map((def, idx) => {
+                const ls = lineStyles[idx] ?? def.defaultStyle;
+                const rowColor = /^#[0-9a-fA-F]{6}$/.test(ls.color)
+                  ? ls.color
+                  : def.defaultStyle.color;
+                return (
+                  <div key={idx} className="ind-style-row">
+                    <span className="ind-style-label" data-tip-overflow data-tip={def.label}>
+                      {def.label}
+                    </span>
+                    <div className="ind-style-controls">
+                      {renderStrokeControls(idx, ls, rowColor)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      ) : isVariable && meta ? (
         <>
           {meta.periodPresets && meta.periodPresets.length > 0 && (
             <div className="ind-preset-bar">

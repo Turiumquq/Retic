@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, screen } from 'electron';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -182,6 +182,11 @@ function createWindow(initialTheme: 'dark' | 'light'): void {
     emitMaximizedState();
     persistWindowStateNow();
   });
+  // Polling-based live charts may have missed bars while the window was in the
+  // background; re-sync them as soon as the user comes back.
+  mainWindow.on('focus', () => dataManager?.refreshLiveSubscriptions());
+  mainWindow.on('show', () => dataManager?.refreshLiveSubscriptions());
+  mainWindow.on('restore', () => dataManager?.refreshLiveSubscriptions());
   mainWindow.on('enter-full-screen', emitMaximizedState);
   mainWindow.on('leave-full-screen', emitMaximizedState);
   mainWindow.on('close', persistWindowStateNow);
@@ -558,6 +563,14 @@ void app.whenReady().then(() => {
   if (initial.settings.mt5Enabled && initial.settings.mt5AutoLaunchTerminal) {
     void launchMt5Terminal(initial.settings.mt5TerminalPath);
   }
+
+  dataManager.setKlineResetListener((subId) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('market:kline-reset', { subId });
+    }
+  });
+  powerMonitor.on('resume', () => dataManager?.refreshLiveSubscriptions());
+  powerMonitor.on('unlock-screen', () => dataManager?.refreshLiveSubscriptions());
 
   registerIpcHandlers();
   createWindow(resolveInitialTheme(initial.settings.theme));

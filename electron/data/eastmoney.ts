@@ -507,6 +507,122 @@ export interface EastmoneySseTick {
   change: number;
   changePercent: number;
   volume: number;
+  /** True once a valid `f60` (yesterday close) has been seen on this SSE stream. */
+  hasPrevClose: boolean;
+}
+
+function parseOptionalFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === '-') return undefined;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function parseOptionalPositiveNumber(value: unknown): number | undefined {
+  const num = parseOptionalFiniteNumber(value);
+  return num !== undefined && num > 0 ? num : undefined;
+}
+
+/**
+ * Stateful decoder for Eastmoney SSE frames.
+ *
+ * Frame 1 arrives with `full: 1` containing the full quote snapshot (`f43`, `f44`,
+ * `f45`, `f46`, `f47`, `f60`, `f169`, `f170`). Subsequent frames arrive with
+ * `full: 0` containing ONLY changed fields (omitting `f60` prevClose and `f44`/`f45`/`f46`
+ * day OHLC). Accumulating per connection keeps `prevClose` and intraday OHLC intact
+ * instead of defaulting missing fields to the current tick price.
+ */
+export class EastmoneySseAccumulator {
+  private price = 0;
+  private prevClose = 0;
+  private high = 0;
+  private low = 0;
+  private open = 0;
+  private volume = 0;
+  private change = 0;
+  private changePercent = 0;
+
+  reset(): void {
+    this.price = 0;
+    this.prevClose = 0;
+    this.high = 0;
+    this.low = 0;
+    this.open = 0;
+    this.volume = 0;
+    this.change = 0;
+    this.changePercent = 0;
+  }
+
+  applyFrame(payload: {
+    full?: number;
+    data?: Record<string, unknown> | null;
+  }): EastmoneySseTick | null {
+    const d = payload?.data;
+    if (!d || typeof d !== 'object') return null;
+
+    if (payload.full === 1) {
+      this.reset();
+    }
+
+    const nextPrice = parseOptionalPositiveNumber(d.f43);
+    if (nextPrice !== undefined) this.price = nextPrice;
+    if (!(this.price > 0)) return null;
+
+    const nextPrevClose = parseOptionalPositiveNumber(d.f60);
+    if (nextPrevClose !== undefined) this.prevClose = nextPrevClose;
+
+    const nextHigh = parseOptionalPositiveNumber(d.f44);
+    if (nextHigh !== undefined) this.high = nextHigh;
+
+    const nextLow = parseOptionalPositiveNumber(d.f45);
+    if (nextLow !== undefined) this.low = nextLow;
+
+    const nextOpen = parseOptionalPositiveNumber(d.f46);
+    if (nextOpen !== undefined) this.open = nextOpen;
+
+    const nextVolume = parseOptionalFiniteNumber(d.f47);
+    if (nextVolume !== undefined && nextVolume >= 0) this.volume = nextVolume;
+
+    const hasPrevClose = this.prevClose > 0;
+    const nextChange = parseOptionalFiniteNumber(d.f169);
+    const nextChangePercent = parseOptionalFiniteNumber(d.f170);
+
+    if (nextChange !== undefined) {
+      this.change = nextChange;
+    } else if (hasPrevClose) {
+      this.change = this.price - this.prevClose;
+    }
+
+    if (nextChangePercent !== undefined) {
+      this.changePercent = nextChangePercent;
+    } else if (hasPrevClose) {
+      this.changePercent = ((this.price - this.prevClose) / this.prevClose) * 100;
+    }
+
+    const high = this.high > 0 ? Math.max(this.high, this.price) : this.price;
+    const low = this.low > 0 ? Math.min(this.low, this.price) : this.price;
+    const open = this.open > 0 ? this.open : this.price;
+    this.high = high;
+    this.low = low;
+
+    return {
+      price: this.price,
+      high,
+      low,
+      open,
+      prevClose: hasPrevClose ? this.prevClose : this.price,
+      change: this.change,
+      changePercent: this.changePercent,
+      volume: this.volume,
+      hasPrevClose,
+    };
+  }
 }
 
 export function subscribeEastmoneySSE(
@@ -543,6 +659,7 @@ export function subscribeEastmoneySSE(
       return;
     }
     controller = new AbortController();
+    const accumulator = new EastmoneySseAccumulator();
     try {
       const res = await fetch(url, {
         headers: {
@@ -577,32 +694,11 @@ export function subscribeEastmoneySSE(
           if (dataLines.length === 0) continue;
           try {
             const payload = JSON.parse(dataLines.join('\n')) as {
+              full?: number;
               data?: Record<string, unknown> | null;
             };
-            const d = payload?.data;
-            if (!d) continue;
-            const price = toFiniteNumber(d.f43, 0);
-            if (price <= 0) continue;
-            const prevClose = toFiniteNumber(d.f60, price);
-            const high = toFiniteNumber(d.f44, price);
-            const low = toFiniteNumber(d.f45, price);
-            const open = toFiniteNumber(d.f46, price);
-            const volume = toFiniteNumber(d.f47, 0);
-            const change = toFiniteNumber(d.f169, price - prevClose);
-            const changePercent = toFiniteNumber(
-              d.f170,
-              prevClose > 0 ? ((price - prevClose) / prevClose) * 100 : 0,
-            );
-            onTick({
-              price,
-              high,
-              low,
-              open,
-              prevClose,
-              change,
-              changePercent,
-              volume,
-            });
+            const tick = accumulator.applyFrame(payload);
+            if (tick) onTick(tick);
           } catch {
             // ignore non-JSON heartbeat frames
           }

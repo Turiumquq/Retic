@@ -68,6 +68,7 @@ import {
   builtinArrayToParamsRecord,
   resolveIndicatorLineStyles,
 } from '../engine/builtins.js';
+import { getFundamentalMeta } from '../engine/fundamentalIndicators.js';
 import { executeScript } from '../engine/scriptEngine.js';
 import {
   addInstrumentToCollection,
@@ -210,7 +211,9 @@ interface AppStore extends PersistedState {
   setSlotYAxisMode: (slotId: string, mode: YAxisScaleMode) => void;
 
   addBuiltinIndicator: (slotId: string, name: string) => void;
+  addFundamentalIndicator: (slotId: string, name: string) => void;
   addCustomIndicator: (slotId: string, scriptId: string) => void;
+  toggleFavoriteIndicator: (favKey: string) => void;
   removeIndicator: (slotId: string, instanceId: string) => void;
   toggleIndicatorVisibility: (slotId: string, instanceId: string) => void;
   updateIndicatorParams: (
@@ -519,6 +522,15 @@ function mergeSettings(raw?: Partial<AppSettings>): AppSettings {
           (raw?.favoriteChartKinds as unknown[]).includes(k),
         )
       : [...DEFAULT_SETTINGS.favoriteChartKinds],
+    favoriteIndicators: Array.isArray(raw?.favoriteIndicators)
+      ? Array.from(
+          new Set(
+            raw.favoriteIndicators.filter(
+              (v): v is string => typeof v === 'string' && v.trim().length > 0,
+            ),
+          ),
+        )
+      : [],
   };
   delete (merged as unknown as Record<string, unknown>).fontPreset;
   delete (merged as unknown as Record<string, unknown>).syncIndicatorsAcrossCharts;
@@ -1065,6 +1077,37 @@ export const useAppStore = create<AppStore>((set, get) => ({
     schedulePersist(get);
   },
 
+  addFundamentalIndicator: (slotId, name) => {
+    const meta = getFundamentalMeta(name);
+    if (!meta) return;
+    const instance: IndicatorInstance = {
+      instanceId: makeInstanceId('fn'),
+      kind: 'fundamental',
+      name: meta.name,
+      title: meta.title,
+      paneType: 'sub',
+      params: {
+        periodMode: meta.defaultPeriodMode,
+        displayStyle: meta.defaultDisplayStyle,
+      },
+      lineStyles: [
+        {
+          color: meta.defaultColor,
+          size: 1.5,
+          style: 'solid',
+        },
+      ],
+      visible: true,
+    };
+    set((state) =>
+      applyIndicatorMutation(state, slotId, (indicators) => [
+        ...indicators,
+        instance,
+      ]),
+    );
+    schedulePersist(get);
+  },
+
   addCustomIndicator: (slotId, scriptId) => {
     const script = get().scripts.find((s) => s.id === scriptId);
     if (!script) return;
@@ -1091,6 +1134,23 @@ export const useAppStore = create<AppStore>((set, get) => ({
         instance,
       ]),
     );
+    schedulePersist(get);
+  },
+
+  toggleFavoriteIndicator: (favKey) => {
+    const clean = favKey.trim();
+    if (!clean) return;
+    set((state) => {
+      const cur = state.settings.favoriteIndicators ?? [];
+      const exists = cur.includes(clean);
+      const next = exists ? cur.filter((k) => k !== clean) : [...cur, clean];
+      return {
+        settings: {
+          ...state.settings,
+          favoriteIndicators: next,
+        },
+      };
+    });
     schedulePersist(get);
   },
 
@@ -1275,10 +1335,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
         })),
       }));
       const nextTabs = syncIndicatorsToTabs(rawTabs, nextShared);
+      const favKey = `custom:${id}`;
+      const curFavs = state.settings.favoriteIndicators ?? [];
+      const nextSettings = curFavs.includes(favKey)
+        ? {
+            ...state.settings,
+            favoriteIndicators: curFavs.filter((k) => k !== favKey),
+          }
+        : state.settings;
       return {
         scripts: remaining,
         activeScriptId: nextActive,
         sharedIndicators: nextShared,
+        settings: nextSettings,
         ...syncActiveTabState(nextTabs, state.activeTabId),
         scriptRevision: state.scriptRevision + 1,
       };
@@ -1758,6 +1827,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         ...DEFAULT_SETTINGS,
         favoriteTimeframes: [...DEFAULT_SETTINGS.favoriteTimeframes],
         customTimeframes: [...DEFAULT_SETTINGS.customTimeframes],
+        favoriteIndicators: [],
       },
     });
     flushPersist(get);

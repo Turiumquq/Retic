@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronDown,
   ChevronUp,
+  Crosshair,
   Moon,
   RotateCcw,
   Sun,
@@ -26,6 +28,13 @@ import {
   type ThemeLabFontOverrides,
   type ThemeLabState,
 } from '../utils/themeLab.js';
+import {
+  buildCssRuleIndex,
+  inspectElementForThemeLab,
+  type CssRuleIndex,
+  type InspectorTargetItem,
+  type ThemeInspectResult,
+} from '../utils/themeInspector.js';
 import { getMarketUpDownColors } from '../engine/klineAdapter.js';
 import { APP_FONT_STACK } from '../../shared/defaults.js';
 
@@ -272,6 +281,8 @@ interface ColorControlRowProps {
   value: string;
   modified: boolean;
   supportsAlpha?: boolean;
+  rowKey?: string;
+  highlighted?: boolean;
   onChange: (next: string) => void;
   onReset: () => void;
 }
@@ -281,6 +292,8 @@ const ColorControlRow: React.FC<ColorControlRowProps> = ({
   value,
   modified,
   supportsAlpha,
+  rowKey,
+  highlighted,
   onChange,
   onReset,
 }) => {
@@ -305,7 +318,10 @@ const ColorControlRow: React.FC<ColorControlRowProps> = ({
   };
 
   return (
-    <div className="tl-row">
+    <div
+      className={`tl-row ${highlighted ? 'is-inspect-hit' : ''}`}
+      data-tl-key={rowKey}
+    >
       <span className={`tl-label ${modified ? 'modified' : ''}`}>{label}</span>
       <div className="tl-controls">
         <label className="tl-swatch-wrap">
@@ -366,6 +382,9 @@ const ColorControlRow: React.FC<ColorControlRowProps> = ({
 
 interface InlineTypographyRowProps {
   label?: string;
+  sizeLabel?: string;
+  sizeRowKey?: string;
+  highlightedKeys?: Set<string>;
   fontValue?: string;
   sizeValue?: number;
   defaultSize?: number;
@@ -382,6 +401,9 @@ interface InlineTypographyRowProps {
 
 const InlineTypographyRow: React.FC<InlineTypographyRowProps> = ({
   label = '字体',
+  sizeLabel = '字号',
+  sizeRowKey,
+  highlightedKeys,
   fontValue,
   sizeValue,
   defaultSize = 11,
@@ -465,8 +487,11 @@ const InlineTypographyRow: React.FC<InlineTypographyRowProps> = ({
       </div>
 
       {onSizeChange && (
-        <div className="tl-row">
-          <span className={`tl-label ${sizeValue !== undefined ? 'modified' : ''}`}>字号</span>
+        <div
+          className={`tl-row ${sizeRowKey && highlightedKeys?.has(sizeRowKey) ? 'is-inspect-hit' : ''}`}
+          data-tl-key={sizeRowKey}
+        >
+          <span className={`tl-label ${sizeValue !== undefined ? 'modified' : ''}`}>{sizeLabel}</span>
           <div className="tl-controls">
             <div className="dm-seg">
               {sizeOptions.map((sz) => (
@@ -572,6 +597,18 @@ export const ThemeLabPanel: React.FC = () => {
   const [cjkOnly, setCjkOnly] = useState(true);
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState('');
+  const [picking, setPicking] = useState(false);
+  const [hoverInspect, setHoverInspect] = useState<{
+    result: ThemeInspectResult;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [pickedResult, setPickedResult] = useState<ThemeInspectResult | null>(null);
+  const [highlightedKeys, setHighlightedKeys] = useState<Set<string>>(() => new Set());
+  const [pendingScrollKey, setPendingScrollKey] = useState<string | null>(null);
+  const ruleIndexRef = useRef<CssRuleIndex | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const skipTabScrollResetRef = useRef(false);
 
   // Floating position (docked neatly near right edge so chart & Y-axis stay visible)
   const [pos, setPos] = useState<{ x: number; y: number }>(() => ({
@@ -595,17 +632,76 @@ export const ThemeLabPanel: React.FC = () => {
   }, [themeLabOpen, systemFonts.length]);
 
   useEffect(() => {
-    if (!themeLabOpen) return;
+    if (!themeLabOpen) {
+      setPicking(false);
+      setHoverInspect(null);
+      return;
+    }
     const loaded = loadThemeLabState();
     labStateRef.current = loaded;
     setLabState(loaded);
   }, [themeLabOpen]);
 
+  // Settings → K 线颜色 writes the same state; pick up external commits while open.
+  const themeLabRev = useAppStore((s) => s.themeLabRev);
   useEffect(() => {
+    if (!themeLabOpen) return;
+    const latest = loadThemeLabState();
+    if (latest !== labStateRef.current) {
+      labStateRef.current = latest;
+      setLabState(latest);
+    }
+  }, [themeLabRev, themeLabOpen]);
+
+  useEffect(() => {
+    if (skipTabScrollResetRef.current) {
+      skipTabScrollResetRef.current = false;
+      return;
+    }
     if (bodyRef.current) {
       bodyRef.current.scrollTop = 0;
     }
   }, [tab]);
+
+  const flashHighlightKeys = useCallback((keys: string[]) => {
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    setHighlightedKeys(new Set(keys));
+    if (keys.length > 0) {
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedKeys(new Set());
+        highlightTimerRef.current = null;
+      }, 2800);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pendingScrollKey || collapsed) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const body = bodyRef.current;
+      if (!body) return;
+      const escaped =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(pendingScrollKey)
+          : pendingScrollKey.replace(/"/g, '\\"');
+      const targetEl = body.querySelector(`[data-tl-key="${escaped}"]`);
+      if (targetEl instanceof HTMLElement) {
+        targetEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+      setPendingScrollKey(null);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [pendingScrollKey, tab, collapsed]);
 
   const commit = (next: ThemeLabState) => {
     labStateRef.current = next;
@@ -656,13 +752,141 @@ export const ThemeLabPanel: React.FC = () => {
     commit({ ...cur, fonts: nextFonts });
   };
 
-  const selectFontSlot = (slotKey: FontSlotKey, jumpToTab = false) => {
+  const selectFontSlot = useCallback((slotKey: FontSlotKey, jumpToTab = false) => {
     const def = FONT_SLOTS.find((s) => s.key === slotKey);
     setFontTarget(slotKey);
     setCjkOnly(Boolean(def?.preferCjk));
     setFontFilter('');
     if (jumpToTab) setTab('font');
-  };
+  }, []);
+
+  const applyInspectResult = useCallback(
+    (result: ThemeInspectResult) => {
+      setPicking(false);
+      setHoverInspect(null);
+      setCollapsed(false);
+      setPickedResult(result);
+
+      const keysToHighlight = result.items
+        .map((i) => i.rowKey)
+        .filter((k): k is string => Boolean(k));
+      flashHighlightKeys(keysToHighlight);
+
+      if (result.primaryFontSlot) {
+        selectFontSlot(result.primaryFontSlot, false);
+      }
+      if (result.primaryRowKey) {
+        skipTabScrollResetRef.current = true;
+        setPendingScrollKey(result.primaryRowKey);
+      }
+      setTab(result.primaryTab);
+    },
+    [flashHighlightKeys, selectFontSlot],
+  );
+
+  const jumpToInspectItem = useCallback(
+    (item: InspectorTargetItem) => {
+      setCollapsed(false);
+      if (item.kind === 'font' && item.fontSlot) {
+        selectFontSlot(item.fontSlot, true);
+        flashHighlightKeys([`font:${item.fontSlot}`]);
+        return;
+      }
+      if (item.rowKey) {
+        skipTabScrollResetRef.current = true;
+        setPendingScrollKey(item.rowKey);
+        flashHighlightKeys([item.rowKey]);
+      }
+      setTab(item.tab);
+    },
+    [flashHighlightKeys, selectFontSlot],
+  );
+
+  useEffect(() => {
+    if (!picking) {
+      document.body.classList.remove('tl-picking-active');
+      return;
+    }
+
+    ruleIndexRef.current = buildCssRuleIndex();
+    document.body.classList.add('tl-picking-active');
+
+    let rafId = 0;
+    let lastClientX = 0;
+    let lastClientY = 0;
+
+    const inspectAt = (x: number, y: number): ThemeInspectResult | null => {
+      const idx = ruleIndexRef.current;
+      if (!idx) return null;
+      const target = document.elementFromPoint(x, y);
+      return inspectElementForThemeLab(target, x, y, idx);
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      lastClientX = e.clientX;
+      lastClientY = e.clientY;
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const result = inspectAt(lastClientX, lastClientY);
+        setHoverInspect(result ? { result, x: lastClientX, y: lastClientY } : null);
+      });
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Element | null;
+      if (target?.closest('.theme-lab-panel')) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as Element | null;
+      if (target?.closest('.theme-lab-panel')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      const result = inspectAt(e.clientX, e.clientY);
+      if (result) {
+        applyInspectResult(result);
+      } else {
+        setPicking(false);
+        setHoverInspect(null);
+      }
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setPicking(false);
+      setHoverInspect(null);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPicking(false);
+        setHoverInspect(null);
+      }
+    };
+
+    window.addEventListener('mousemove', onMouseMove, true);
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('click', onClick, true);
+    window.addEventListener('contextmenu', onContextMenu, true);
+    window.addEventListener('keydown', onKeyDown, true);
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      document.body.classList.remove('tl-picking-active');
+      window.removeEventListener('mousemove', onMouseMove, true);
+      window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('click', onClick, true);
+      window.removeEventListener('contextmenu', onContextMenu, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [picking, applyInspectResult]);
 
   const handleResetTheme = () => {
     const cur = labStateRef.current;
@@ -755,6 +979,8 @@ export const ThemeLabPanel: React.FC = () => {
       crosshairPriceColor: '#ffffff',
       crosshairTimeBg: crossBg,
       crosshairTimeColor: '#ffffff',
+      overlayTagBg: crossBg,
+      overlayTagColor: '#ffffff',
       highColor: isDark ? '#9c9ca0' : '#5a606d',
       lowColor: isDark ? '#9c9ca0' : '#5a606d',
       lastLineColor: upColor,
@@ -899,6 +1125,7 @@ export const ThemeLabPanel: React.FC = () => {
     items.map((item) => {
       const val =
         layer.css[item.key] ?? readComputedCssColor(item.fallbackVar ?? item.key);
+      const rowKey = `css:${item.key}`;
       return (
         <ColorControlRow
           key={item.key}
@@ -906,6 +1133,8 @@ export const ThemeLabPanel: React.FC = () => {
           value={val}
           modified={Boolean(layer.css[item.key])}
           supportsAlpha={item.supportsAlpha}
+          rowKey={rowKey}
+          highlighted={highlightedKeys.has(rowKey)}
           onChange={(next) => setCssToken(item.key, next)}
           onReset={() => setCssToken(item.key, null)}
         />
@@ -920,6 +1149,7 @@ export const ThemeLabPanel: React.FC = () => {
   ) => {
     const saved = layer.chart[key];
     const val = typeof saved === 'string' ? saved : fallbackVal;
+    const rowKey = `chart:${String(key)}`;
     return (
       <ColorControlRow
         key={String(key)}
@@ -927,15 +1157,31 @@ export const ThemeLabPanel: React.FC = () => {
         value={val}
         modified={typeof saved === 'string'}
         supportsAlpha={supportsAlpha}
+        rowKey={rowKey}
+        highlighted={highlightedKeys.has(rowKey)}
         onChange={(next) => setChartToken(key, next as never)}
         onReset={() => setChartToken(key, undefined)}
       />
     );
   };
 
+  const tooltipPos = hoverInspect
+    ? {
+        left: Math.min(
+          Math.max(8, hoverInspect.x + 14),
+          (typeof window !== 'undefined' ? window.innerWidth : 1280) - 276,
+        ),
+        top:
+          hoverInspect.y + 84 > (typeof window !== 'undefined' ? window.innerHeight : 800)
+            ? Math.max(8, hoverInspect.y - 78)
+            : hoverInspect.y + 14,
+      }
+    : null;
+
   return (
+    <>
     <div
-      className={`theme-lab-panel ${collapsed ? 'is-collapsed' : ''}`}
+      className={`theme-lab-panel ${collapsed ? 'is-collapsed' : ''} ${picking ? 'is-picking' : ''}`}
       style={{ left: pos.x, top: pos.y }}
       role="dialog"
       aria-label="实时调色盘"
@@ -945,6 +1191,19 @@ export const ThemeLabPanel: React.FC = () => {
           实时调色盘 · {isDark ? '深色' : '浅色'}
         </span>
         <div className="tl-head-actions">
+          <button
+            type="button"
+            className={`tl-pick-btn ${picking ? 'active' : ''}`}
+            title="指哪调哪：点击界面任意位置定位对应颜色和字体 (Esc 退出)"
+            aria-label="指哪调哪"
+            onClick={() => {
+              setPicking((p) => !p);
+              setHoverInspect(null);
+            }}
+          >
+            <Crosshair size={12} />
+            <span>{picking ? '点选...' : '指哪调哪'}</span>
+          </button>
           <button
             type="button"
             className="tl-head-btn"
@@ -995,6 +1254,61 @@ export const ThemeLabPanel: React.FC = () => {
               </button>
             ))}
           </div>
+
+          {pickedResult && (
+            <div className="tl-inspect-bar">
+              <div className="tl-inspect-head">
+                <span className="tl-inspect-title">
+                  <Crosshair size={11} />
+                  <span>{pickedResult.regionName}</span>
+                </span>
+                <div className="tl-inspect-actions">
+                  <button
+                    type="button"
+                    className="tl-link-btn"
+                    onClick={() => {
+                      setPicking(true);
+                      setHoverInspect(null);
+                    }}
+                  >
+                    再选
+                  </button>
+                  <button
+                    type="button"
+                    className="tl-inspect-close"
+                    aria-label="关闭定位条"
+                    onClick={() => {
+                      setPickedResult(null);
+                      setHighlightedKeys(new Set());
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              </div>
+              <div className="tl-inspect-chips">
+                {pickedResult.items.map((item) => {
+                  const isActive =
+                    (item.kind === 'font' && tab === 'font' && fontTarget === item.fontSlot) ||
+                    (item.rowKey !== undefined && highlightedKeys.has(item.rowKey) && tab === item.tab);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`tl-inspect-chip kind-${item.kind} ${isActive ? 'active' : ''}`}
+                      title={`跳转到「${item.tabLabel}」→ ${item.label}`}
+                      onClick={() => jumpToInspectItem(item)}
+                    >
+                      <span className="tl-inspect-chip-tag">
+                        {item.kind === 'color' ? item.tabLabel : item.kind === 'font' ? '字体' : '字号'}
+                      </span>
+                      <span className="tl-inspect-chip-label">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {tab === 'font' && (
             <div className="tl-specimen-dock">
@@ -1106,6 +1420,8 @@ export const ThemeLabPanel: React.FC = () => {
                     label="画布背景"
                     value={layer.css['--chart-bg'] ?? readComputedCssColor('--bg-surface')}
                     modified={Boolean(layer.css['--chart-bg'])}
+                    rowKey="css:--chart-bg"
+                    highlighted={highlightedKeys.has('css:--chart-bg')}
                     onChange={(next) => setCssToken('--chart-bg', next)}
                     onReset={() => setCssToken('--chart-bg', null)}
                   />
@@ -1211,7 +1527,10 @@ export const ThemeLabPanel: React.FC = () => {
                   {lastLineMode === 'custom' &&
                     renderChartColorRow('lastLineColor', '最新价线', chartDefaults.lastLineColor)}
 
-                  <div className="tl-row">
+                  <div
+                    className={`tl-row ${lastTagMode !== 'custom' && highlightedKeys.has('chart:lastTagBg') ? 'is-inspect-hit' : ''}`}
+                    data-tl-key={lastTagMode !== 'custom' ? 'chart:lastTagBg' : undefined}
+                  >
                     <span className="tl-label">标签框背景</span>
                     <div className="dm-seg">
                       <button
@@ -1323,7 +1642,10 @@ export const ThemeLabPanel: React.FC = () => {
 
                 <div className="tl-group">
                   <div className="tl-group-title">倒计时框</div>
-                  <div className="tl-row">
+                  <div
+                    className={`tl-row ${countdownMode !== 'custom' && highlightedKeys.has('chart:countdownBg') ? 'is-inspect-hit' : ''}`}
+                    data-tl-key={countdownMode !== 'custom' ? 'chart:countdownBg' : undefined}
+                  >
                     <span className="tl-label">背景模式</span>
                     <div className="dm-seg">
                       <button
@@ -1452,6 +1774,18 @@ export const ThemeLabPanel: React.FC = () => {
                     onWeightChange={(v) => setFontField('crosshairTimeWeight', v)}
                     onJumpToBrowser={() => selectFontSlot('crosshairTimeFont', true)}
                   />
+
+                  <div className="tl-subsep" />
+                  {renderChartColorRow(
+                    'overlayTagBg',
+                    '画图轴标底',
+                    layer.chart.crosshairTimeBg ?? layer.chart.crosshairTextBg ?? chartDefaults.overlayTagBg,
+                  )}
+                  {renderChartColorRow(
+                    'overlayTagColor',
+                    '画图轴标字',
+                    layer.chart.crosshairTimeColor ?? layer.chart.crosshairTextColor ?? chartDefaults.overlayTagColor,
+                  )}
                 </div>
               </div>
             )}
@@ -1507,11 +1841,18 @@ export const ThemeLabPanel: React.FC = () => {
                   {renderCssRows(REPLAY_ITEMS)}
                   <InlineTypographyRow
                     label="回放条字体"
+                    sizeLabel="回放条字号"
+                    sizeRowKey="size:replayBarSize"
+                    highlightedKeys={highlightedKeys}
                     fontValue={labState.fonts.replayBarFont}
+                    sizeValue={labState.fonts.replayBarSize}
+                    defaultSize={12}
+                    sizeOptions={[11, 12, 13, 14]}
                     showWeight={false}
                     fonts={systemFonts}
                     preferCjk
                     onFontChange={(v) => setFontField('replayBarFont', v)}
+                    onSizeChange={(v) => setFontField('replayBarSize', v)}
                     onJumpToBrowser={() => selectFontSlot('replayBarFont', true)}
                   />
                 </div>
@@ -1521,10 +1862,17 @@ export const ThemeLabPanel: React.FC = () => {
                   {renderCssRows(HUD_OVERLAY_ITEMS)}
                   <InlineTypographyRow
                     label="读数栏字体"
+                    sizeLabel="读数栏字号"
+                    sizeRowKey="size:hudSize"
+                    highlightedKeys={highlightedKeys}
                     fontValue={labState.fonts.hudFont}
+                    sizeValue={labState.fonts.hudSize}
+                    defaultSize={11}
+                    sizeOptions={[11, 12, 13, 14]}
                     showWeight={false}
                     fonts={systemFonts}
                     onFontChange={(v) => setFontField('hudFont', v)}
+                    onSizeChange={(v) => setFontField('hudSize', v)}
                     onJumpToBrowser={() => selectFontSlot('hudFont', true)}
                   />
                 </div>
@@ -1569,22 +1917,98 @@ export const ThemeLabPanel: React.FC = () => {
                 </div>
 
                 <div className="tl-group">
-                  <div className="tl-group-title">公司板块字体</div>
+                  <div className="tl-group-title">公司板块字体与字号</div>
+                  <div
+                    className={`tl-row ${highlightedKeys.has('size:fundTitleSize') ? 'is-inspect-hit' : ''}`}
+                    data-tl-key="size:fundTitleSize"
+                  >
+                    <span className={`tl-label ${labState.fonts.fundTitleSize !== undefined ? 'modified' : ''}`}>
+                      标题字号
+                    </span>
+                    <div className="tl-controls">
+                      <div className="dm-seg">
+                        {[13, 14, 15, 16, 18].map((sz) => (
+                          <button
+                            key={sz}
+                            type="button"
+                            className={`dm-seg-btn tl-seg-text mono ${(labState.fonts.fundTitleSize ?? 15) === sz ? 'active' : ''}`}
+                            onClick={() => setFontField('fundTitleSize', sz === 15 ? undefined : sz)}
+                          >
+                            {sz}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className={`tl-reset-dot ${labState.fonts.fundTitleSize !== undefined ? 'visible' : ''}`}
+                        disabled={labState.fonts.fundTitleSize === undefined}
+                        aria-label="恢复标题字号"
+                        onClick={() => setFontField('fundTitleSize', undefined)}
+                      >
+                        <RotateCcw size={11} />
+                      </button>
+                    </div>
+                  </div>
+                  <div
+                    className={`tl-row ${highlightedKeys.has('size:fundChipSize') ? 'is-inspect-hit' : ''}`}
+                    data-tl-key="size:fundChipSize"
+                  >
+                    <span className={`tl-label ${labState.fonts.fundChipSize !== undefined ? 'modified' : ''}`}>
+                      品种标字号
+                    </span>
+                    <div className="tl-controls">
+                      <div className="dm-seg">
+                        {[11, 12, 13, 14, 15].map((sz) => (
+                          <button
+                            key={sz}
+                            type="button"
+                            className={`dm-seg-btn tl-seg-text mono ${(labState.fonts.fundChipSize ?? 12) === sz ? 'active' : ''}`}
+                            onClick={() => setFontField('fundChipSize', sz === 12 ? undefined : sz)}
+                          >
+                            {sz}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className={`tl-reset-dot ${labState.fonts.fundChipSize !== undefined ? 'visible' : ''}`}
+                        disabled={labState.fonts.fundChipSize === undefined}
+                        aria-label="恢复品种标字号"
+                        onClick={() => setFontField('fundChipSize', undefined)}
+                      >
+                        <RotateCcw size={11} />
+                      </button>
+                    </div>
+                  </div>
                   <InlineTypographyRow
                     label="公司正文"
+                    sizeLabel="正文字号"
+                    sizeRowKey="size:fundSize"
+                    highlightedKeys={highlightedKeys}
                     fontValue={labState.fonts.fundFont}
+                    sizeValue={labState.fonts.fundSize}
+                    defaultSize={12}
+                    sizeOptions={[11, 12, 13, 14, 15]}
                     showWeight={false}
                     fonts={systemFonts}
                     preferCjk
                     onFontChange={(v) => setFontField('fundFont', v)}
+                    onSizeChange={(v) => setFontField('fundSize', v)}
                     onJumpToBrowser={() => selectFontSlot('fundFont', true)}
                   />
                   <InlineTypographyRow
                     label="公司数字"
+                    sizeLabel="大数字字号"
+                    sizeRowKey="size:fundNumSize"
+                    highlightedKeys={highlightedKeys}
                     fontValue={labState.fonts.fundNumFont}
+                    sizeValue={labState.fonts.fundNumSize}
+                    defaultSize={20}
+                    sizeOptions={[16, 18, 20, 22, 26]}
                     showWeight={false}
                     fonts={systemFonts}
                     onFontChange={(v) => setFontField('fundNumFont', v)}
+                    onSizeChange={(v) => setFontField('fundNumSize', v)}
                     onJumpToBrowser={() => selectFontSlot('fundNumFont', true)}
                   />
                 </div>
@@ -1694,7 +2118,10 @@ export const ThemeLabPanel: React.FC = () => {
 
                 <div className="tl-group">
                   <div className="tl-group-title">全局字号</div>
-                  <div className="tl-row">
+                  <div
+                    className={`tl-row ${highlightedKeys.has('size:uiFontSize') ? 'is-inspect-hit' : ''}`}
+                    data-tl-key="size:uiFontSize"
+                  >
                     <span className="tl-label">界面正文</span>
                     <div className="dm-seg">
                       {[12, 12.5, 13, 14].map((sz) => {
@@ -1716,7 +2143,10 @@ export const ThemeLabPanel: React.FC = () => {
                       })}
                     </div>
                   </div>
-                  <div className="tl-row">
+                  <div
+                    className={`tl-row ${highlightedKeys.has('size:axisTextSize') ? 'is-inspect-hit' : ''}`}
+                    data-tl-key="size:axisTextSize"
+                  >
                     <span className="tl-label">K线全局刻度</span>
                     <div className="dm-seg">
                       {[11, 12, 13, 14].map((sz) => (
@@ -1800,5 +2230,50 @@ export const ThemeLabPanel: React.FC = () => {
         </>
       )}
     </div>
+
+    {picking &&
+      typeof document !== 'undefined' &&
+      createPortal(
+        <>
+          {hoverInspect && (
+            <>
+              <div
+                className="tl-picker-overlay"
+                style={{
+                  left: hoverInspect.result.rect.left,
+                  top: hoverInspect.result.rect.top,
+                  width: Math.max(4, hoverInspect.result.rect.width),
+                  height: Math.max(4, hoverInspect.result.rect.height),
+                }}
+              />
+              {tooltipPos && (
+                <div
+                  className="tl-picker-tooltip"
+                  style={{ left: tooltipPos.left, top: tooltipPos.top }}
+                >
+                  <div className="tl-picker-tooltip-head">
+                    <span className="tl-picker-tooltip-region">
+                      {hoverInspect.result.regionName}
+                    </span>
+                    <span className="tl-picker-tooltip-hint">左键定位 · Esc取消</span>
+                  </div>
+                  <div className="tl-picker-tooltip-tags">
+                    {hoverInspect.result.items.slice(0, 6).map((item) => (
+                      <span
+                        key={item.id}
+                        className={`tl-picker-tag kind-${item.kind}`}
+                      >
+                        {item.kind === 'font' ? `字:${item.label}` : item.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </>,
+        document.body,
+      )}
+    </>
   );
 };

@@ -6,6 +6,7 @@ import {
   formatCompactPeriodLabel,
   formatMoney,
 } from '../../../shared/fundamentalsUtils.js';
+import { formatProfileCategories } from '../../../shared/symbolIdentity.js';
 import { useAppStore } from '../../store/useAppStore.js';
 import { SymbolIcon } from '../SymbolIcon.js';
 import { BentoCard } from './BentoCard.js';
@@ -173,9 +174,10 @@ export const CompanySidebarPanel: React.FC = () => {
                   <RefreshCw size={12.5} className={entry?.loading ? 'spin' : ''} />
                 </button>
               </div>
-              {data.profile.industry && (
-                <div className="fund-compact-industry">{data.profile.industry}</div>
-              )}
+              {(() => {
+                const cats = formatProfileCategories(data.profile).join(' · ');
+                return cats ? <div className="fund-compact-industry">{cats}</div> : null;
+              })()}
             </div>
           </BentoCard>
 

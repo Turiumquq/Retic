@@ -139,7 +139,7 @@ export type IndicatorVisibility = Partial<Record<TimeframeUnit, IndicatorTimefra
 
 export interface IndicatorInstance {
   instanceId: string;
-  kind: 'builtin' | 'custom';
+  kind: 'builtin' | 'custom' | 'fundamental';
   name: string;
   title: string;
   paneType: 'overlay' | 'sub';
@@ -292,6 +292,8 @@ export interface AppSettings {
   areaShowVwap?: boolean;
   /** Display built-in VOL in an independent sub-pane or overlaid in the main pane background. */
   volumeDisplayMode?: VolumeDisplayMode;
+  /** Starred indicator keys ('builtin:MA', 'fundamental:FUND_REVENUE', 'custom:<scriptId>'). */
+  favoriteIndicators?: string[];
 }
 
 export interface ChartSlotState {
@@ -450,6 +452,8 @@ export interface TradingAPI {
   onKlineUpdate: (
     callback: (payload: { subId: string; candle: Candle }) => void,
   ) => () => void;
+  /** The main process asks a chart to reload its whole series (provider switch, unfillable gap). */
+  onKlineReset: (callback: (payload: { subId: string }) => void) => () => void;
   onQuoteUpdate: (callback: (quote: Quote) => void) => () => void;
   subscribeOrderBook: (subId: string, instrument: Instrument) => Promise<void>;
   unsubscribeOrderBook: (subId: string) => Promise<void>;
@@ -544,6 +548,7 @@ export interface CompanyFundamentals {
   profile: {
     name: string;
     enName?: string;
+    sector?: string;
     industry?: string;
     concepts?: string[];
     founded?: string;

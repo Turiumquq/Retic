@@ -15,10 +15,18 @@ const QQ_HEADERS = {
   Referer: 'https://gu.qq.com/',
 };
 
+const MT5_US_EXCHANGE_SUFFIX_RE = /\.(NAS|NYS|ARC|BAT|AMX)$/i;
+
 export function secidToTencentCode(secid: string, market?: MarketCategory): string | null {
   const s = secid.trim();
   const dot = s.indexOf('.');
-  if (dot <= 0) return null;
+  if (dot <= 0) {
+    if (market === 'US' && s) {
+      const clean = s.replace(/^mt5:/i, '');
+      return clean ? `us${clean}` : null;
+    }
+    return null;
+  }
   const mkt = s.slice(0, dot);
   const sym = s.slice(dot + 1);
   if (!sym) return null;
@@ -27,8 +35,12 @@ export function secidToTencentCode(secid: string, market?: MarketCategory): stri
   if (mkt === '0') return `sz${sym}`;
   if (mkt === '116') return `hk${sym.padStart(5, '0')}`;
   if (mkt === '119') return `wh${sym.toUpperCase()}`;
-  if (mkt === '105' || mkt === '106' || mkt === '107' || market === 'US') {
+  if (mkt === '105' || mkt === '106' || mkt === '107') {
     return `us${sym}`;
+  }
+  if (market === 'US') {
+    const clean = s.replace(/^mt5:/i, '').replace(MT5_US_EXCHANGE_SUFFIX_RE, '');
+    return clean ? `us${clean}` : null;
   }
   if (mkt === '100') {
     const upper = sym.toUpperCase();

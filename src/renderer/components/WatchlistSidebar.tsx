@@ -11,6 +11,7 @@ import {
   Columns2,
   Copy,
   Edit3,
+  ExternalLink,
   Folder,
   FolderInput,
   FolderOpen,
@@ -40,7 +41,6 @@ import {
 import { ChevronDownSmallIcon } from './IndicatorIcons.js';
 import {
   DEFAULT_UI_STATE,
-  MARKET_LABELS,
   WATCHLIST_FLAG_COLORS,
 } from '../../shared/defaults.js';
 import { resolveInstrumentLabel, splitCryptoPair } from '../../shared/tabUtils.js';
@@ -49,6 +49,7 @@ import {
   getInstrumentCurrency,
   isVolumeComparisonCompatible,
 } from '../../shared/symbolAnalytics.js';
+import { isEtfInstrument, resolveSymbolIdentity } from '../../shared/symbolIdentity.js';
 import type {
   ExtendedSessionKind,
   Instrument,
@@ -64,7 +65,6 @@ import { loadThemeLabState, resolveUiFontScale } from '../utils/themeLab.js';
 import {
   computeDayRangeBar,
   computeWatchlistColumnWidths,
-  displayExchange,
   filterWatchlist,
   getEffectivePrecision,
   getUncategorizedInstruments,
@@ -147,6 +147,9 @@ export const WatchlistSidebar: React.FC = () => {
     sidebarTab,
     setSidebarTab,
     themeLabRev,
+    fundamentalsById,
+    loadCompanyFundamentals,
+    setFundamentalsDrawerOpen,
   } = useAppStore(
     useShallow((s) => ({
       watchlist: s.watchlist,
@@ -184,6 +187,9 @@ export const WatchlistSidebar: React.FC = () => {
       sidebarTab: s.sidebarTab,
       setSidebarTab: s.setSidebarTab,
       themeLabRev: s.themeLabRev,
+      fundamentalsById: s.fundamentalsById,
+      loadCompanyFundamentals: s.loadCompanyFundamentals,
+      setFundamentalsDrawerOpen: s.setFundamentalsDrawerOpen,
     })),
   );
 
@@ -319,11 +325,31 @@ export const WatchlistSidebar: React.FC = () => {
     const t = setInterval(() => setStatusClock(Date.now()), 60_000);
     return () => clearInterval(t);
   }, []);
+  const detailsVisible = Boolean(
+    uiState.watchlistOpen && sidebarTab === 'watchlist' && !uiState.watchlistDetailsCollapsed,
+  );
   const { analytics: dailyAnalytics, loading: dailyAnalyticsLoading } = useSymbolDailyAnalytics(
     activeInst,
     activeQuoteForHook?.price,
-    Boolean(uiState.watchlistOpen && sidebarTab === 'watchlist' && !uiState.watchlistDetailsCollapsed),
+    detailsVisible,
   );
+  const activeFundamentalsEntry = fundamentalsById[activeInst.id];
+  const activeIdentity = useMemo(
+    () => resolveSymbolIdentity(activeInst, activeFundamentalsEntry?.data?.profile),
+    [activeInst, activeFundamentalsEntry?.data?.profile],
+  );
+  useEffect(() => {
+    if (!detailsVisible) return;
+    if (
+      activeInst.market !== 'CN_A' &&
+      activeInst.market !== 'HK' &&
+      activeInst.market !== 'US'
+    ) {
+      return;
+    }
+    if (isEtfInstrument(activeInst)) return;
+    void loadCompanyFundamentals(activeInst);
+  }, [detailsVisible, activeInst, loadCompanyFundamentals]);
 
   const filterActive = flagFilter !== 'ALL' || filterQuery.trim().length > 0;
 
@@ -1598,11 +1624,6 @@ export const WatchlistSidebar: React.FC = () => {
                 </span>
               </>
             )}
-            {!uiState.watchlistDetailsCollapsed && (
-              <span className="market-badge">
-                {displayExchange(activeInst) || MARKET_LABELS[activeInst.market]}
-              </span>
-            )}
             {uiState.watchlistDetailsCollapsed ? (
               <ChevronUp size={13} color="var(--text-muted)" />
             ) : (
@@ -1613,6 +1634,47 @@ export const WatchlistSidebar: React.FC = () => {
 
         {!uiState.watchlistDetailsCollapsed && (
           <div className="symbol-details-body">
+            <div className="sd-identity">
+              <div className="sd-identity-name-row">
+                {activeIdentity.canOpenFundamentals ? (
+                  <button
+                    type="button"
+                    className="sd-fullname-btn"
+                    data-tip={`${activeIdentity.fullName} · 查看公司基本面`}
+                    onClick={() => setFundamentalsDrawerOpen(true)}
+                  >
+                    <span className="sd-fullname-text">{activeIdentity.fullName}</span>
+                    <ExternalLink size={11.5} className="sd-fullname-icon" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <span
+                    className="sd-fullname-text"
+                    data-tip={activeIdentity.fullName}
+                    data-tip-overflow
+                  >
+                    {activeIdentity.fullName}
+                  </span>
+                )}
+                {activeIdentity.exchange && (
+                  <>
+                    <span className="sd-identity-dot" aria-hidden="true">·</span>
+                    <span className="sd-identity-exchange">{activeIdentity.exchange}</span>
+                  </>
+                )}
+              </div>
+              {activeIdentity.categories.length > 0 ? (
+                <div
+                  className="sd-identity-cats"
+                  data-tip={activeIdentity.categories.join(' · ')}
+                  data-tip-overflow
+                >
+                  {activeIdentity.categories.join(' · ')}
+                </div>
+              ) : activeIdentity.canOpenFundamentals && activeFundamentalsEntry?.loading ? (
+                <div className="sd-identity-cats-skeleton" aria-hidden="true" />
+              ) : null}
+            </div>
+
             <div className="sd-price-block">
               <div className="sd-price-row">
                 <div className="sd-price-left">

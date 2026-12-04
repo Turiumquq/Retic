@@ -39,6 +39,7 @@ const US_EQUITY_INDEX_SYMBOLS = new Set<string>([
 ]);
 
 const PRE_START_MIN = 4 * 60; // 04:00 ET
+const US_PRE_OPEN_RESET_MIN = 9 * 60 + 25; // 09:25 ET (5 minutes before regular open)
 const RTH_START_MIN = 9 * 60 + 30; // 09:30 ET
 const RTH_END_MIN = 16 * 60; // 16:00 ET
 const POST_END_MIN = 20 * 60; // 20:00 ET
@@ -144,6 +145,17 @@ export function classifyUsSession(
   if (minuteOfDay >= PRE_START_MIN && minuteOfDay < RTH_START_MIN) return 'pre';
   if (minuteOfDay >= RTH_END_MIN && minuteOfDay < POST_END_MIN) return 'post';
   return 'overnight';
+}
+
+/** True during the 5-minute US pre-open reset window (09:25–09:30 ET, Mon–Fri). */
+export function isUsPreOpenResetWindow(timestampMs: number): boolean {
+  const { weekday, minuteOfDay } = getUsEasternParts(timestampMs);
+  return (
+    weekday >= 1 &&
+    weekday <= 5 &&
+    minuteOfDay >= US_PRE_OPEN_RESET_MIN &&
+    minuteOfDay < RTH_START_MIN
+  );
 }
 
 /**

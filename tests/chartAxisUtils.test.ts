@@ -1,9 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computePercentageAxisRange,
+  formatPercentageAxisText,
   isChartYAxisAutoScale,
   resetChartYAxisAutoScale,
   resolveAxisWheelAction,
+  resolvePercentageAxisBasePrice,
   type AutoScaleYAxisLike,
   type ChartYAxisHostLike,
 } from '../src/renderer/engine/chartAxisUtils.js';
@@ -137,5 +140,85 @@ describe('Chart Y-Axis Auto-Scale Helpers', () => {
     const xDown = resolveAxisWheelAction({ x: 400, y: 572 }, layout, { deltaX: 0, deltaY: 100 });
     assert.equal(xDown.kind, 'zoom-x-axis');
     if (xDown.kind === 'zoom-x-axis') assert.ok(xDown.scale < 1);
+  });
+});
+
+describe('Percentage Y-Axis Baseline Helpers', () => {
+  it('formats percentage labels with explicit sign and normalizes -0.00%', () => {
+    assert.equal(formatPercentageAxisText(7.6556), '+7.66%');
+    assert.equal(formatPercentageAxisText(-1.234), '-1.23%');
+    assert.equal(formatPercentageAxisText(0), '0.00%');
+    assert.equal(formatPercentageAxisText(-0.001), '0.00%');
+    assert.equal(formatPercentageAxisText(0.001), '0.00%');
+    assert.equal(formatPercentageAxisText(Number.NaN), '0.00%');
+  });
+
+  it('anchors percentage range to yesterday close instead of first visible bar', () => {
+    // MSTR example: prev close = 79.55, pre-market range 85.21..87.71, last = 85.64 (+7.66%)
+    const base = 79.55;
+    const defaultRange = {
+      from: 85.21,
+      to: 87.71,
+      range: 2.5,
+      realFrom: 85.21,
+      realTo: 87.71,
+      realRange: 2.5,
+      displayFrom: 85.21,
+      displayTo: 87.71,
+      displayRange: 2.5,
+    };
+    const pctRange = computePercentageAxisRange(defaultRange, base);
+    assert.equal(pctRange.from, 85.21);
+    assert.equal(pctRange.to, 87.71);
+    assert.equal(formatPercentageAxisText(pctRange.realFrom), '+7.12%');
+    assert.equal(formatPercentageAxisText(pctRange.realTo), '+10.26%');
+
+    // Linear mapping of last price 85.64 produces exact +7.66%
+    const lastPct =
+      ((85.64 - pctRange.from) / pctRange.range) * pctRange.realRange + pctRange.realFrom;
+    assert.equal(formatPercentageAxisText(lastPct), '+7.66%');
+
+    // Baseline itself maps to 0.00%
+    const basePct =
+      ((base - pctRange.from) / pctRange.range) * pctRange.realRange + pctRange.realFrom;
+    assert.equal(formatPercentageAxisText(basePct), '0.00%');
+  });
+
+  it('handles flat single-price ranges without zero-division collapse', () => {
+    const base = 79.55;
+    const flatRange = {
+      from: 85.64,
+      to: 85.64,
+      range: 0,
+      realFrom: 85.64,
+      realTo: 85.64,
+      realRange: 0,
+      displayFrom: 85.64,
+      displayTo: 85.64,
+      displayRange: 0,
+    };
+    const pctRange = computePercentageAxisRange(flatRange, base);
+    assert.ok(pctRange.range > 0);
+    assert.ok(pctRange.realRange > 0);
+    const midPct =
+      ((85.64 - pctRange.from) / pctRange.range) * pctRange.realRange + pctRange.realFrom;
+    assert.equal(formatPercentageAxisText(midPct), '+7.66%');
+  });
+
+  it('prefers registered chart baseline and falls back to first visible bar close', () => {
+    const mockChart = {
+      id: 'chart_1',
+      getDataList: () => [
+        { timestamp: 1, open: 85.4, high: 85.5, low: 85.2, close: 85.44 },
+        { timestamp: 2, open: 85.44, high: 85.7, low: 85.4, close: 85.64 },
+      ],
+      getVisibleRange: () => ({ from: 0, to: 2, realFrom: 0, realTo: 2 }),
+    };
+
+    const withBaseline = new Map<string, number>([['chart_1', 79.55]]);
+    assert.equal(resolvePercentageAxisBasePrice(mockChart, withBaseline), 79.55);
+
+    const emptyMap = new Map<string, number>();
+    assert.equal(resolvePercentageAxisBasePrice(mockChart, emptyMap), 85.44);
   });
 });

@@ -295,7 +295,8 @@ interface IndicatorLike {
 interface ChartStoreLike {
   getStyles: () => Record<string, any>;
   getDataList: () => Array<{ timestamp: number; open: number; high: number; low: number; close: number; volume?: number }>;
-  getVisibleRange: () => { from: number; to: number };
+  getVisibleRange: () => { from: number; to: number; realFrom?: number; realTo?: number };
+  getVisibleRangeHighLowPrice?: () => Array<{ x: number; price: number }>;
   getSymbol: () => { pricePrecision?: number } | null | undefined;
   getBarSpace: () => unknown;
   getCrosshair: () => { paneId?: string; x?: number; y?: number };
@@ -338,7 +339,9 @@ interface DrawPaneLike {
   getDefaultYAxisId: () => string | null;
   isDefaultYAxis: (id: string) => boolean;
   isManualYAxis: (id: string) => boolean;
+  createYAxisWidget?: (...args: unknown[]) => YAxisWidgetLike;
   _createYAxisWidget?: (...args: unknown[]) => YAxisWidgetLike;
+  createOrOverrideYAxis?: (...args: unknown[]) => unknown;
 }
 
 interface ChartInternalLike {
@@ -346,6 +349,7 @@ interface ChartInternalLike {
   getChartStore: () => ChartStoreLike;
   getDrawPanes: () => DrawPaneLike[];
   _createPane?: (...args: unknown[]) => DrawPaneLike;
+  updatePane?: (level: number, paneId?: string) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -431,6 +435,40 @@ function strokeRoundedRect(
   else ctx.lineTo(ix, iy);
   ctx.closePath();
   ctx.stroke();
+}
+
+/**
+ * Computes visible-range High / Low values aligned with klinecharts' on-chart
+ * CandleHighLowPriceView (which uses `[realFrom, realTo)` rather than `[from, to)`
+ * so off-screen bars to the left of right-padded charts are excluded).
+ */
+export function getVisibleRangeHighLow(
+  chartStore: Pick<ChartStoreLike, 'getDataList' | 'getVisibleRange' | 'getVisibleRangeHighLowPrice'>,
+  isLine: boolean,
+): { hi: number; lo: number } {
+  let hi = -Infinity;
+  let lo = Infinity;
+  if (!isLine) {
+    const hl = chartStore.getVisibleRangeHighLowPrice?.();
+    if (hl && hl.length >= 2) {
+      if (hl[0].price !== Number.MIN_SAFE_INTEGER) hi = hl[0].price;
+      if (hl[1].price !== Number.MAX_SAFE_INTEGER) lo = hl[1].price;
+      return { hi, lo };
+    }
+  }
+  const dataList = chartStore.getDataList();
+  const vis = chartStore.getVisibleRange();
+  const from = Math.max(0, vis.realFrom ?? vis.from);
+  const to = Math.min(dataList.length, vis.realTo ?? vis.to);
+  for (let i = from; i < to; i++) {
+    const bar = dataList[i];
+    if (!bar) continue;
+    const h = isLine ? bar.close : bar.high;
+    const l = isLine ? bar.close : bar.low;
+    if (h > hi) hi = h;
+    if (l < lo) lo = l;
+  }
+  return { hi, lo };
 }
 
 function formatAxisNumber(
@@ -835,19 +873,8 @@ function buildPaneBadges(
 
     // 2. Visible-range High / Low tags (Priority 1)
     if (config.showHighLowAxisTags !== false && dataList.length > 0) {
-      const vis = chartStore.getVisibleRange();
-      const from = Math.max(0, vis.from);
-      const to = Math.min(dataList.length, vis.to);
       const isLine = styles.candle?.type === 'area';
-      let hi = -Infinity;
-      let lo = Infinity;
-      for (let i = from; i < to; i++) {
-        const bar = dataList[i];
-        const h = isLine ? bar.close : bar.high;
-        const l = isLine ? bar.close : bar.low;
-        if (h > hi) hi = h;
-        if (l < lo) lo = l;
-      }
+      const { hi, lo } = getVisibleRangeHighLow(chartStore, isLine);
       const extRowH = Math.max(19, Math.round(extremeTheme.size + 7));
       const extFont = makeFont(extremeTheme.size, extremeTheme.weight, extremeTheme.font);
 
@@ -916,7 +943,7 @@ function buildPaneBadges(
     inputs.push(input);
   }
 
-  const layouts = layoutAxisBadges(inputs, bounding.height, 1);
+  const layouts = layoutAxisBadges(inputs, bounding.height, 2);
   return { descs, layouts, chartBg: extremeTheme.chartBg };
 }
 
@@ -1373,15 +1400,43 @@ export function attachTradingViewYAxis(
       patchYAxisWidget(yw);
     }
 
-    if (typeof pane._createYAxisWidget === 'function') {
-      const origCreateYW = pane._createYAxisWidget.bind(pane);
-      pane._createYAxisWidget = (...args: unknown[]) => {
-        const yw = origCreateYW(...args);
+    // klinecharts v10 recreates YAxisWidget via `pane.createYAxisWidget(...)` whenever
+    // the Y-axis mode changes (e.g. normal <-> percentage <-> logarithm). Intercept both
+    // the public v10 method and any underscore variant so recreated widgets stay patched.
+    if (typeof pane.createYAxisWidget === 'function') {
+      const origCreateYW = pane.createYAxisWidget;
+      pane.createYAxisWidget = function (...args: unknown[]) {
+        const yw = origCreateYW.apply(pane, args);
+        patchYAxisWidget(yw);
+        return yw;
+      };
+      restorers.push(() => {
+        pane.createYAxisWidget = origCreateYW;
+      });
+    } else if (typeof pane._createYAxisWidget === 'function') {
+      const origCreateYW = pane._createYAxisWidget;
+      pane._createYAxisWidget = function (...args: unknown[]) {
+        const yw = origCreateYW.apply(pane, args);
         patchYAxisWidget(yw);
         return yw;
       };
       restorers.push(() => {
         pane._createYAxisWidget = origCreateYW;
+      });
+    }
+
+    // Belt-and-suspenders: also re-verify widgets right after `createOrOverrideYAxis`
+    if (typeof pane.createOrOverrideYAxis === 'function') {
+      const origCreateOrOverride = pane.createOrOverrideYAxis;
+      pane.createOrOverrideYAxis = function (...args: unknown[]) {
+        const res = origCreateOrOverride.apply(pane, args);
+        for (const yw of pane.getYAxisWidgets()) {
+          patchYAxisWidget(yw);
+        }
+        return res;
+      };
+      restorers.push(() => {
+        pane.createOrOverrideYAxis = origCreateOrOverride;
       });
     }
 
@@ -1391,6 +1446,10 @@ export function attachTradingViewYAxis(
         patchedMainWidgets.add(mainWidget);
         const origMainUpdate = mainWidget.updateMain.bind(mainWidget);
         mainWidget.updateMain = (ctx: CanvasRenderingContext2D) => {
+          // O(1) WeakSet check guarantees recreated YAxisWidgets are patched before their draw pass
+          for (const yw of pane.getYAxisWidgets()) {
+            patchYAxisWidget(yw);
+          }
           origMainUpdate(ctx);
           drawTvCandleLeftTags(ctx, mainWidget, pane, hostEl, getConfig());
         };
@@ -1419,6 +1478,13 @@ export function attachTradingViewYAxis(
     restorers.push(() => {
       internal._createPane = origCreatePane;
     });
+  }
+
+  // Repaint immediately so live re-attachments (e.g. HMR) take effect right away
+  try {
+    internal.updatePane?.(4);
+  } catch {
+    // ignore if chart layout is not yet ready
   }
 
   return () => {

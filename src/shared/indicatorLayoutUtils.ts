@@ -149,7 +149,7 @@ export function sanitizeIndicatorInstance(raw: unknown): IndicatorInstance | nul
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Partial<IndicatorInstance>;
   if (typeof obj.instanceId !== 'string' || !obj.instanceId.trim()) return null;
-  if (obj.kind !== 'builtin' && obj.kind !== 'custom') return null;
+  if (obj.kind !== 'builtin' && obj.kind !== 'custom' && obj.kind !== 'fundamental') return null;
   if (typeof obj.name !== 'string' || !obj.name.trim()) return null;
   if (obj.paneType !== 'overlay' && obj.paneType !== 'sub') return null;
 
@@ -262,7 +262,10 @@ export function detachTabSlotIndicatorIds(
       return {
         ...slot,
         indicators: slot.indicators.map((ind) =>
-          cloneIndicatorInstance(ind, idFactory(ind.kind === 'custom' ? 'cs' : 'bi')),
+          cloneIndicatorInstance(
+            ind,
+            idFactory(ind.kind === 'custom' ? 'cs' : ind.kind === 'fundamental' ? 'fn' : 'bi'),
+          ),
         ),
       };
     }),

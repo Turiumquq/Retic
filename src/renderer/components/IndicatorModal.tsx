@@ -1,23 +1,49 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Activity,
   Code2,
-  Eye,
-  EyeOff,
-  Layers,
   Plus,
   Search,
-  SlidersHorizontal,
-  Trash2,
+  Star,
+  User,
   X,
 } from 'lucide-react';
 import { BUILTIN_INDICATORS } from '../engine/builtins.js';
-import { isIndicatorVisibleOnTimeframe } from '../../shared/indicatorLayoutUtils.js';
+import {
+  FUNDAMENTAL_CATEGORY_LABELS,
+  FUNDAMENTAL_INDICATORS,
+  type FundamentalCategory,
+} from '../engine/fundamentalIndicators.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore.js';
 import { useBackdropDismiss } from '../utils/useDismiss.js';
 
-type NavTab = 'overlay' | 'sub' | 'custom' | 'active';
+type NavTab = 'favorites' | 'scripts' | 'technical' | 'fundamental';
+
+const TechnicalNavIcon: React.FC = () => (
+  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3 13l4.5-4.5 4 3.5L21 5.5" />
+    <path d="M4 20v-3" />
+    <path d="M8 20v-5" />
+    <path d="M12 20v-4" />
+    <path d="M16 20v-7" />
+    <path d="M20 20v-6" />
+  </svg>
+);
+
+const FundamentalNavIcon: React.FC = () => (
+  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="13" width="5" height="7" rx="0.8" />
+    <rect x="9.5" y="9" width="5" height="11" rx="0.8" />
+    <rect x="16" y="4" width="5" height="16" rx="0.8" />
+  </svg>
+);
+
+const FUNDAMENTAL_CATEGORIES: Array<{ key: 'all' | FundamentalCategory; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 'income', label: FUNDAMENTAL_CATEGORY_LABELS.income },
+  { key: 'profitability', label: FUNDAMENTAL_CATEGORY_LABELS.profitability },
+  { key: 'valuation', label: FUNDAMENTAL_CATEGORY_LABELS.valuation },
+];
 
 export const IndicatorModal: React.FC = () => {
   const backdropDismiss = useBackdropDismiss();
@@ -27,11 +53,11 @@ export const IndicatorModal: React.FC = () => {
     slots,
     activeSlotId,
     scripts,
+    favoriteIndicators,
     addBuiltinIndicator,
+    addFundamentalIndicator,
     addCustomIndicator,
-    removeIndicator,
-    toggleIndicatorVisibility,
-    setEditingIndicator,
+    toggleFavoriteIndicator,
     setActiveScriptId,
     setEditorOpen,
     createScript,
@@ -42,95 +68,219 @@ export const IndicatorModal: React.FC = () => {
       slots: s.slots,
       activeSlotId: s.activeSlotId,
       scripts: s.scripts,
+      favoriteIndicators: s.settings.favoriteIndicators ?? [],
       addBuiltinIndicator: s.addBuiltinIndicator,
+      addFundamentalIndicator: s.addFundamentalIndicator,
       addCustomIndicator: s.addCustomIndicator,
-      removeIndicator: s.removeIndicator,
-      toggleIndicatorVisibility: s.toggleIndicatorVisibility,
-      setEditingIndicator: s.setEditingIndicator,
+      toggleFavoriteIndicator: s.toggleFavoriteIndicator,
       setActiveScriptId: s.setActiveScriptId,
       setEditorOpen: s.setEditorOpen,
       createScript: s.createScript,
     })),
   );
 
-  const [tab, setTab] = useState<NavTab>('overlay');
+  const [tab, setTab] = useState<NavTab>(() =>
+    favoriteIndicators.length > 0 ? 'favorites' : 'technical',
+  );
   const [search, setSearch] = useState('');
-
-  if (!indicatorModalOpen) return null;
+  const [fundCat, setFundCat] = useState<'all' | FundamentalCategory>('all');
 
   const activeSlot = slots.find((s) => s.slotId === activeSlotId) ?? slots[0];
-  const q = search.trim().toLowerCase();
+  const favSet = useMemo(() => new Set(favoriteIndicators), [favoriteIndicators]);
 
-  const overlayBuiltins = BUILTIN_INDICATORS.filter(
+  const activeCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!activeSlot) return map;
+    for (const ind of activeSlot.indicators) {
+      const key =
+        ind.kind === 'custom' && ind.scriptId
+          ? `custom:${ind.scriptId}`
+          : `${ind.kind}:${ind.name}`;
+      map.set(key, (map.get(key) ?? 0) + 1);
+    }
+    return map;
+  }, [activeSlot]);
+
+  if (!indicatorModalOpen || !activeSlot) return null;
+
+  const q = search.trim().toLowerCase();
+  const supportsFundamentals =
+    activeSlot.instrument.market === 'CN_A' ||
+    activeSlot.instrument.market === 'HK' ||
+    activeSlot.instrument.market === 'US';
+
+  const filteredTechnicals = BUILTIN_INDICATORS.filter(
     (b) =>
-      b.paneType === 'overlay' &&
-      (!q ||
-        b.name.toLowerCase().includes(q) ||
-        b.title.toLowerCase().includes(q) ||
-        b.description.toLowerCase().includes(q)),
+      !q ||
+      b.name.toLowerCase().includes(q) ||
+      b.title.toLowerCase().includes(q) ||
+      b.description.toLowerCase().includes(q),
   );
-  const subBuiltins = BUILTIN_INDICATORS.filter(
-    (b) =>
-      b.paneType === 'sub' &&
+
+  const filteredFundamentals = FUNDAMENTAL_INDICATORS.filter(
+    (f) =>
+      (fundCat === 'all' || f.category === fundCat) &&
       (!q ||
-        b.name.toLowerCase().includes(q) ||
-        b.title.toLowerCase().includes(q) ||
-        b.description.toLowerCase().includes(q)),
+        f.name.toLowerCase().includes(q) ||
+        f.title.toLowerCase().includes(q) ||
+        f.shortTitle.toLowerCase().includes(q) ||
+        f.description.toLowerCase().includes(q)),
   );
+
   const filteredScripts = scripts.filter(
     (s) => !q || s.name.toLowerCase().includes(q) || s.code.toLowerCase().includes(q),
   );
 
-  const navItems: Array<{ key: NavTab; label: string; count: number; icon: React.ReactNode }> = [
+  type FavoriteRowItem = {
+    favKey: string;
+    title: string;
+    tag: string;
+    scriptId?: string;
+    onAdd: () => void;
+  };
+
+  const favoriteRows: FavoriteRowItem[] = [];
+  for (const key of favoriteIndicators) {
+    if (key.startsWith('builtin:')) {
+      const name = key.slice('builtin:'.length);
+      const b = BUILTIN_INDICATORS.find((item) => item.name === name);
+      if (!b) continue;
+      if (
+        q &&
+        !b.name.toLowerCase().includes(q) &&
+        !b.title.toLowerCase().includes(q) &&
+        !b.description.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      favoriteRows.push({
+        favKey: key,
+        title: b.title,
+        tag: '技术指标',
+        onAdd: () => addBuiltinIndicator(activeSlot.slotId, b.name),
+      });
+    } else if (key.startsWith('fundamental:')) {
+      const name = key.slice('fundamental:'.length);
+      const f = FUNDAMENTAL_INDICATORS.find((item) => item.name === name);
+      if (!f) continue;
+      if (
+        q &&
+        !f.name.toLowerCase().includes(q) &&
+        !f.title.toLowerCase().includes(q) &&
+        !f.shortTitle.toLowerCase().includes(q) &&
+        !f.description.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      favoriteRows.push({
+        favKey: key,
+        title: f.title,
+        tag: '基本面',
+        onAdd: () => addFundamentalIndicator(activeSlot.slotId, f.name),
+      });
+    } else if (key.startsWith('custom:')) {
+      const scriptId = key.slice('custom:'.length);
+      const sc = scripts.find((item) => item.id === scriptId);
+      if (!sc) continue;
+      if (q && !sc.name.toLowerCase().includes(q) && !sc.code.toLowerCase().includes(q)) {
+        continue;
+      }
+      favoriteRows.push({
+        favKey: key,
+        title: sc.name,
+        tag: '我的脚本',
+        scriptId: sc.id,
+        onAdd: () => addCustomIndicator(activeSlot.slotId, sc.id),
+      });
+    }
+  }
+
+  const navGroups: Array<{
+    group: string;
+    items: Array<{ key: NavTab; label: string; icon: React.ReactNode }>;
+  }> = [
     {
-      key: 'overlay',
-      label: '主图叠加',
-      count: overlayBuiltins.length,
-      icon: <Layers size={14} />,
+      group: '个人',
+      items: [
+        { key: 'favorites', label: '收藏', icon: <Star size={16} strokeWidth={1.75} /> },
+        { key: 'scripts', label: '我的脚本', icon: <User size={16} strokeWidth={1.75} /> },
+      ],
     },
     {
-      key: 'sub',
-      label: '副图指标',
-      count: subBuiltins.length,
-      icon: <Activity size={14} />,
-    },
-    {
-      key: 'custom',
-      label: '我的代码脚本',
-      count: scripts.length,
-      icon: <Code2 size={14} />,
-    },
-    {
-      key: 'active',
-      label: '已叠加指标',
-      count: activeSlot.indicators.length,
-      icon: <SlidersHorizontal size={14} />,
+      group: '内置',
+      items: [
+        { key: 'technical', label: '技术指标', icon: <TechnicalNavIcon /> },
+        { key: 'fundamental', label: '基本面', icon: <FundamentalNavIcon /> },
+      ],
     },
   ];
 
-  const renderBuiltinList = (items: typeof overlayBuiltins) => (
-    <div style={{ display: 'flex', flexDirection: 'column' }}>
-      {items.map((b) => {
-        return (
-          <div
-            key={b.name}
-            className="flat-list-row"
-            onClick={() => addBuiltinIndicator(activeSlot.slotId, b.name)}
-            style={{ cursor: 'pointer' }}
+  const renderRow = (opts: {
+    key: string;
+    favKey: string;
+    title: string;
+    tag?: string;
+    scriptId?: string;
+    onAdd: () => void;
+  }) => {
+    const isFav = favSet.has(opts.favKey);
+    const addedCount = activeCounts.get(opts.favKey) ?? 0;
+    return (
+      <div
+        key={opts.key}
+        className="ind-lib-row"
+        onClick={opts.onAdd}
+      >
+        <div className="ind-lib-row-left">
+          <button
+            type="button"
+            className={`ind-lib-star ${isFav ? 'is-fav' : ''}`}
+            aria-label={isFav ? '取消收藏' : '加入收藏'}
+            data-tip={isFav ? '取消收藏' : '加入收藏'}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleFavoriteIndicator(opts.favKey);
+            }}
           >
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <strong style={{ fontSize: 'var(--ui-font-lg)' }}>{b.title}</strong>
-              </div>
-            </div>
-            <span className="pill-btn icon-only" aria-label="叠加">
-              <Plus size={14} />
+            <Star
+              size={14}
+              fill={isFav ? 'currentColor' : 'none'}
+              strokeWidth={1.8}
+            />
+          </button>
+          <span className="ind-lib-title">{opts.title}</span>
+          {opts.tag && <span className="ind-lib-tag">{opts.tag}</span>}
+          {addedCount > 0 && (
+            <span className="ind-lib-added-badge">
+              {addedCount > 1 ? `已加 ×${addedCount}` : '已加'}
             </span>
-          </div>
-        );
-      })}
-    </div>
-  );
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {opts.scriptId && (
+            <button
+              type="button"
+              className="pill-btn icon-only"
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveScriptId(opts.scriptId!);
+                setEditorOpen(true);
+                setIndicatorModalOpen(false);
+              }}
+              aria-label="编辑代码"
+              data-tip="编辑代码"
+            >
+              <Code2 size={14} />
+            </button>
+          )}
+          <span className="pill-btn icon-only" aria-label="叠加">
+            <Plus size={14} />
+          </span>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="modal-backdrop" {...backdropDismiss(() => setIndicatorModalOpen(false))}>
@@ -168,180 +318,160 @@ export const IndicatorModal: React.FC = () => {
               fontSize: 'var(--ui-font-lg)',
             }}
           />
+          {search && (
+            <button
+              type="button"
+              className="wl-icon-btn"
+              onClick={() => setSearch('')}
+              aria-label="清空搜索"
+            >
+              <X size={13} />
+            </button>
+          )}
         </div>
 
         <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
-          {/* Left Category Sidebar */}
-          <div
-            style={{
-              width: 176,
-              minWidth: 176,
-              borderRight: '1px solid var(--border-subtle)',
-              padding: 10,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 4,
-              background: 'var(--bg-surface-2)',
-            }}
-          >
-            {navItems.map((n) => (
-              <button
-                key={n.key}
-                onClick={() => setTab(n.key)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '8px 10px',
-                  borderRadius: 7,
-                  fontSize: 'var(--ui-font-size)',
-                  color: tab === n.key ? 'var(--accent-text)' : 'var(--text-secondary)',
-                  background: tab === n.key ? 'var(--accent-soft)' : 'transparent',
-                  fontWeight: tab === n.key ? 600 : 400,
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                  {n.label}
-                </span>
-              </button>
+          {/* Left Grouped Sidebar */}
+          <nav className="ind-lib-sidebar" aria-label="指标分类">
+            {navGroups.map((grp) => (
+              <React.Fragment key={grp.group}>
+                <div className="ind-lib-group-title">{grp.group}</div>
+                {grp.items.map((n) => (
+                  <button
+                    key={n.key}
+                    type="button"
+                    className={`ind-lib-nav-btn ${tab === n.key ? 'active' : ''}`}
+                    onClick={() => setTab(n.key)}
+                  >
+                    <span className="ind-lib-nav-icon">{n.icon}</span>
+                    <span>{n.label}</span>
+                  </button>
+                ))}
+              </React.Fragment>
             ))}
-          </div>
+          </nav>
 
           {/* Right Content List */}
-          <div className="modal-body" style={{ padding: 14 }}>
-            {tab === 'overlay' && renderBuiltinList(overlayBuiltins)}
-            {tab === 'sub' && renderBuiltinList(subBuiltins)}
+          <div className="modal-body" style={{ padding: 12 }}>
+            {tab === 'favorites' && (
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                {favoriteRows.length === 0 ? (
+                  <div className="ind-lib-empty">
+                    {q ? '未找到匹配的收藏指标' : '暂无收藏指标，点击任意指标左侧星标即可加入收藏'}
+                  </div>
+                ) : (
+                  favoriteRows.map((row) =>
+                    renderRow({
+                      key: row.favKey,
+                      favKey: row.favKey,
+                      title: row.title,
+                      tag: row.tag,
+                      scriptId: row.scriptId,
+                      onAdd: row.onAdd,
+                    }),
+                  )
+                )}
+              </div>
+            )}
 
-            {tab === 'custom' && (
+            {tab === 'scripts' && (
               <div style={{ display: 'flex', flexDirection: 'column' }}>
                 <div
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
-                    paddingBottom: 8,
+                    padding: '0 4px 10px',
+                    marginBottom: 4,
                     borderBottom: '1px solid var(--border-subtle)',
                   }}
                 >
-                  <span />
+                  <span style={{ fontSize: 'var(--ui-font-xs)', color: 'var(--text-muted)' }}>
+                    共 {scripts.length} 个脚本
+                  </span>
                   <button
-                    className="tb-btn tb-btn-primary" aria-label="新建脚本"
+                    type="button"
+                    className="tb-btn tb-btn-primary"
+                    style={{ gap: 5, padding: '0 10px' }}
                     onClick={() => {
                       createScript('overlay');
                       setIndicatorModalOpen(false);
                     }}
                   >
-                    <Plus size={14} />
+                    <Plus size={13} />
+                    <span>新建脚本</span>
                   </button>
                 </div>
 
-                {filteredScripts.map((script) => {
-                  return (
-                    <div key={script.id} className="flat-list-row">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <strong style={{ fontSize: 'var(--ui-font-lg)' }}>{script.name}</strong>
-                      </div>
-
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <button
-                          className="pill-btn icon-only"
-                          onClick={() => {
-                            setActiveScriptId(script.id);
-                            setEditorOpen(true);
-                            setIndicatorModalOpen(false);
-                          }}
-                          aria-label="编辑代码"
-                          data-tip="编辑代码"
-                        >
-                          <Code2 size={14} />
-                        </button>
-                        <button
-                          className="pill-btn icon-only"
-                          onClick={() => addCustomIndicator(activeSlot.slotId, script.id)}
-                          aria-label="叠加"
-                        >
-                          <Plus size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                {filteredScripts.length === 0 ? (
+                  <div className="ind-lib-empty">
+                    {q ? '未找到匹配的脚本' : '暂无自定义脚本'}
+                  </div>
+                ) : (
+                  filteredScripts.map((script) =>
+                    renderRow({
+                      key: script.id,
+                      favKey: `custom:${script.id}`,
+                      title: script.name,
+                      scriptId: script.id,
+                      onAdd: () => addCustomIndicator(activeSlot.slotId, script.id),
+                    }),
+                  )
+                )}
               </div>
             )}
 
-            {tab === 'active' && (
+            {tab === 'technical' && (
               <div style={{ display: 'flex', flexDirection: 'column' }}>
-                {activeSlot.indicators.length === 0 ? (
-                  <div style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)' }}>
-                    未添加指标
-                  </div>
+                {filteredTechnicals.length === 0 ? (
+                  <div className="ind-lib-empty">未找到匹配的技术指标</div>
                 ) : (
-                  activeSlot.indicators.map((ind) => {
-                    const visibleInTf = isIndicatorVisibleOnTimeframe(
-                      ind,
-                      activeSlot.timeframe,
-                    );
-                    return (
-                      <div key={ind.instanceId} className="flat-list-row">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <strong style={{ opacity: ind.visible && visibleInTf ? 1 : 0.45 }}>
-                            {ind.title}
-                          </strong>
-                          <span className="mono" style={{ fontSize: 'var(--ui-font-xs)', color: 'var(--text-muted)' }}>
-                            {Object.values(ind.params).join(', ')}
-                          </span>
-                          {!visibleInTf && (
-                            <span style={{ fontSize: 'var(--ui-font-xs)', color: 'var(--text-muted)' }}>
-                              当前周期隐藏
-                            </span>
-                          )}
-                        </div>
+                  filteredTechnicals.map((b) =>
+                    renderRow({
+                      key: b.name,
+                      favKey: `builtin:${b.name}`,
+                      title: b.title,
+                      onAdd: () => addBuiltinIndicator(activeSlot.slotId, b.name),
+                    }),
+                  )
+                )}
+              </div>
+            )}
 
-                        <div style={{ display: 'flex', gap: 4 }}>
-                          <button
-                            className="tb-btn"
-                            aria-label={ind.visible ? '隐藏' : '显示'}
-                            onClick={() => toggleIndicatorVisibility(activeSlot.slotId, ind.instanceId)}
-                          >
-                            {ind.visible ? <Eye size={14} /> : <EyeOff size={14} />}
-                          </button>
-                          <button
-                            className="tb-btn"
-                            aria-label="设置"
-                            onClick={() =>
-                              setEditingIndicator({
-                                slotId: activeSlot.slotId,
-                                instanceId: ind.instanceId,
-                              })
-                            }
-                          >
-                            <SlidersHorizontal size={14} />
-                          </button>
-                          {ind.kind === 'custom' && ind.scriptId && (
-                            <button
-                              className="tb-btn"
-                              onClick={() => {
-                                setActiveScriptId(ind.scriptId!);
-                                setEditorOpen(true);
-                                setIndicatorModalOpen(false);
-                              }}
-                              aria-label="编辑代码"
-                              data-tip="编辑代码"
-                            >
-                              <Code2 size={14} />
-                            </button>
-                          )}
-                          <button
-                            className="tb-btn danger-hover"
-                            aria-label="删除"
-                            onClick={() => removeIndicator(activeSlot.slotId, ind.instanceId)}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })
+            {tab === 'fundamental' && (
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <div className="ind-lib-cat-bar">
+                  {FUNDAMENTAL_CATEGORIES.map((c) => (
+                    <button
+                      key={c.key}
+                      type="button"
+                      className={`pill-btn ${fundCat === c.key ? 'active' : ''}`}
+                      style={{ padding: '2px 10px', fontSize: 'var(--ui-font-xs)' }}
+                      onClick={() => setFundCat(c.key)}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+
+                {!supportsFundamentals && (
+                  <div className="ind-lib-hint">
+                    当前品种暂不支持基本面数据，添加后切换至 A股 / 港股 / 美股 即可自动绘制下方指标
+                  </div>
+                )}
+
+                {filteredFundamentals.length === 0 ? (
+                  <div className="ind-lib-empty">未找到匹配的基本面指标</div>
+                ) : (
+                  filteredFundamentals.map((f) =>
+                    renderRow({
+                      key: f.name,
+                      favKey: `fundamental:${f.name}`,
+                      title: f.title,
+                      tag: f.defaultDisplayStyle === 'bar' ? '柱状副图' : '折线副图',
+                      onAdd: () => addFundamentalIndicator(activeSlot.slotId, f.name),
+                    }),
+                  )
                 )}
               </div>
             )}

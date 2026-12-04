@@ -104,6 +104,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   usRegularHoursOnly: false,
   areaShowVwap: true,
   volumeDisplayMode: 'sub',
+  favoriteIndicators: [],
 };
 
 export const DEFAULT_WATCHLIST_GROUPS: string[] = ['持仓关注', '短线盯盘', '观察池'];

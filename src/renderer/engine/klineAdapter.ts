@@ -1,6 +1,8 @@
 import {
   getSupportedIndicators,
   registerIndicator,
+  registerYAxis,
+  type AxisCreateRangeCallback,
   type AxisTick,
   type Chart,
   type DeepPartial,
@@ -26,8 +28,11 @@ import {
 import { formatVolumeCompact } from '../utils/chartFormat.js';
 import type { ThemeLabChartOverrides } from '../utils/themeLab.js';
 import {
+  computePercentageAxisRange,
+  formatPercentageAxisText,
   isChartYAxisAutoScale,
   resetChartYAxisAutoScale,
+  resolvePercentageAxisBasePrice,
 } from './chartAxisUtils.js';
 import {
   createOverlayRightClickHandler,
@@ -54,6 +59,7 @@ import type {
   Candle,
   CandleChartType,
   ColorScheme,
+  CompanyFundamentals,
   CustomScript,
   IndicatorInstance,
   IndicatorLineStyleConfig,
@@ -69,6 +75,18 @@ import {
   resolveBuiltinCalcParams,
   resolveIndicatorLineStyles,
 } from './builtins.js';
+import {
+  computeFundamentalSeries,
+  formatFundamentalAxisValue,
+  formatFundamentalLegendValue,
+  getFundamentalMeta,
+  resolveFundamentalDisplayStyle,
+  resolveFundamentalPeriodMode,
+  type FundamentalDisplayStyle,
+  type FundamentalIndicatorMeta,
+  type FundamentalPeriodMode,
+  type FundamentalSeriesResult,
+} from './fundamentalIndicators.js';
 import {
   executeScript,
   type CompiledPlotResult,
@@ -90,6 +108,33 @@ interface CustomRuntimeEntry {
 }
 
 const customRuntimeMap = new Map<string, CustomRuntimeEntry>();
+
+const FUNDAMENTAL_SUB_INDICATOR_NAME = 'ANTITRADE_FUNDAMENTAL_SUB';
+
+export interface FundamentalFeedState {
+  data?: CompanyFundamentals;
+  loading?: boolean;
+  unsupportedReason?: string;
+  error?: string;
+}
+
+interface FundamentalRuntimeEntry {
+  metricName: string;
+  meta: FundamentalIndicatorMeta;
+  periodMode: FundamentalPeriodMode;
+  displayStyle: FundamentalDisplayStyle;
+  color: string;
+  lineWidth: number;
+  lineStyle: 'solid' | 'dashed';
+  resolvedTheme: 'dark' | 'light';
+  colorScheme: ColorScheme;
+  unitMode: 'cn' | 'intl';
+  fundamentalsEntry?: FundamentalFeedState;
+  computed?: FundamentalSeriesResult;
+  version: number;
+}
+
+const fundamentalRuntimeMap = new Map<string, FundamentalRuntimeEntry>();
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.trim().replace('#', '');
@@ -231,6 +276,8 @@ export function buildChartStyles(
   const crosshairTimeFont = overrides?.crosshairTimeFont ?? xAxisFont;
   const crosshairTimeSize = overrides?.crosshairTimeSize ?? xAxisSize;
   const crosshairTimeWeight = overrides?.crosshairTimeWeight ?? 'normal';
+  const overlayTagBg = overrides?.overlayTagBg ?? crosshairTimeBg;
+  const overlayTagColor = overrides?.overlayTagColor ?? crosshairTimeColor;
 
   const lastLineColor =
     overrides?.lastLineMode === 'follow'
@@ -615,7 +662,21 @@ export function buildChartStyles(
         borderColor: overlayColor,
         borderSize: overlayLineWidth,
       },
-      text: { color: isDark ? '#ececed' : '#141518', size: 12, family: sansFont },
+      text: {
+        style: 'fill',
+        color: overlayTagColor,
+        backgroundColor: overlayTagBg,
+        borderColor: 'transparent',
+        borderSize: 0,
+        borderRadius: 3,
+        size: xAxisSize,
+        family: xAxisFont,
+        weight: '500',
+        paddingLeft: 6,
+        paddingRight: 6,
+        paddingTop: 3,
+        paddingBottom: 3,
+      },
       point: {
         color: overlayColor,
         borderColor: isDark ? '#ffffff' : '#141518',
@@ -630,11 +691,122 @@ export function buildChartStyles(
   };
 }
 
+const PERCENTAGE_BASELINE_MAP_SYMBOL = Symbol.for('antitrade.percentageYAxisBaselineMap');
+
+function getPercentageYAxisBaselineMap(): Map<string, number> {
+  const g = globalThis as unknown as Record<symbol, Map<string, number> | undefined>;
+  let map = g[PERCENTAGE_BASELINE_MAP_SYMBOL];
+  if (!map) {
+    map = new Map<string, number>();
+    g[PERCENTAGE_BASELINE_MAP_SYMBOL] = map;
+  }
+  return map;
+}
+
+const PERCENTAGE_Y_AXIS_CREATE_RANGE: AxisCreateRangeCallback = ({ chart, defaultRange }) => {
+  const base = resolvePercentageAxisBasePrice(chart, getPercentageYAxisBaselineMap());
+  if (base === null) return defaultRange;
+  return computePercentageAxisRange(defaultRange, base);
+};
+
+let percentageYAxisRegistered = false;
+
+/**
+ * Override klinecharts' built-in `percentage` Y-axis so charts with an explicit
+ * baseline (e.g. intraday area chart's previous close) display percentage change
+ * relative to that baseline instead of the first visible bar's close.
+ */
+export function ensurePercentageYAxisRegistered(): void {
+  if (percentageYAxisRegistered) return;
+  percentageYAxisRegistered = true;
+  registerYAxis({
+    name: 'percentage',
+    minSpan: () => Math.pow(10, -2),
+    displayValueToText: formatPercentageAxisText,
+    valueToRealValue: (value: number, { range }) =>
+      range.range === 0
+        ? range.realFrom
+        : ((value - range.from) / range.range) * range.realRange + range.realFrom,
+    realValueToValue: (value: number, { range }) =>
+      range.realRange === 0
+        ? range.from
+        : ((value - range.realFrom) / range.realRange) * range.range + range.from,
+    createRange: PERCENTAGE_Y_AXIS_CREATE_RANGE,
+  });
+}
+
+/**
+ * Ensure any live `percentage` Y-axis instance on `candle_pane` uses our
+ * baseline-aware `createRange` and `displayValueToText` (klinecharts does NOT
+ * recreate an axis in `overrideYAxis({ name: 'percentage' })` when its name is
+ * already `'percentage'`, which otherwise leaves pre-existing/HMR axes stuck on
+ * klinecharts' built-in first-visible-bar calculation).
+ */
+function upgradeLivePercentageYAxis(chart: Chart, forceRebuild: boolean): void {
+  const axes = chart.getYAxes({ paneId: 'candle_pane' });
+  let hasPercentage = false;
+  let upgraded = false;
+  for (const ax of axes) {
+    if (ax.name !== 'percentage') continue;
+    hasPercentage = true;
+    const mutable = ax as unknown as {
+      createRange?: AxisCreateRangeCallback;
+      displayValueToText?: (value: number, precision: number) => string;
+    };
+    if (mutable.createRange !== PERCENTAGE_Y_AXIS_CREATE_RANGE) {
+      mutable.createRange = PERCENTAGE_Y_AXIS_CREATE_RANGE;
+      upgraded = true;
+    }
+    if (mutable.displayValueToText !== formatPercentageAxisText) {
+      mutable.displayValueToText = formatPercentageAxisText;
+      upgraded = true;
+    }
+  }
+  if (hasPercentage && (forceRebuild || upgraded)) {
+    chart.overrideYAxis({
+      paneId: 'candle_pane',
+      name: 'percentage',
+      createRange: PERCENTAGE_Y_AXIS_CREATE_RANGE,
+    });
+  }
+}
+
+/**
+ * Bind or clear a chart's percentage Y-axis baseline price (e.g. yesterday's close
+ * for intraday area mode) and rebuild ticks immediately if currently in `%` mode.
+ */
+export function syncPercentageYAxisBaseline(
+  chart: Chart,
+  baselinePrice: number | null,
+): void {
+  ensurePercentageYAxisRegistered();
+  const baselineMap = getPercentageYAxisBaselineMap();
+  const next =
+    typeof baselinePrice === 'number' && Number.isFinite(baselinePrice) && baselinePrice > 0
+      ? baselinePrice
+      : undefined;
+  const prev = baselineMap.get(chart.id);
+  const changed = prev !== next;
+  if (changed) {
+    if (next === undefined) {
+      baselineMap.delete(chart.id);
+    } else {
+      baselineMap.set(chart.id, next);
+    }
+  }
+  upgradeLivePercentageYAxis(chart, changed);
+}
+
 export function applyYAxisScaleMode(chart: Chart, mode: YAxisScaleMode): void {
+  ensurePercentageYAxisRegistered();
   chart.overrideYAxis({
     paneId: 'candle_pane',
     name: mode,
+    ...(mode === 'percentage' ? { createRange: PERCENTAGE_Y_AXIS_CREATE_RANGE } : {}),
   });
+  if (mode === 'percentage') {
+    upgradeLivePercentageYAxis(chart, false);
+  }
 }
 
 export const DEFAULT_CANDLE_Y_AXIS_GAP = { top: 0.2, bottom: 0.1 } as const;
@@ -649,12 +821,17 @@ export function applyChartViewportSettings(
   rightOffsetOverride?: number,
   hasOverlayVolume = false,
 ): void {
+  ensurePercentageYAxisRegistered();
   chart.overrideYAxis({
     paneId: 'candle_pane',
     name: yAxisMode,
     position: settings.yAxisPosition,
     gap: hasOverlayVolume ? OVERLAY_VOLUME_CANDLE_Y_AXIS_GAP : DEFAULT_CANDLE_Y_AXIS_GAP,
+    ...(yAxisMode === 'percentage' ? { createRange: PERCENTAGE_Y_AXIS_CREATE_RANGE } : {}),
   });
+  if (yAxisMode === 'percentage') {
+    upgradeLivePercentageYAxis(chart, false);
+  }
   chart.setOffsetRightDistance(rightOffsetOverride ?? settings.rightOffsetPx);
   chart.setTimezone(settings.timezone);
 }
@@ -933,9 +1110,11 @@ function getHighLowLabelBoxes(
   if (!mark.show || (!mark.high.show && !mark.low.show)) return [];
   const dataList = chart.getDataList();
   const range = chart.getVisibleRange();
+  const from = Math.max(0, range.realFrom);
+  const to = Math.min(dataList.length, range.realTo);
   let hiIdx = -1;
   let loIdx = -1;
-  for (let i = Math.max(0, range.from); i < Math.min(dataList.length, range.to); i++) {
+  for (let i = from; i < to; i++) {
     const bar = dataList[i];
     if (hiIdx < 0 || (isLine ? bar.close : bar.high) > (isLine ? dataList[hiIdx].close : dataList[hiIdx].high)) hiIdx = i;
     if (loIdx < 0 || (isLine ? bar.close : bar.low) < (isLine ? dataList[loIdx].close : dataList[loIdx].low)) loIdx = i;
@@ -1093,6 +1272,7 @@ export function cleanupChartCustomRuntimes(chart: Chart): void {
   areaXAxisRuntimeMap.delete(chart.id);
   areaXAxisInstalledCharts.delete(chart.id);
   axisExtremesListeners.delete(chart.id);
+  getPercentageYAxisBaselineMap().delete(chart.id);
   chartIndicatorWarmupMap.delete(chart.id);
   const prefix = `${chart.id}::`;
   for (const key of customRuntimeMap.keys()) {
@@ -1198,8 +1378,8 @@ function ensureAreaOverlayIndicatorRegistered(): string {
       refreshAreaOverlayCache(runtime, dataList, chart.getSymbol()?.ticker);
 
       const visibleRange = chart.getVisibleRange();
-      const from = Math.max(0, Math.floor(visibleRange.from) - 1);
-      const to = Math.min(dataList.length - 1, Math.ceil(visibleRange.to) + 1);
+      const from = Math.max(0, Math.floor(visibleRange.realFrom) - 1);
+      const to = Math.min(dataList.length - 1, Math.ceil(visibleRange.realTo));
       if (from > to) return true;
 
       const isDark = runtime.resolvedTheme === 'dark';
@@ -1293,13 +1473,15 @@ function ensureAreaOverlayIndicatorRegistered(): string {
         ctx.restore();
       }
 
-      // 3. Viewport High / Low close markers
+      // 3. Viewport High / Low close markers (aligned with [realFrom, realTo) used by klinecharts & Y-axis tags)
       if (runtime.showHighLowMark) {
+        const hlFrom = Math.max(0, visibleRange.realFrom);
+        const hlTo = Math.min(dataList.length, visibleRange.realTo);
         let maxIdx = -1;
         let minIdx = -1;
         let maxVal = -Infinity;
         let minVal = Infinity;
-        for (let i = from; i <= to; i++) {
+        for (let i = hlFrom; i < hlTo; i++) {
           const c = dataList[i]?.close;
           if (!Number.isFinite(c)) continue;
           if (c > maxVal) {
@@ -1568,8 +1750,8 @@ function ensureUsSessionBgIndicatorRegistered(): string {
       if (sessions.length === 0) return true;
 
       const visibleRange = chart.getVisibleRange();
-      const from = Math.max(0, Math.floor(visibleRange.from) - 1);
-      const to = Math.min(dataList.length - 1, Math.ceil(visibleRange.to) + 1);
+      const from = Math.max(0, Math.floor(visibleRange.realFrom) - 1);
+      const to = Math.min(dataList.length - 1, Math.ceil(visibleRange.realTo));
       if (from > to) return true;
 
       const halfBar = chart.getBarSpace().halfBar;
@@ -1840,8 +2022,8 @@ function ensureCustomIndicatorRegistered(): string {
       if (dataList.length === 0) return true;
 
       const visibleRange = chart.getVisibleRange();
-      const from = Math.max(0, Math.floor(visibleRange.from) - 1);
-      const to = Math.min(dataList.length - 1, Math.ceil(visibleRange.to) + 1);
+      const from = Math.max(0, Math.floor(visibleRange.realFrom) - 1);
+      const to = Math.min(dataList.length - 1, Math.ceil(visibleRange.realTo));
       if (from > to) return true;
 
       const barSpace = chart.getBarSpace();
@@ -2172,6 +2354,299 @@ function ensureVolOverlayIndicatorRegistered(): string {
   return VOL_OVERLAY_INDICATOR_NAME;
 }
 
+function ensureFundamentalIndicatorRegistered(): string {
+  if (getSupportedIndicators().includes(FUNDAMENTAL_SUB_INDICATOR_NAME)) {
+    return FUNDAMENTAL_SUB_INDICATOR_NAME;
+  }
+
+  registerIndicator<Record<string, number | null>, unknown, unknown>({
+    name: FUNDAMENTAL_SUB_INDICATOR_NAME,
+    shortName: '基本面',
+    series: 'normal',
+    shouldOhlc: false,
+    shouldFormatBigNumber: false,
+    figures: [],
+    shouldUpdate: () => ({ calc: true, draw: true }),
+    calc: (dataList: KLineData[], indicator: Indicator<Record<string, number | null>>) => {
+      const runtimeKey = extractRuntimeKey(indicator.extendData);
+      const entry = runtimeKey ? fundamentalRuntimeMap.get(runtimeKey) : undefined;
+      if (!entry) return dataList.map(() => ({}));
+
+      indicator.shortName = entry.meta.shortTitle;
+      indicator.shouldFormatBigNumber = entry.meta.formatKind === 'money';
+      indicator.precision = entry.meta.formatKind === 'money' ? 0 : 2;
+
+      const candles = dataList.map((d) => ({
+        timestamp: d.timestamp,
+        close: d.close,
+      }));
+      const computed = computeFundamentalSeries(
+        entry.metricName,
+        candles,
+        entry.fundamentalsEntry,
+        entry.periodMode,
+      );
+      entry.computed = computed;
+
+      indicator.figures =
+        computed.status === 'ok'
+          ? [
+              {
+                key: 'value',
+                title: `${entry.meta.shortTitle}: `,
+                type: entry.displayStyle === 'bar' ? 'bar' : 'line',
+                baseValue: entry.displayStyle === 'bar' ? 0 : undefined,
+                styles: () => ({
+                  color: entry.color,
+                  size: entry.lineWidth,
+                }),
+              },
+            ]
+          : [];
+
+      const out: Array<Record<string, number | null>> = new Array(dataList.length);
+      for (let i = 0; i < dataList.length; i++) {
+        out[i] = { value: computed.values[i] ?? null };
+      }
+      return out;
+    },
+    draw: ({ ctx, chart, indicator, bounding, xAxis, yAxis }) => {
+      if (!indicator.visible) return true;
+      const runtimeKey = extractRuntimeKey(indicator.extendData);
+      const entry = runtimeKey ? fundamentalRuntimeMap.get(runtimeKey) : undefined;
+      const computed = entry?.computed;
+      if (!entry || !computed) return true;
+
+      const isDark = entry.resolvedTheme === 'dark';
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(bounding.left, bounding.top, bounding.width, bounding.height);
+      ctx.clip();
+
+      if (computed.status !== 'ok') {
+        const msg = computed.statusMessage ?? '暂无基本面数据';
+        ctx.font = `12px ${APP_FONT_STACK.sans}`;
+        ctx.fillStyle = isDark ? 'rgba(156, 156, 160, 0.72)' : 'rgba(90, 96, 109, 0.75)';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(msg, bounding.left + bounding.width / 2, bounding.top + bounding.height / 2);
+        ctx.restore();
+        return true;
+      }
+
+      const dataList = chart.getDataList();
+      if (dataList.length === 0) {
+        ctx.restore();
+        return true;
+      }
+
+      const visibleRange = chart.getVisibleRange();
+      const from = Math.max(0, Math.floor(visibleRange.from) - 1);
+      const to = Math.min(dataList.length - 1, Math.ceil(visibleRange.to) + 1);
+      if (from > to) {
+        ctx.restore();
+        return true;
+      }
+
+      const barSpace = chart.getBarSpace();
+      const { downColor } = getMarketUpDownColors(entry.colorScheme, isDark);
+
+      const drawZeroLine = () => {
+        const zeroY = Math.round(yAxis.convertToPixel(0)) + 0.5;
+        if (zeroY < bounding.top || zeroY > bounding.top + bounding.height) return;
+        ctx.save();
+        ctx.beginPath();
+        ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.moveTo(bounding.left, zeroY);
+        ctx.lineTo(bounding.left + bounding.width, zeroY);
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      const hasNegative = computed.values.some((v) => typeof v === 'number' && v < 0);
+      if (entry.meta.signed || hasNegative) {
+        drawZeroLine();
+      }
+
+      if (entry.displayStyle === 'bar' && computed.blocks.length > 0) {
+        const baseY = yAxis.convertToPixel(0);
+        const boundBottom = bounding.top + bounding.height;
+
+        for (const blk of computed.blocks) {
+          if (blk.endIdx < from || blk.startIdx > to) continue;
+
+          let leftPx: number;
+          let rightPx: number;
+          if (blk.isEvent) {
+            const cx = xAxis.convertToPixel(blk.startIdx);
+            const w = Math.max(8, Math.min(22, barSpace.bar * 0.85));
+            leftPx = cx - w / 2;
+            rightPx = cx + w / 2;
+          } else {
+            const rawLeft =
+              blk.startIdx > 0
+                ? (xAxis.convertToPixel(blk.startIdx - 1) + xAxis.convertToPixel(blk.startIdx)) / 2
+                : xAxis.convertToPixel(blk.startIdx) - barSpace.halfBar;
+            const rawRight =
+              blk.endIdx < dataList.length - 1
+                ? (xAxis.convertToPixel(blk.endIdx) + xAxis.convertToPixel(blk.endIdx + 1)) / 2
+                : xAxis.convertToPixel(blk.endIdx) + barSpace.halfBar;
+            const spanW = rawRight - rawLeft;
+            const inset = Math.min(3, Math.max(0.5, spanW * 0.05));
+            leftPx = rawLeft + inset;
+            rightPx = rawRight - inset;
+            if (rightPx - leftPx < 2) {
+              const cx = (rawLeft + rawRight) / 2;
+              leftPx = cx - 1;
+              rightPx = cx + 1;
+            }
+          }
+
+          const valY = yAxis.convertToPixel(blk.value);
+          const clampedBaseY = Math.max(bounding.top, Math.min(boundBottom, baseY));
+          const topY = Math.min(valY, clampedBaseY);
+          const botY = Math.max(valY, clampedBaseY);
+          const barH = Math.max(1.5, botY - topY);
+          const barW = Math.max(2, rightPx - leftPx);
+
+          const isNeg = entry.meta.signed && blk.value < 0;
+          const barColor = isNeg ? downColor : entry.color;
+
+          // Subtle filled column body
+          ctx.fillStyle = hexToRgba(barColor, isDark ? 0.32 : 0.24);
+          ctx.fillRect(leftPx, topY, barW, barH);
+
+          // Crisp border outline + accentuated edge at value level
+          ctx.strokeStyle = hexToRgba(barColor, isDark ? 0.72 : 0.65);
+          ctx.lineWidth = 1;
+          ctx.strokeRect(
+            Math.round(leftPx) + 0.5,
+            Math.round(topY) + 0.5,
+            Math.max(1, Math.round(barW) - 1),
+            Math.max(1, Math.round(barH) - 1),
+          );
+
+          const capY = blk.value >= 0 ? topY : botY - 2;
+          ctx.fillStyle = barColor;
+          ctx.fillRect(leftPx, capY, barW, 2);
+
+          // Compact period tag inside wide fiscal columns
+          if (!blk.isEvent && barW >= 36 && bounding.height >= 44) {
+            const visibleLeft = Math.max(bounding.left, leftPx);
+            const visibleRight = Math.min(bounding.left + bounding.width, rightPx);
+            if (visibleRight - visibleLeft >= 30) {
+              ctx.font = `500 10px ${APP_FONT_STACK.num}`;
+              ctx.fillStyle = isDark ? 'rgba(228, 228, 232, 0.68)' : 'rgba(42, 46, 57, 0.66)';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'bottom';
+              const labelY = Math.min(boundBottom - 3, Math.max(bounding.top + 14, botY - 3));
+              ctx.fillText(blk.label, (visibleLeft + visibleRight) / 2, labelY);
+            }
+          }
+        }
+
+        // Subtle dashed carry-forward guide after last reported fiscal block
+        const lastBlk = computed.blocks[computed.blocks.length - 1];
+        if (
+          lastBlk &&
+          !lastBlk.isEvent &&
+          lastBlk.endIdx < dataList.length - 1 &&
+          computed.latestValue !== null
+        ) {
+          const startX =
+            (xAxis.convertToPixel(lastBlk.endIdx) + xAxis.convertToPixel(lastBlk.endIdx + 1)) / 2;
+          const endX = xAxis.convertToPixel(dataList.length - 1) + barSpace.halfBar;
+          if (endX > startX + 2) {
+            const y = Math.round(yAxis.convertToPixel(computed.latestValue)) + 0.5;
+            const guideColor =
+              entry.meta.signed && computed.latestValue < 0 ? downColor : entry.color;
+            ctx.save();
+            ctx.beginPath();
+            ctx.strokeStyle = hexToRgba(guideColor, 0.55);
+            ctx.lineWidth = 1;
+            ctx.setLineDash([4, 3]);
+            ctx.moveTo(startX, y);
+            ctx.lineTo(Math.min(bounding.left + bounding.width, endX), y);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      } else {
+        // Line / step-line mode with soft gradient fill
+        const segments: Array<Array<{ x: number; y: number }>> = [];
+        let current: Array<{ x: number; y: number }> = [];
+        for (let i = from; i <= to; i++) {
+          const v = computed.values[i];
+          if (v === null || !Number.isFinite(v)) {
+            if (current.length > 0) {
+              segments.push(current);
+              current = [];
+            }
+            continue;
+          }
+          current.push({
+            x: xAxis.convertToPixel(i),
+            y: yAxis.convertToPixel(v),
+          });
+        }
+        if (current.length > 0) segments.push(current);
+
+        const bottomPx = bounding.top + bounding.height;
+        const grad = ctx.createLinearGradient(0, bounding.top, 0, bottomPx);
+        grad.addColorStop(0, hexToRgba(entry.color, isDark ? 0.2 : 0.15));
+        grad.addColorStop(1, hexToRgba(entry.color, 0.01));
+
+        for (const seg of segments) {
+          if (seg.length >= 2) {
+            ctx.beginPath();
+            ctx.moveTo(seg[0].x, bottomPx);
+            for (const pt of seg) {
+              ctx.lineTo(pt.x, pt.y);
+            }
+            ctx.lineTo(seg[seg.length - 1].x, bottomPx);
+            ctx.closePath();
+            ctx.fillStyle = grad;
+            ctx.fill();
+          }
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.strokeStyle = entry.color;
+          ctx.lineWidth = entry.lineWidth;
+          if (entry.lineStyle === 'dashed') ctx.setLineDash([5, 4]);
+          ctx.moveTo(seg[0].x, seg[0].y);
+          for (let k = 1; k < seg.length; k++) {
+            ctx.lineTo(seg[k].x, seg[k].y);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Report-date anchor dots for period-based line metrics (margins, etc.)
+        if (computed.blocks.length > 0) {
+          for (const blk of computed.blocks) {
+            if (blk.endIdx < from || blk.endIdx > to) continue;
+            const cx = xAxis.convertToPixel(blk.endIdx);
+            const cy = yAxis.convertToPixel(blk.value);
+            ctx.beginPath();
+            ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
+            ctx.fillStyle = entry.color;
+            ctx.fill();
+          }
+        }
+      }
+
+      ctx.restore();
+      return true;
+    },
+  });
+
+  return FUNDAMENTAL_SUB_INDICATOR_NAME;
+}
+
 const EMPTY_SUB_PANE_TICKS = (): AxisTick[] => [];
 const DEFAULT_SUB_PANE_TICKS = ({ defaultTicks }: { defaultTicks: AxisTick[] }): AxisTick[] =>
   defaultTicks;
@@ -2195,6 +2670,7 @@ export function applySubPaneLayoutOnChart(
   indicators: IndicatorInstance[],
   containerHeight?: number,
   volumeDisplayMode?: VolumeDisplayMode,
+  unitMode: 'cn' | 'intl' = 'cn',
 ): void {
   const existingIds = new Set(chart.getIndicators().map((ind) => ind.id));
   const subIndicators = indicators.filter(
@@ -2256,7 +2732,19 @@ export function applySubPaneLayoutOnChart(
         order: targetOrder,
       });
     }
-    if (wasMinimized) {
+    if (ind.kind === 'fundamental') {
+      const meta = getFundamentalMeta(ind.name);
+      if (meta) {
+        chart.overrideYAxis({
+          paneId,
+          createTicks: ({ defaultTicks }) =>
+            defaultTicks.map((t) => ({
+              ...t,
+              text: formatFundamentalAxisValue(Number(t.value), meta.formatKind, unitMode),
+            })),
+        });
+      }
+    } else if (wasMinimized) {
       chart.overrideYAxis({
         paneId,
         createTicks: DEFAULT_SUB_PANE_TICKS,
@@ -2321,6 +2809,41 @@ export function getIndicatorLegendValues(
 ): IndicatorLegendItem[] {
   const ind = chart.getIndicators({ id: instanceId })[0];
   if (!ind || !ind.visible || !Array.isArray(ind.result)) return [];
+
+  if (ind.name === FUNDAMENTAL_SUB_INDICATOR_NAME) {
+    const runtimeKey = extractRuntimeKey(ind.extendData);
+    const entry = runtimeKey ? fundamentalRuntimeMap.get(runtimeKey) : undefined;
+    const computed = entry?.computed;
+    if (!entry || !computed || computed.status !== 'ok') return [];
+    const val =
+      dataIndex >= 0 && dataIndex < computed.values.length
+        ? (computed.values[dataIndex] ?? computed.latestValue)
+        : computed.latestValue;
+    if (typeof val !== 'number' || !Number.isFinite(val)) return [];
+    const periodLabel =
+      dataIndex >= 0 && dataIndex < computed.periodLabels.length
+        ? (computed.periodLabels[dataIndex] ?? computed.latestLabel)
+        : computed.latestLabel;
+    const { downColor } = getMarketUpDownColors(
+      entry.colorScheme,
+      entry.resolvedTheme === 'dark',
+    );
+    const color = entry.meta.signed && val < 0 ? downColor : entry.color;
+    return [
+      {
+        label: periodLabel || entry.meta.shortTitle,
+        value: formatFundamentalLegendValue(
+          val,
+          entry.meta.formatKind,
+          computed.currency,
+          entry.unitMode,
+          entry.meta.signed,
+        ),
+        color,
+      },
+    ];
+  }
+
   if (dataIndex < 0 || dataIndex >= ind.result.length) return [];
 
   const row = (ind.result[dataIndex] ?? {}) as Record<string, unknown>;
@@ -2396,11 +2919,14 @@ export function syncIndicatorsOnChart(
     resolvedTheme?: 'dark' | 'light';
     colorScheme?: ColorScheme;
     timeframe?: Timeframe;
+    fundamentalsEntry?: FundamentalFeedState;
+    unitMode?: 'cn' | 'intl';
   },
 ): Map<string, ScriptRunResponse> {
   const volumeDisplayMode = options?.volumeDisplayMode;
   const resolvedTheme = options?.resolvedTheme ?? 'dark';
   const colorScheme = options?.colorScheme ?? 'cn';
+  const unitMode = options?.unitMode ?? 'cn';
   const filteredDesired = options?.timeframe
     ? desired.filter((d) => isIndicatorVisibleOnTimeframe(d, options.timeframe))
     : desired;
@@ -2412,7 +2938,7 @@ export function syncIndicatorsOnChart(
 
   const desiredIds = new Set(filteredDesired.map((d) => d.instanceId));
 
-  // Remove stale indicators and their chart-scoped custom runtimes
+  // Remove stale indicators and their chart-scoped custom/fundamental runtimes
   for (const ind of existing) {
     if (
       ind.id === US_SESSION_BG_INDICATOR_ID ||
@@ -2423,7 +2949,9 @@ export function syncIndicatorsOnChart(
     }
     if (!desiredIds.has(ind.id)) {
       chart.removeIndicator({ id: ind.id });
-      customRuntimeMap.delete(makeRuntimeKey(chart.id, ind.id));
+      const rk = makeRuntimeKey(chart.id, ind.id);
+      customRuntimeMap.delete(rk);
+      fundamentalRuntimeMap.delete(rk);
     }
   }
   const chartPrefix = `${chart.id}::`;
@@ -2432,6 +2960,14 @@ export function syncIndicatorsOnChart(
       const id = key.slice(chartPrefix.length);
       if (!desiredIds.has(id)) {
         customRuntimeMap.delete(key);
+      }
+    }
+  }
+  for (const key of fundamentalRuntimeMap.keys()) {
+    if (key.startsWith(chartPrefix)) {
+      const id = key.slice(chartPrefix.length);
+      if (!desiredIds.has(id)) {
+        fundamentalRuntimeMap.delete(key);
       }
     }
   }
@@ -2570,6 +3106,99 @@ export function syncIndicatorsOnChart(
       continue;
     }
 
+    if (inst.kind === 'fundamental') {
+      const meta = getFundamentalMeta(inst.name);
+      const runtimeKey = makeRuntimeKey(chart.id, inst.instanceId);
+      if (!meta) {
+        chart.removeIndicator({ id: inst.instanceId });
+        fundamentalRuntimeMap.delete(runtimeKey);
+        continue;
+      }
+
+      const regName = ensureFundamentalIndicatorRegistered();
+      const periodMode = resolveFundamentalPeriodMode(meta, inst);
+      const displayStyle = resolveFundamentalDisplayStyle(meta, inst);
+      const primaryStyle = inst.lineStyles?.[0];
+      const color =
+        typeof primaryStyle?.color === 'string' && primaryStyle.color.trim()
+          ? primaryStyle.color.trim()
+          : meta.defaultColor;
+      const lineWidth =
+        typeof primaryStyle?.size === 'number' &&
+        Number.isFinite(primaryStyle.size) &&
+        primaryStyle.size > 0
+          ? primaryStyle.size
+          : 1.5;
+      const lineStyle: 'solid' | 'dashed' =
+        primaryStyle?.style === 'dashed' ? 'dashed' : 'solid';
+
+      const prevEntry = fundamentalRuntimeMap.get(runtimeKey);
+      const nextVersion = (prevEntry?.version ?? 0) + 1;
+      fundamentalRuntimeMap.set(runtimeKey, {
+        metricName: meta.name,
+        meta,
+        periodMode,
+        displayStyle,
+        color,
+        lineWidth,
+        lineStyle,
+        resolvedTheme,
+        colorScheme,
+        unitMode,
+        fundamentalsEntry: options?.fundamentalsEntry,
+        computed: prevEntry?.computed,
+        version: nextVersion,
+      });
+
+      const targetPaneId = `sub_${inst.instanceId}`;
+      const prev = existingById.get(inst.instanceId);
+      if (prev && (prev.paneId !== targetPaneId || prev.name !== regName)) {
+        chart.removeIndicator({ id: inst.instanceId });
+      }
+
+      const fundSig = JSON.stringify({
+        k: runtimeKey,
+        v: nextVersion,
+        periodMode,
+        displayStyle,
+        color,
+        lineWidth,
+        lineStyle,
+        unitMode,
+        fetchedAt: options?.fundamentalsEntry?.data?.fetchedAt ?? 0,
+        loading: Boolean(options?.fundamentalsEntry?.loading),
+        unsupported: options?.fundamentalsEntry?.unsupportedReason ?? '',
+        error: options?.fundamentalsEntry?.error ?? '',
+      });
+      const effectiveVisible = inst.visible && !inst.paneCollapsed;
+
+      const stillExists = chart.getIndicators({ id: inst.instanceId }).length > 0;
+      if (!stillExists) {
+        chart.createIndicator(
+          {
+            id: inst.instanceId,
+            name: regName,
+            shortName: meta.shortTitle,
+            paneId: targetPaneId,
+            visible: effectiveVisible,
+            extendData: fundSig,
+            createTooltipDataSource: SUPPRESS_OVERLAY_TOOLTIP,
+          },
+          false,
+        );
+      } else {
+        chart.overrideIndicator({
+          id: inst.instanceId,
+          name: regName,
+          shortName: meta.shortTitle,
+          visible: effectiveVisible,
+          extendData: fundSig,
+          createTooltipDataSource: SUPPRESS_OVERLAY_TOOLTIP,
+        });
+      }
+      continue;
+    }
+
     // Custom script indicator
     const script = scripts.find((s) => s.id === inst.scriptId);
     const runtimeKey = makeRuntimeKey(chart.id, inst.instanceId);
@@ -2652,7 +3281,13 @@ export function syncIndicatorsOnChart(
     }
   }
 
-  applySubPaneLayoutOnChart(chart, filteredDesired, containerHeight, volumeDisplayMode);
+  applySubPaneLayoutOnChart(
+    chart,
+    filteredDesired,
+    containerHeight,
+    volumeDisplayMode,
+    unitMode,
+  );
 
   return results;
 }

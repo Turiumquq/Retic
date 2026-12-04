@@ -66,10 +66,24 @@ describe('Theme Lab Utilities', () => {
     const state = sanitizeThemeLabState({
       dark: {
         css: { '--bg-surface': '#111214', '--icon-fg': '#d4d4d8' },
-        chart: { gridColor: 'rgba(255, 255, 255, 0.06)', highColor: '#f59e0b' },
+        chart: {
+          gridColor: 'rgba(255, 255, 255, 0.06)',
+          highColor: '#f59e0b',
+          overlayTagBg: '#1e293b',
+          overlayTagColor: '#f8fafc',
+        },
       },
       light: { css: { '--bg-shell': '#f2f3f5' }, chart: {} },
-      fonts: { cjkFont: 'MiSans', uiFontSize: 13 },
+      fonts: {
+        cjkFont: 'MiSans',
+        uiFontSize: 13,
+        fundTitleSize: 16,
+        fundChipSize: 13,
+        fundSize: 13,
+        fundNumSize: 22,
+        hudSize: 12,
+        replayBarSize: 13,
+      },
     });
 
     const json = buildThemeLabExportJson(state, {

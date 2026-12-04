@@ -61,6 +61,15 @@ const api: TradingAPI = {
       ipcRenderer.removeListener('market:kline-update', handler);
     };
   },
+  onKlineReset: (callback: (payload: { subId: string }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: { subId: string }) => {
+      callback(payload);
+    };
+    ipcRenderer.on('market:kline-reset', handler);
+    return () => {
+      ipcRenderer.removeListener('market:kline-reset', handler);
+    };
+  },
   onQuoteUpdate: (callback: (quote: Quote) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, quote: Quote) => {
       callback(quote);

@@ -90,6 +90,7 @@ import {
   syncAreaChartOverlay,
   syncAreaSessionXAxis,
   syncIndicatorsOnChart,
+  syncPercentageYAxisBaseline,
   syncUsSessionBackground,
   timeframeToPeriod,
   updateChartDrawing,
@@ -108,6 +109,11 @@ import {
   resolveBuiltinCalcParams,
   resolveIndicatorLineStyles,
 } from '../engine/builtins.js';
+import {
+  FUNDAMENTAL_PERIOD_MODE_LABELS,
+  getFundamentalMeta,
+  resolveFundamentalPeriodMode,
+} from '../engine/fundamentalIndicators.js';
 import { getDrawingKey, useAppStore } from '../store/useAppStore.js';
 import {
   formatCandleTimestamp,
@@ -176,6 +182,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
+  const [chartInstance, setChartInstance] = useState<Chart | null>(null);
   const liveCbRef = useRef<((data: KLineData) => void) | null>(null);
   const slotRef = useRef(slot);
   slotRef.current = slot;
@@ -243,6 +250,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const updateSettings = useAppStore((s) => s.updateSettings);
   const showToast = useAppStore((s) => s.showToast);
   const slotQuote = useAppStore((s) => s.quotes[slot.instrument.id]);
+  const fundamentalsEntry = useAppStore((s) => s.fundamentalsById[slot.instrument.id]);
+  const fundamentalsEntryRef = useRef(fundamentalsEntry);
+  fundamentalsEntryRef.current = fundamentalsEntry;
+  const loadCompanyFundamentals = useAppStore((s) => s.loadCompanyFundamentals);
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -537,12 +548,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     if (!chart) return;
     chart.setLayoutOptions({ barSpaceLimit: { min: 1, max: 600 } }); // lowered by the single-day area fit
     chartRef.current = chart;
+    setChartInstance(chart);
     const detachAxisWheelFix = attachAxisWheelZoomFix(el, chart, syncYAxisAutoState);
-    const detachTvYAxis = attachTradingViewYAxis(chart, el, () => ({
-      symbol: slotRef.current.instrument.symbol,
-      resolvedTheme: resolvedThemeRef.current,
-      showHighLowAxisTags: true,
-    }));
 
     const onCrosshair = (raw?: unknown) => {
       const ch = raw as Crosshair | undefined;
@@ -623,6 +630,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     window.addEventListener('mouseup', onWindowPointerDone, true);
     window.addEventListener('pointerup', onWindowPointerDone, true);
     window.addEventListener('beforeunload', onBeforeUnloadCapture, true);
+
+    // Main process switched provider or could not backfill a gap: reload the
+    // whole series rather than stitching bars from two sources.
+    const offReset = window.tradingAPI.onKlineReset(({ subId: incomingId }) => {
+      if (incomingId !== subId || replayDataRef.current) return;
+      setReloadNonce((n) => n + 1);
+    });
 
     const offLive = window.tradingAPI.onKlineUpdate(({ subId: incomingId, candle }) => {
       if (replayDataRef.current) return;
@@ -1133,6 +1147,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         resolvedTheme: resolvedThemeRef.current,
         colorScheme: settingsRef.current.colorScheme,
         timeframe: slotRef.current.timeframe,
+        fundamentalsEntry: fundamentalsEntryRef.current,
+        unitMode: slotRef.current.instrument.market === 'US' ? 'intl' : 'cn',
       },
     );
     syncSubPaneRects();
@@ -1235,7 +1251,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       window.removeEventListener('pointerup', onWindowPointerDone, true);
       window.removeEventListener('beforeunload', onBeforeUnloadCapture, true);
       detachAxisWheelFix();
-      detachTvYAxis();
       ro.disconnect();
       chart.unsubscribeAction('onCrosshairChange', onCrosshair);
       chart.unsubscribeAction('onPaneDrag', onPaneDrag);
@@ -1243,13 +1258,27 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       chart.unsubscribeAction('onScroll', onViewChange);
       chart.unsubscribeAction('onVisibleRangeChange', onViewChange);
       offLive();
+      offReset();
       liveCbRef.current = null;
       void window.tradingAPI.unsubscribeKline(subId);
       cleanupChartCustomRuntimes(chart);
       dispose(el);
       chartRef.current = null;
+      setChartInstance(null);
     };
   }, [subId]);
+
+  // Attach TradingView-style Y-axis badge renderer in a dedicated effect so HMR or
+  // dynamic Y-axis recreations always stay attached without reinitializing chart data.
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!chartInstance || !el) return;
+    return attachTradingViewYAxis(chartInstance, el, () => ({
+      symbol: slotRef.current.instrument.symbol,
+      resolvedTheme: resolvedThemeRef.current,
+      showHighLowAxisTags: true,
+    }));
+  }, [chartInstance]);
 
   const chartDataList = (() => {
     void dataRev;
@@ -1402,6 +1431,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     activeIndicators,
     settings.volumeDisplayMode,
   );
+
+  // Anchor `%` Y-axis mode to the intraday baseline (prev close / session close) in area mode
+  useEffect(() => {
+    const chart = chartInstance ?? chartRef.current;
+    if (!chart) return;
+    syncPercentageYAxisBaseline(chart, isAreaChart ? (areaBaseline?.price ?? null) : null);
+  }, [chartInstance, subId, isAreaChart, areaBaseline?.price, slot.yAxisMode]);
 
   // Apply axis position, right offset, and timezone dynamically
   useEffect(() => {
@@ -1636,6 +1672,15 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     settings.mt5GatewayUrl,
   ]);
 
+  const hasFundamentalIndicators = activeIndicators.some((i) => i.kind === 'fundamental');
+  const fundamentalUnitMode: 'cn' | 'intl' =
+    slot.instrument.market === 'US' ? 'intl' : 'cn';
+
+  useEffect(() => {
+    if (!hasFundamentalIndicators) return;
+    void loadCompanyFundamentals(slot.instrument);
+  }, [hasFundamentalIndicators, slot.instrument, loadCompanyFundamentals]);
+
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -1649,6 +1694,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         resolvedTheme,
         colorScheme: settings.colorScheme,
         timeframe: slot.timeframe,
+        fundamentalsEntry,
+        unitMode: fundamentalUnitMode,
       },
     );
     syncSubPaneRects();
@@ -1661,6 +1708,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     settings.volumeDisplayMode,
     resolvedTheme,
     settings.colorScheme,
+    fundamentalsEntry,
+    fundamentalUnitMode,
   ]);
 
   useEffect(() => {
@@ -2078,6 +2127,20 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   }
 
   const getIndicatorMetaView = (ind: IndicatorInstance, isOverlayVol: boolean) => {
+    if (ind.kind === 'fundamental') {
+      const fMeta = getFundamentalMeta(ind.name);
+      const paramVals: Array<string | number | boolean> = [];
+      if (fMeta?.supportsPeriodMode) {
+        const mode = resolveFundamentalPeriodMode(fMeta, ind);
+        paramVals.push(FUNDAMENTAL_PERIOD_MODE_LABELS[mode]);
+      }
+      const color =
+        ind.lineStyles?.[0]?.color || fMeta?.defaultColor || '#2962ff';
+      return {
+        paramVals,
+        dotStyles: [{ color, size: 1.5, style: 'solid' as const }],
+      };
+    }
     const builtinMeta =
       ind.kind === 'builtin'
         ? BUILTIN_INDICATORS.find((b) => b.name === ind.name)

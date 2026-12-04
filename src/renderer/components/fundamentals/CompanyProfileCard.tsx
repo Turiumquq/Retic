@@ -1,5 +1,6 @@
 import React from 'react';
 import type { CompanyFundamentals, Instrument } from '../../../shared/types.js';
+import { formatProfileCategories } from '../../../shared/symbolIdentity.js';
 import { SymbolIcon } from '../SymbolIcon.js';
 import { BentoCard } from './BentoCard.js';
 
@@ -62,14 +63,17 @@ export const CompanyProfileCard: React.FC<CompanyProfileCardProps> = ({
               <span className="fund-fact-val">{profile.exchange}</span>
             </div>
           )}
-          {profile.industry && (
-            <div className="fund-fact-item">
-              <span className="fund-fact-label">所属行业</span>
-              <span className="fund-fact-val" data-tip={profile.industry} data-tip-overflow>
-                {profile.industry}
-              </span>
-            </div>
-          )}
+          {(() => {
+            const categoryText = formatProfileCategories(profile).join(' · ');
+            return categoryText ? (
+              <div className="fund-fact-item">
+                <span className="fund-fact-label">所属行业</span>
+                <span className="fund-fact-val" data-tip={categoryText} data-tip-overflow>
+                  {categoryText}
+                </span>
+              </div>
+            ) : null;
+          })()}
           {profile.founded && (
             <div className="fund-fact-item">
               <span className="fund-fact-label">成立年份</span>

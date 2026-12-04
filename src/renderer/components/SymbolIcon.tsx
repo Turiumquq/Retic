@@ -58,8 +58,89 @@ const CRYPTO_COLORS: Record<string, { bg: string; fg?: string; text?: string }> 
   BCH: { bg: '#0ac18e', text: '₿' },
 };
 
+const TAIWAN_INDEX_SYMBOLS = new Set([
+  'TWII',
+  'TAIEX',
+  'TW50',
+  'FTW50',
+  'TWN',
+  'TWOTCI',
+  'TWSE',
+  'TW100',
+  'TW30',
+  'TAIWAN',
+]);
+
+const TAIWAN_EXCHANGES = new Set(['TWSE', 'TPEX', 'TAIFEX']);
+
+const TAIWAN_NAME_RE = /台湾|台灣|台指|台股|\btaiwan\b|\btaiex\b/i;
+
+export function resolveMiniFlagCode(code: string): string {
+  const upper = code.trim().toUpperCase();
+  if (upper === 'CNH' || upper === 'TWD') return 'CNY';
+  return upper;
+}
+
+export function resolveIndexFlagCode(
+  instrument: Pick<Instrument, 'symbol' | 'name' | 'exchange'>,
+): string {
+  const sym = instrument.symbol.trim().toUpperCase();
+  const cleanSym = sym.replace(/^\^/, '').split('.')[0];
+  const exch = (instrument.exchange ?? '').trim().toUpperCase().replace(/^MT5\s*·\s*/, '');
+  const name = instrument.name ?? '';
+
+  if (
+    cleanSym === 'HSI' ||
+    cleanSym === 'HSTECH' ||
+    cleanSym === 'HSCEI' ||
+    cleanSym === 'HK50' ||
+    exch === 'HKEX'
+  ) {
+    return 'HKD';
+  }
+  if (
+    /^(000|399|899)/.test(cleanSym) ||
+    exch === 'SH' ||
+    exch === 'SZ' ||
+    TAIWAN_INDEX_SYMBOLS.has(cleanSym) ||
+    TAIWAN_EXCHANGES.has(exch) ||
+    TAIWAN_NAME_RE.test(name)
+  ) {
+    return 'CNY';
+  }
+  if (cleanSym === 'N225' || cleanSym === 'JPN225') {
+    return 'JPY';
+  }
+  if (cleanSym === 'FTSE' || cleanSym === 'UKX') {
+    return 'GBP';
+  }
+  if (cleanSym === 'STOXX' || cleanSym === 'DAX' || cleanSym === 'GDAXI' || cleanSym === 'GER40') {
+    return 'EUR';
+  }
+  return 'USD';
+}
+
+function starPoints(cx: number, cy: number, outerR: number, innerR: number): string {
+  const pts: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const angle = ((-90 + i * 36) * Math.PI) / 180;
+    const r = i % 2 === 0 ? outerR : innerR;
+    pts.push(`${(cx + r * Math.cos(angle)).toFixed(2)},${(cy + r * Math.sin(angle)).toFixed(2)}`);
+  }
+  return pts.join(' ');
+}
+
+const CN_BIG_STAR = starPoints(-4.5, -1.8, 3.8, 1.45);
+const CN_SMALL_STARS = [
+  starPoints(1.2, -6.0, 1.2, 0.48),
+  starPoints(3.4, -3.6, 1.2, 0.48),
+  starPoints(3.4, -0.4, 1.2, 0.48),
+  starPoints(1.2, 2.0, 1.2, 0.48),
+];
+
 function renderMiniFlag(code: string): React.ReactNode {
-  switch (code) {
+  const flagCode = resolveMiniFlagCode(code);
+  switch (flagCode) {
     case 'USD':
       return (
         <>
@@ -95,11 +176,13 @@ function renderMiniFlag(code: string): React.ReactNode {
         </>
       );
     case 'CNY':
-    case 'CNH':
       return (
         <>
           <rect x="-12" y="-12" width="24" height="24" fill="#de2910" />
-          <polygon points="-4,-5 -2.8,-1.5 0.8,-1.5 -2,0.6 -1,4 -4,2 -7,4 -6,0.6 -8.8,-1.5 -5.2,-1.5" fill="#ffde00" />
+          <polygon points={CN_BIG_STAR} fill="#ffde00" />
+          {CN_SMALL_STARS.map((pts, i) => (
+            <polygon key={i} points={pts} fill="#ffde00" />
+          ))}
         </>
       );
     case 'HKD':
@@ -142,7 +225,7 @@ function renderMiniFlag(code: string): React.ReactNode {
         <>
           <rect x="-12" y="-12" width="24" height="24" fill="#3f3f46" />
           <text x="0" y="3.5" textAnchor="middle" fill="#ffffff" fontSize="8" fontWeight="700">
-            {code.slice(0, 2)}
+            {flagCode.slice(0, 2)}
           </text>
         </>
       );
@@ -292,27 +375,7 @@ export const SymbolIcon: React.FC<SymbolIconProps> = ({ instrument, size = 18 })
   // 3. Indices (Country / Region Circular Flag Badges)
   if (instrument.market === 'INDEX') {
     const clip = `idx-${uid}`;
-    let flagCode = 'USD';
-    if (
-      sym === 'HSI' ||
-      sym === 'HSTECH' ||
-      sym === 'HSCEI' ||
-      instrument.exchange === 'HKEX'
-    ) {
-      flagCode = 'HKD';
-    } else if (
-      /^(000|399|899)/.test(sym) ||
-      instrument.exchange === 'SH' ||
-      instrument.exchange === 'SZ'
-    ) {
-      flagCode = 'CNY';
-    } else if (sym === 'N225') {
-      flagCode = 'JPY';
-    } else if (sym === 'FTSE' || sym === 'UKX') {
-      flagCode = 'GBP';
-    } else if (sym === 'STOXX' || sym === 'DAX' || sym === 'GDAXI') {
-      flagCode = 'EUR';
-    }
+    const flagCode = resolveIndexFlagCode(instrument);
     return wrap(
       <>
         <defs>

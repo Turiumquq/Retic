@@ -215,6 +215,8 @@ export async function fetchSinaFuturesKlines(
   return filtered.slice(-limit);
 }
 
+const MT5_US_EXCHANGE_SUFFIX_RE = /\.(NAS|NYS|ARC|BAT|AMX)$/i;
+
 export function secidToSinaUsSymbol(secid: string, market?: MarketCategory): string | null {
   const s = secid.trim();
   if (!s) return null;
@@ -232,8 +234,13 @@ export function secidToSinaUsSymbol(secid: string, market?: MarketCategory): str
     return null;
   }
 
-  if (mkt === '105' || mkt === '106' || mkt === '107' || market === 'US') {
+  if (mkt === '105' || mkt === '106' || mkt === '107') {
     return sym.toUpperCase().replace(/_/g, '.');
+  }
+
+  if (market === 'US') {
+    const clean = s.replace(/^mt5:/i, '').replace(MT5_US_EXCHANGE_SUFFIX_RE, '');
+    return clean ? clean.toUpperCase().replace(/_/g, '.') : null;
   }
 
   return null;
@@ -373,14 +380,16 @@ export function parseSinaQuotePayload(
       const price = toFiniteNumber(parts[1], 0);
       if (price <= 0) continue;
       const prevClose = toFiniteNumber(parts[26], price);
-      const change = Number.isFinite(Number(parts[4]))
-        ? Number(parts[4])
-        : price - prevClose;
-      const changePercent = Number.isFinite(Number(parts[2]))
-        ? Number(parts[2])
-        : prevClose > 0
-          ? (change / prevClose) * 100
-          : 0;
+      const rawChg = parts[4]?.trim();
+      const rawPct = parts[2]?.trim();
+      const change =
+        rawChg && Number.isFinite(Number(rawChg)) ? Number(rawChg) : price - prevClose;
+      const changePercent =
+        rawPct && Number.isFinite(Number(rawPct))
+          ? Number(rawPct)
+          : prevClose > 0
+            ? (change / prevClose) * 100
+            : 0;
       const open = toFiniteNumber(parts[5], price);
       const high = toFiniteNumber(parts[6], price);
       const low = toFiniteNumber(parts[7], price);

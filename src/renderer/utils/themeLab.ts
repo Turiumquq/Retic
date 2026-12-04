@@ -55,6 +55,10 @@ export interface ThemeLabChartOverrides {
   crosshairTimeSize?: number;
   crosshairTimeWeight?: FontWeightPreset;
 
+  // Selected drawing overlay axis tags (X-axis timestamp & Y-axis price pills)
+  overlayTagBg?: string;
+  overlayTagColor?: string;
+
   // High/Low canvas marks
   highColor?: string;
   lowColor?: string;
@@ -136,10 +140,16 @@ export interface ThemeLabFontOverrides {
   statusbarSize?: number;
 
   replayBarFont?: string;
+  replayBarSize?: number;
   hudFont?: string;
+  hudSize?: number;
 
   fundFont?: string;
+  fundSize?: number;
+  fundTitleSize?: number;
+  fundChipSize?: number;
   fundNumFont?: string;
+  fundNumSize?: number;
 }
 
 export interface ThemeLabThemeLayer {
@@ -222,6 +232,8 @@ const MANAGED_CSS_VARS = [
   '--replay-bar-muted',
   '--replay-cursor-color',
   '--replay-bar-font',
+  '--replay-bar-size',
+  '--hud-size',
 
   // Price axis extreme tags
   '--extreme-tag-bg',
@@ -248,7 +260,11 @@ const MANAGED_CSS_VARS = [
   '--seg-6',
   '--seg-7',
   '--fund-font',
+  '--fund-font-size',
+  '--fund-title-size',
+  '--fund-chip-size',
   '--fund-num-font',
+  '--fund-num-size',
 
   // Global typography
   '--font-cjk',
@@ -357,6 +373,8 @@ function sanitizeChartOverrides(raw: unknown): ThemeLabChartOverrides {
     'crosshairTimeBg',
     'crosshairTimeColor',
     'crosshairTimeFont',
+    'overlayTagBg',
+    'overlayTagColor',
     'highColor',
     'lowColor',
     'highLowFont',
@@ -465,6 +483,12 @@ function sanitizeFontOverrides(raw: unknown): ThemeLabFontOverrides {
     ['highLowSize', 10, 16],
     ['extremeTagSize', 10, 16],
     ['statusbarSize', 10, 15],
+    ['replayBarSize', 10, 16],
+    ['hudSize', 10, 16],
+    ['fundTitleSize', 12, 22],
+    ['fundChipSize', 11, 18],
+    ['fundSize', 11, 16],
+    ['fundNumSize', 14, 30],
   ];
   for (const [k, min, max] of numFields) {
     const n = parseNum(src[k], min, max);
@@ -546,6 +570,15 @@ export function saveThemeLabState(next: ThemeLabState): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+/**
+ * Saves a new Theme Lab state and applies it to the document. Callers outside the
+ * Theme Lab panel (e.g. 设置 → K 线颜色) must also bump `themeLabRev` so charts restyle.
+ */
+export function commitThemeLabState(next: ThemeLabState, resolvedTheme: ThemeMode): void {
+  saveThemeLabState(next);
+  applyThemeLabToDocument(next, resolvedTheme);
 }
 
 export function quoteFontName(name: string): string {
@@ -668,14 +701,20 @@ export function applyThemeLabToDocument(
 
   const replayBarFont = buildSingleFontStack(state.fonts.replayBarFont, baseSans);
   if (replayBarFont) toApply.set('--replay-bar-font', replayBarFont);
+  if (state.fonts.replayBarSize) toApply.set('--replay-bar-size', `${state.fonts.replayBarSize}px`);
 
   const hudFont = buildSingleFontStack(state.fonts.hudFont, baseMono);
   if (hudFont) toApply.set('--hud-font', hudFont);
+  if (state.fonts.hudSize) toApply.set('--hud-size', `${state.fonts.hudSize}px`);
 
   const fundFont = buildSingleFontStack(state.fonts.fundFont, baseSans);
   if (fundFont) toApply.set('--fund-font', fundFont);
+  if (state.fonts.fundSize) toApply.set('--fund-font-size', `${state.fonts.fundSize}px`);
+  if (state.fonts.fundTitleSize) toApply.set('--fund-title-size', `${state.fonts.fundTitleSize}px`);
+  if (state.fonts.fundChipSize) toApply.set('--fund-chip-size', `${state.fonts.fundChipSize}px`);
   const fundNumFont = buildSingleFontStack(state.fonts.fundNumFont, baseMono);
   if (fundNumFont) toApply.set('--fund-num-font', fundNumFont);
+  if (state.fonts.fundNumSize) toApply.set('--fund-num-size', `${state.fonts.fundNumSize}px`);
 
   for (const key of MANAGED_CSS_VARS) {
     const val = toApply.get(key);

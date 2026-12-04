@@ -4,6 +4,7 @@ import type {
   BuiltinTimeframe,
   Candle,
   DataSourceHealth,
+  ExtendedHoursQuote,
   Instrument,
   KlineRequestParams,
   MarketCategory,
@@ -14,7 +15,13 @@ import type {
   Timeframe,
   TradeTick,
 } from '../../src/shared/types.js';
-import { QuoteBasisStabilizer } from '../../src/shared/quoteUtils.js';
+import {
+  clearUsQuoteForPreOpen,
+  isSameQuotePrice,
+  isUsPreOpenClearedQuote,
+  QuoteBasisStabilizer,
+  reconcileUsRegularMt5Quote,
+} from '../../src/shared/quoteUtils.js';
 import { isBuiltinTimeframe, parseTimeframe } from '../../src/shared/timeframeUtils.js';
 import {
   aggregateUsRthCandles,
@@ -23,8 +30,10 @@ import {
   doesBarMatchUsSessionFilter,
   filterCandlesByUsSession,
   filterUsRegularCandles,
+  getUsEasternParts,
   getUsRthBucketKey,
   isIntradayTimeframe,
+  isUsPreOpenResetWindow,
   isUsSessionInstrument,
   type UsSessionFilter,
 } from '../../src/shared/sessionUtils.js';
@@ -88,6 +97,36 @@ interface CacheEntry {
   data: Candle[];
 }
 
+/** Non-crypto kline providers in failover order. */
+type KlineSourceId =
+  | 'futu'
+  | 'mt5'
+  | 'eastmoney'
+  | 'tencent'
+  | 'sina-us'
+  | 'sina-fx'
+  | 'sina-futures';
+
+interface KlineSourceCandidate {
+  id: KlineSourceId;
+  run: () => Promise<Candle[]>;
+  /** A successful (even empty) answer from this source ends history paging. */
+  authoritativeEmpty?: boolean;
+}
+
+interface KlineSubscriptionMeta {
+  instrumentId: string;
+  /** Timeframes this subscription actually requests from a provider. */
+  timeframes: Set<string>;
+  /** Renderer-facing subscription id to reset. */
+  notifyId: string;
+}
+
+/** Live polling backfills up to this many bars before asking the chart to reload. */
+const BACKFILL_LIMITS = [8, 400] as const;
+const KLINE_RESET_DEBOUNCE_MS = 8000;
+const PINNED_FAILURES_BEFORE_REPIN = 3;
+
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   return Promise.race([
@@ -107,7 +146,19 @@ export class MarketDataManager {
   private readonly orderBookSubscriptions = new Map<string, () => void>();
   private readonly klineCache = new Map<string, CacheEntry>();
   private readonly baseSeriesCache = new Map<string, CacheEntry>();
+  /**
+   * One provider per instrument+timeframe. History, paging and live polling all
+   * read from it so bars from providers with different timestamp conventions
+   * are never stitched into one series. Keyed `${instrumentId}|${timeframe}`.
+   */
+  private readonly pinnedKlineSources = new Map<string, KlineSourceId>();
+  private readonly klineSubMeta = new Map<string, KlineSubscriptionMeta>();
+  private readonly lastKlineResetAt = new Map<string, number>();
+  private readonly liveRefreshers = new Set<() => void>();
+  private klineResetListener: ((subId: string) => void) | null = null;
   private readonly quoteBasis = new QuoteBasisStabilizer();
+  private readonly lastValidUsRegularQuotes = new Map<string, Quote>();
+  private readonly usRegularClearedDateById = new Map<string, string>();
   private readonly futu: FutuOpenDClient;
   private readonly mt5: Mt5GatewayClient;
   private readonly mt5Process: Mt5GatewayProcessManager;
@@ -195,6 +246,57 @@ export class MarketDataManager {
         void this.mt5.getCatalog();
       });
     }
+  }
+
+  /** Called when a chart must reload its whole series (provider switch, gap too big to backfill). */
+  setKlineResetListener(listener: ((subId: string) => void) | null): void {
+    this.klineResetListener = listener;
+  }
+
+  /** Re-poll every polling-based live subscription now (system resume, window focus). */
+  refreshLiveSubscriptions(): void {
+    for (const refresh of this.liveRefreshers) refresh();
+  }
+
+  private getPinnedKlineSource(instrument: Instrument, timeframe: Timeframe): KlineSourceId | undefined {
+    return this.pinnedKlineSources.get(`${instrument.id}|${timeframe}`);
+  }
+
+  private pinKlineSource(instrument: Instrument, timeframe: Timeframe, source: KlineSourceId): void {
+    const key = `${instrument.id}|${timeframe}`;
+    const prev = this.pinnedKlineSources.get(key);
+    this.pinnedKlineSources.set(key, source);
+    if (!prev || prev === source) return;
+
+    // Provider changed: drop cached bars from the old one and make every chart
+    // reading this series reload it from the new provider.
+    const prefix = `${instrument.id}|`;
+    for (const cacheKey of Array.from(this.klineCache.keys())) {
+      if (cacheKey.startsWith(prefix)) this.klineCache.delete(cacheKey);
+    }
+    for (const cacheKey of Array.from(this.baseSeriesCache.keys())) {
+      if (cacheKey.startsWith(prefix)) this.baseSeriesCache.delete(cacheKey);
+    }
+    for (const meta of this.klineSubMeta.values()) {
+      if (meta.instrumentId === instrument.id && meta.timeframes.has(timeframe)) {
+        this.requestKlineReset(meta.notifyId);
+      }
+    }
+  }
+
+  /** MT5 may serve a timeframe directly unless the series is pinned to another provider. */
+  private canUseMt5Shortcut(instrument: Instrument, timeframe: Timeframe, allowRepin: boolean): boolean {
+    if (allowRepin || instrument.source === 'mt5') return true;
+    const pinned = this.getPinnedKlineSource(instrument, timeframe);
+    return !pinned || pinned === 'mt5';
+  }
+
+  private requestKlineReset(notifyId: string): void {
+    const now = Date.now();
+    const last = this.lastKlineResetAt.get(notifyId) ?? 0;
+    if (now - last < KLINE_RESET_DEBOUNCE_MS) return;
+    this.lastKlineResetAt.set(notifyId, now);
+    this.klineResetListener?.(notifyId);
   }
 
   async searchSymbols(
@@ -318,6 +420,9 @@ export class MarketDataManager {
       return cached.data;
     }
 
+    // A fresh load (not paging back) may pick the best provider available now;
+    // paging always stays on the provider the series was loaded from.
+    const allowRepin = endTime === undefined;
     const bars = applyUsFilter
       ? await this.fetchUsFilteredKlines(
           instrument,
@@ -326,6 +431,7 @@ export class MarketDataManager {
           endTime,
           effectiveFqt,
           effectiveFilter,
+          allowRepin,
         )
       : await this.fetchKlinesResolved(
           instrument,
@@ -333,6 +439,7 @@ export class MarketDataManager {
           limit,
           endTime,
           effectiveFqt,
+          allowRepin,
         );
 
     if (bars.length > 0) {
@@ -370,6 +477,7 @@ export class MarketDataManager {
     instrument: Instrument,
     baseTimeframe: '1d' | '1w' | '1M',
     effectiveFqt: 0 | 1 | 2,
+    allowRepin = false,
   ): Promise<Candle[]> {
     const cacheKey = this.getBaseSeriesCacheKey(instrument, baseTimeframe, effectiveFqt);
     const cached = this.baseSeriesCache.get(cacheKey);
@@ -382,6 +490,7 @@ export class MarketDataManager {
       10000,
       undefined,
       effectiveFqt,
+      allowRepin,
     );
     const sorted = dedupAndSortCandles(raw);
     if (sorted.length > 0) {
@@ -401,6 +510,7 @@ export class MarketDataManager {
     instrument: Instrument,
     baseTimeframe: '1d' | '1w' | '1M',
     effectiveFqt: 0 | 1 | 2,
+    allowRepin = false,
   ): Promise<Candle[]> {
     const cacheKey = this.getBaseSeriesCacheKey(instrument, baseTimeframe, effectiveFqt);
     const cached = this.baseSeriesCache.get(cacheKey);
@@ -411,6 +521,7 @@ export class MarketDataManager {
         5,
         undefined,
         effectiveFqt,
+        allowRepin,
       );
       const merged = dedupAndSortCandles([...cached.data, ...tail]);
       this.baseSeriesCache.set(cacheKey, {
@@ -419,7 +530,7 @@ export class MarketDataManager {
       });
       return merged;
     }
-    return this.getFullNonCryptoBaseSeries(instrument, baseTimeframe, effectiveFqt);
+    return this.getFullNonCryptoBaseSeries(instrument, baseTimeframe, effectiveFqt, allowRepin);
   }
 
   private async fetchBaseBarsPaged(
@@ -429,6 +540,7 @@ export class MarketDataManager {
     endTime: number | undefined,
     effectiveFqt: 0 | 1 | 2,
     isCrypto: boolean,
+    allowRepin = false,
   ): Promise<{ bars: Candle[]; hitCap: boolean }> {
     if (!isCrypto) {
       const maxFetch = Math.min(Math.max(targetCount, 1), 2000);
@@ -439,6 +551,7 @@ export class MarketDataManager {
           maxFetch,
           endTime,
           effectiveFqt,
+          allowRepin,
         ),
       );
       return {
@@ -463,6 +576,7 @@ export class MarketDataManager {
           batchLimit,
           cursorEnd,
           effectiveFqt,
+          allowRepin,
         ),
       );
       if (batch.length === 0) {
@@ -493,6 +607,7 @@ export class MarketDataManager {
     endTime: number | undefined,
     effectiveFqt: 0 | 1 | 2,
     filter: Exclude<UsSessionFilter, 'all'>,
+    allowRepin = false,
   ): Promise<Candle[]> {
     const maxPages = 4;
 
@@ -511,6 +626,7 @@ export class MarketDataManager {
             batchLimit,
             cursorEnd,
             effectiveFqt,
+            allowRepin,
           ),
         );
         if (batch.length === 0) break;
@@ -557,6 +673,7 @@ export class MarketDataManager {
           batchLimit,
           cursorEnd,
           effectiveFqt,
+          allowRepin,
         ),
       );
       if (batch.length === 0) break;
@@ -591,6 +708,7 @@ export class MarketDataManager {
     limit: number,
     endTime: number | undefined,
     effectiveFqt: 0 | 1 | 2,
+    allowRepin = false,
   ): Promise<Candle[]> {
     if (isBuiltinTimeframe(timeframe)) {
       return await this.fetchKlinesWithFailover(
@@ -599,6 +717,7 @@ export class MarketDataManager {
         limit,
         endTime,
         effectiveFqt,
+        allowRepin,
       );
     }
 
@@ -607,13 +726,16 @@ export class MarketDataManager {
       !isCrypto &&
       this.settings.mt5Enabled &&
       instrument.market !== 'CN_A' &&
-      isMt5NativeTimeframe(timeframe)
+      isMt5NativeTimeframe(timeframe) &&
+      this.canUseMt5Shortcut(instrument, timeframe, allowRepin)
     ) {
       await this.ensureMt5Ready();
       const mt5Bars = await this.mt5.getKlines(instrument, timeframe, limit, endTime);
-      if (mt5Bars.length > 0 || instrument.source === 'mt5') {
+      if (mt5Bars.length > 0) {
+        this.pinKlineSource(instrument, timeframe, 'mt5');
         return mt5Bars;
       }
+      if (instrument.source === 'mt5') return mt5Bars;
     }
 
     const preferGate =
@@ -646,6 +768,7 @@ export class MarketDataManager {
         instrument,
         baseTf,
         effectiveFqt,
+        allowRepin,
       );
 
       if (
@@ -659,6 +782,7 @@ export class MarketDataManager {
           Math.min(limit * plan.factor + plan.factor, 640),
           baseBars[0].timestamp,
           effectiveFqt,
+          allowRepin,
         );
         if (olderRaw.length === 0) return [];
         const olderAgg =
@@ -688,6 +812,7 @@ export class MarketDataManager {
       endTime,
       effectiveFqt,
       isCrypto,
+      allowRepin,
     );
     if (baseBars.length === 0) return [];
 
@@ -709,6 +834,7 @@ export class MarketDataManager {
     limit: number,
     endTime: number | undefined,
     effectiveFqt: 0 | 1 | 2,
+    allowRepin = false,
   ): Promise<Candle[]> {
     if (
       instrument.market === 'CRYPTO' ||
@@ -763,50 +889,33 @@ export class MarketDataManager {
     }
 
     const secid = instrument.secid || instrument.id;
-    let lastError: unknown = null;
-    let fallbackSucceeded = false;
+    const candidates: KlineSourceCandidate[] = [];
 
     // Optional Priority: Futu OpenD for HK / US / CN_A equities & indices
     if (this.settings.futuEnabled && instrumentToFutuSecurity(instrument)) {
-      try {
-        const futuBars = await this.futu.getKlines(
-          instrument,
-          timeframe,
-          limit,
-          endTime,
-          effectiveFqt,
-        );
-        if (futuBars.length > 0) return futuBars;
-      } catch (err) {
-        lastError = err;
-      }
+      candidates.push({
+        id: 'futu',
+        run: () => this.futu.getKlines(instrument, timeframe, limit, endTime, effectiveFqt),
+      });
     }
 
     // Optional Priority: Local MT5 Gateway for Forex / Commodities / Global Indices / US & HK CFDs
     if (this.settings.mt5Enabled && instrument.market !== 'CN_A') {
-      try {
-        await this.ensureMt5Ready();
-        const mt5Bars = await this.mt5.getKlines(instrument, timeframe, limit, endTime);
-        if (mt5Bars.length > 0) return mt5Bars;
-      } catch (err) {
-        lastError = err;
-      }
+      candidates.push({
+        id: 'mt5',
+        run: async () => {
+          await this.ensureMt5Ready();
+          return await this.mt5.getKlines(instrument, timeframe, limit, endTime);
+        },
+      });
     }
 
     // Primary: Eastmoney (with concurrency limit, retries & cooldown circuit breaker)
-    try {
-      const emBars = await fetchEastmoneyKlines(
-        secid,
-        timeframe,
-        limit,
-        endTime,
-        effectiveFqt,
-        instrument.market,
-      );
-      if (emBars.length > 0) return emBars;
-    } catch (err) {
-      lastError = err;
-    }
+    candidates.push({
+      id: 'eastmoney',
+      run: () =>
+        fetchEastmoneyKlines(secid, timeframe, limit, endTime, effectiveFqt, instrument.market),
+    });
 
     // Failover 1: Tencent Finance for A-shares, HK, US, Indices, and Forex
     if (
@@ -816,56 +925,67 @@ export class MarketDataManager {
       instrument.market === 'INDEX' ||
       instrument.market === 'FOREX'
     ) {
-      try {
-        const qqBars = await fetchTencentKlines(
-          secid,
-          timeframe,
-          Math.min(limit, 640),
-          effectiveFqt,
-          instrument.market,
-          endTime,
-        );
-        fallbackSucceeded = true;
-        if (qqBars.length > 0) return qqBars;
-      } catch (err) {
-        lastError = err;
-      }
+      candidates.push({
+        id: 'tencent',
+        authoritativeEmpty: true,
+        run: () =>
+          fetchTencentKlines(
+            secid,
+            timeframe,
+            Math.min(limit, 640),
+            effectiveFqt,
+            instrument.market,
+            endTime,
+          ),
+      });
     }
 
     // Failover 2: Sina US Stocks & Indices (intraday + daily/weekly/monthly)
     if (instrument.market === 'US' || instrument.market === 'INDEX') {
-      try {
-        const sinaUsBars = await fetchSinaUsKlines(
-          secid,
-          timeframe,
-          limit,
-          instrument.market,
-          endTime,
-        );
-        fallbackSucceeded = true;
-        if (sinaUsBars.length > 0) return sinaUsBars;
-      } catch (err) {
-        lastError = err;
-      }
+      candidates.push({
+        id: 'sina-us',
+        authoritativeEmpty: true,
+        run: () => fetchSinaUsKlines(secid, timeframe, limit, instrument.market, endTime),
+      });
     }
 
     // Failover 3: Sina Forex intraday
     if (instrument.market === 'FOREX' || secid.startsWith('119.')) {
-      try {
-        const sinaFxBars = await fetchSinaForexKlines(secid, timeframe, limit, endTime);
-        fallbackSucceeded = true;
-        if (sinaFxBars.length > 0) return sinaFxBars;
-      } catch (err) {
-        lastError = err;
-      }
+      candidates.push({
+        id: 'sina-fx',
+        authoritativeEmpty: true,
+        run: () => fetchSinaForexKlines(secid, timeframe, limit, endTime),
+      });
     }
 
     // Failover 4: Sina Futures for Domestic & Global Futures (all timeframes)
     if (instrument.market === 'FUTURES') {
+      candidates.push({
+        id: 'sina-futures',
+        authoritativeEmpty: true,
+        run: () => fetchSinaFuturesKlines(secid, timeframe, limit, endTime),
+      });
+    }
+
+    // Stick to the provider this series was loaded from. Paging and live polls
+    // never fall over to another provider: its bars may be stamped differently
+    // (bar open vs bar close, CST vs ET) and would not line up with the chart.
+    const pinned = this.getPinnedKlineSource(instrument, timeframe);
+    const pinnedCandidate = pinned ? candidates.find((c) => c.id === pinned) : undefined;
+    if (pinnedCandidate && !allowRepin) {
+      return await pinnedCandidate.run();
+    }
+
+    let lastError: unknown = null;
+    let fallbackSucceeded = false;
+    for (const candidate of candidates) {
       try {
-        const sinaBars = await fetchSinaFuturesKlines(secid, timeframe, limit, endTime);
-        fallbackSucceeded = true;
-        if (sinaBars.length > 0) return sinaBars;
+        const bars = await candidate.run();
+        if (candidate.authoritativeEmpty) fallbackSucceeded = true;
+        if (bars.length > 0) {
+          this.pinKlineSource(instrument, timeframe, candidate.id);
+          return bars;
+        }
       } catch (err) {
         lastError = err;
       }
@@ -917,10 +1037,28 @@ export class MarketDataManager {
       !isUsRegularOpen &&
       isMarketTradingAt(usStocks[0], nowMs) === true;
 
-    // Fetch batched Sina US quotes in parallel outside US regular hours so we always
-    // have BOTH official regular-session (盘中) close/change AND live pre/post quotes.
+    if (isUsRegularOpen) {
+      const usDateKey = getUsEasternParts(nowMs).dateKey;
+      const toClear: string[] = [];
+      for (const id of usStockIds) {
+        if (this.usRegularClearedDateById.get(id) !== usDateKey) {
+          this.usRegularClearedDateById.set(id, usDateKey);
+          this.lastValidUsRegularQuotes.delete(id);
+          toClear.push(id);
+        }
+      }
+      if (toClear.length > 0) {
+        this.quoteBasis.clearIds(toClear);
+      }
+    }
+
+    // Fetch batched Sina US quotes in parallel:
+    // - Outside US regular hours: supplies official regular-session (盘中) close/change
+    //   plus live pre/post quotes.
+    // - During US regular hours when MT5 is enabled: supplies official US 16:00 ET prevClose
+    //   and RTH OHLCV so MT5 US stocks never anchor to broker server-midnight D1 prev_close.
     const sinaUsPromise: Promise<Record<string, Quote>> =
-      usStocks.length > 0 && !isUsRegularOpen
+      usStocks.length > 0 && (!isUsRegularOpen || this.settings.mt5Enabled)
         ? fetchSinaQuotes(usStocks).catch(() => ({}))
         : Promise.resolve({});
 
@@ -952,11 +1090,11 @@ export class MarketDataManager {
           await this.ensureMt5Ready();
           const mt5Quotes = await this.mt5.getQuotes(mt5Candidates);
           Object.assign(mt5RawQuotes, mt5Quotes);
-          // Outside US regular hours, avoid locking QuoteBasisStabilizer to MT5's
-          // broker prevClose before Sina's official regular-session quote is reconciled.
+          // Never lock QuoteBasisStabilizer to MT5's broker prevClose for US stocks before
+          // reconciling against official US exchange quotes (both inside and outside RTH).
           const mt5ForBasis: Record<string, Quote> = {};
           for (const [k, v] of Object.entries(mt5Quotes)) {
-            if (!isUsRegularOpen && usStockIds.has(k)) {
+            if (usStockIds.has(k)) {
               result[k] = { ...v, quoteSource: 'mt5' };
             } else {
               mt5ForBasis[k] = v;
@@ -1033,73 +1171,208 @@ export class MarketDataManager {
 
     // Reconcile US stocks: primary quote is always regular-session (盘中), while
     // extendedQuote carries live 盘前 / 盘后 / 夜盘 outside regular market hours.
+    // Outside RTH, keep the previous session's regular-session change/OHLCV intact
+    // until the 5-minute pre-open reset window (09:25–09:30 ET), when all US stocks
+    // clear uniformly in preparation for market open.
     const sinaUsQuotes = await sinaUsPromise;
+    const isUsPreOpenReset =
+      usStocks.length > 0 && !isUsRegularOpen && isUsPreOpenResetWindow(nowMs);
+
+    let tencentUsBackup: Record<string, Quote> = {};
+    if (usStocks.length > 0 && isUsRegularOpen) {
+      const needsBackup: Instrument[] = [];
+      for (const inst of usStocks) {
+        const cur = result[inst.id];
+        const sinaQ = sinaUsQuotes[inst.id];
+        if (cur?.quoteSource === 'mt5' && (!sinaQ || !(sinaQ.prevClose > 0))) {
+          needsBackup.push(inst);
+        }
+      }
+      if (needsBackup.length > 0) {
+        tencentUsBackup = await fetchTencentQuotes(needsBackup).catch(() => ({}));
+      }
+    } else if (usStocks.length > 0 && !isUsRegularOpen && !isUsPreOpenReset) {
+      const needsBackup: Instrument[] = [];
+      for (const inst of usStocks) {
+        const cur = result[inst.id];
+        const sinaQ = sinaUsQuotes[inst.id];
+        if (cur?.quoteSource === 'mt5') {
+          if (!sinaQ || isUsPreOpenClearedQuote(sinaQ)) {
+            needsBackup.push(inst);
+          }
+        } else if (cur) {
+          if (cur.quoteSource !== 'tencent' && isUsPreOpenClearedQuote(cur)) {
+            needsBackup.push(inst);
+          }
+        } else if (isUsPreOpenClearedQuote(sinaQ)) {
+          needsBackup.push(inst);
+        }
+      }
+      if (needsBackup.length > 0) {
+        tencentUsBackup = await fetchTencentQuotes(needsBackup).catch(() => ({}));
+      }
+    }
+
+    if (isUsPreOpenReset) {
+      this.quoteBasis.clearIds(usStockIds);
+    }
+
+    const rememberValidUsRegular = (instId: string, q: Quote) => {
+      if (!isUsPreOpenClearedQuote(q)) {
+        this.lastValidUsRegularQuotes.set(instId, { ...q, extendedQuote: undefined });
+      }
+    };
+
+    const resolvePreResetRegular = (
+      instId: string,
+      primary: Quote | undefined,
+      primarySource: QuoteSource,
+      alreadyStabilized: boolean,
+    ): Quote | undefined => {
+      if (primary && !isUsPreOpenClearedQuote(primary)) {
+        const stabilized = alreadyStabilized
+          ? primary
+          : this.quoteBasis.stabilize(primary, primarySource);
+        rememberValidUsRegular(instId, stabilized);
+        return stabilized;
+      }
+      const qqQ = tencentUsBackup[instId];
+      if (qqQ && !isUsPreOpenClearedQuote(qqQ)) {
+        const stabilized = this.quoteBasis.stabilize(qqQ, 'tencent');
+        rememberValidUsRegular(instId, stabilized);
+        return stabilized;
+      }
+      const cached = this.lastValidUsRegularQuotes.get(instId);
+      if (primary && cached && isSameQuotePrice(cached.price, primary.price)) {
+        return { ...cached, updatedAt: primary.updatedAt };
+      }
+      if (primary) {
+        return alreadyStabilized
+          ? primary
+          : this.quoteBasis.stabilize(primary, primarySource);
+      }
+      return undefined;
+    };
+
+    const resolveMt5Extended = (
+      regPrice: number,
+      sinaQ: Quote | undefined,
+      mt5Raw: Quote | undefined,
+    ): ExtendedHoursQuote | undefined => {
+      const sinaExt = sinaQ?.extendedQuote;
+      let extendedQuote = sinaExt;
+      if (
+        usNowSession === 'overnight' &&
+        isUsExtendedOpen &&
+        mt5Raw &&
+        mt5Raw.price > 0
+      ) {
+        const diff = mt5Raw.price - regPrice;
+        extendedQuote = {
+          session: 'overnight',
+          price: mt5Raw.price,
+          change: diff,
+          changePercent: regPrice > 0 ? (diff / regPrice) * 100 : 0,
+          updatedAt: mt5Raw.updatedAt,
+        };
+      } else if (
+        (!sinaExt || sinaExt.session !== usNowSession) &&
+        isUsExtendedOpen &&
+        usNowSession !== 'regular' &&
+        mt5Raw &&
+        mt5Raw.price > 0
+      ) {
+        const diff = mt5Raw.price - regPrice;
+        extendedQuote = {
+          session: usNowSession,
+          price: mt5Raw.price,
+          change: diff,
+          changePercent: regPrice > 0 ? (diff / regPrice) * 100 : 0,
+          updatedAt: mt5Raw.updatedAt,
+        };
+      }
+      return extendedQuote;
+    };
+
     for (const inst of usStocks) {
       const cur = result[inst.id];
       const sinaQ = sinaUsQuotes[inst.id];
       if (isUsRegularOpen) {
-        if (cur?.extendedQuote) {
+        this.lastValidUsRegularQuotes.delete(inst.id);
+        if (cur?.quoteSource === 'mt5') {
+          const mt5Raw = mt5RawQuotes[inst.id] ?? cur;
+          const qqQ = tencentUsBackup[inst.id];
+          const officialRef =
+            sinaQ && sinaQ.prevClose > 0
+              ? { quote: sinaQ, source: 'sina' as QuoteSource }
+              : qqQ && qqQ.prevClose > 0
+                ? { quote: qqQ, source: 'tencent' as QuoteSource }
+                : null;
+          if (officialRef) {
+            const reconciled = reconcileUsRegularMt5Quote(mt5Raw, officialRef.quote);
+            result[inst.id] = this.quoteBasis.stabilize(reconciled, officialRef.source);
+          } else {
+            result[inst.id] = this.quoteBasis.stabilize(
+              { ...mt5Raw, extendedQuote: undefined },
+              'mt5',
+            );
+          }
+        } else if (cur?.extendedQuote) {
           result[inst.id] = { ...cur, extendedQuote: undefined };
         }
         continue;
       }
 
       if (cur?.quoteSource === 'futu') {
-        if (!cur.extendedQuote && sinaQ?.extendedQuote) {
-          result[inst.id] = { ...cur, extendedQuote: sinaQ.extendedQuote };
+        const ext = cur.extendedQuote ?? sinaQ?.extendedQuote;
+        if (isUsPreOpenReset) {
+          result[inst.id] = clearUsQuoteForPreOpen({ ...cur, extendedQuote: ext });
+        } else {
+          const base = resolvePreResetRegular(inst.id, cur, 'futu', true) ?? cur;
+          result[inst.id] = { ...base, extendedQuote: ext };
         }
         continue;
       }
 
       if (cur?.quoteSource === 'mt5') {
         const mt5Raw = mt5RawQuotes[inst.id];
-        if (sinaQ) {
-          const regQuote = this.quoteBasis.stabilize(sinaQ, 'sina');
-          const sinaExt = sinaQ.extendedQuote;
-          let extendedQuote = sinaExt;
-          if (
-            usNowSession === 'overnight' &&
-            isUsExtendedOpen &&
-            mt5Raw &&
-            mt5Raw.price > 0
-          ) {
-            const diff = mt5Raw.price - regQuote.price;
-            extendedQuote = {
-              session: 'overnight',
-              price: mt5Raw.price,
-              change: diff,
-              changePercent: regQuote.price > 0 ? (diff / regQuote.price) * 100 : 0,
-              updatedAt: mt5Raw.updatedAt,
-            };
-          } else if (
-            (!sinaExt || sinaExt.session !== usNowSession) &&
-            isUsExtendedOpen &&
-            usNowSession !== 'regular' &&
-            mt5Raw &&
-            mt5Raw.price > 0
-          ) {
-            const diff = mt5Raw.price - regQuote.price;
-            extendedQuote = {
-              session: usNowSession,
-              price: mt5Raw.price,
-              change: diff,
-              changePercent: regQuote.price > 0 ? (diff / regQuote.price) * 100 : 0,
-              updatedAt: mt5Raw.updatedAt,
-            };
+        if (isUsPreOpenReset) {
+          const base = sinaQ ?? this.lastValidUsRegularQuotes.get(inst.id) ?? mt5Raw;
+          if (base) {
+            const regPrice = base.price > 0 ? base.price : base.prevClose;
+            const extendedQuote = resolveMt5Extended(regPrice, sinaQ, mt5Raw);
+            result[inst.id] = clearUsQuoteForPreOpen({ ...base, extendedQuote });
           }
-          result[inst.id] = { ...regQuote, extendedQuote };
-        } else if (mt5Raw) {
-          result[inst.id] = this.quoteBasis.stabilize(mt5Raw, 'mt5');
+        } else {
+          const regQuote = resolvePreResetRegular(inst.id, sinaQ, 'sina', false);
+          if (regQuote) {
+            const extendedQuote = resolveMt5Extended(regQuote.price, sinaQ, mt5Raw);
+            result[inst.id] = { ...regQuote, extendedQuote };
+          } else if (mt5Raw) {
+            result[inst.id] = this.quoteBasis.stabilize(mt5Raw, 'mt5');
+          }
         }
         continue;
       }
 
       if (cur) {
-        if (!cur.extendedQuote && sinaQ?.extendedQuote) {
-          result[inst.id] = { ...cur, extendedQuote: sinaQ.extendedQuote };
+        const ext = cur.extendedQuote ?? sinaQ?.extendedQuote;
+        if (isUsPreOpenReset) {
+          result[inst.id] = clearUsQuoteForPreOpen({ ...cur, extendedQuote: ext });
+        } else {
+          const base =
+            resolvePreResetRegular(inst.id, cur, cur.quoteSource ?? 'eastmoney', true) ?? cur;
+          result[inst.id] = { ...base, extendedQuote: ext };
         }
       } else if (sinaQ) {
-        result[inst.id] = this.quoteBasis.stabilize(sinaQ, 'sina');
+        if (isUsPreOpenReset) {
+          result[inst.id] = clearUsQuoteForPreOpen(sinaQ);
+        } else {
+          const base = resolvePreResetRegular(inst.id, sinaQ, 'sina', false);
+          if (base) {
+            result[inst.id] = { ...base, extendedQuote: sinaQ.extendedQuote };
+          }
+        }
       }
     }
 
@@ -1137,16 +1410,21 @@ export class MarketDataManager {
     instrument: Instrument,
     timeframe: Timeframe,
     effectiveFqt: 0 | 1 | 2,
+    allowRepin = false,
   ): Promise<Candle | null> {
     if (
       !this.isCryptoInstrument(instrument) &&
       this.settings.mt5Enabled &&
       instrument.market !== 'CN_A' &&
-      isMt5NativeTimeframe(timeframe)
+      isMt5NativeTimeframe(timeframe) &&
+      this.canUseMt5Shortcut(instrument, timeframe, allowRepin)
     ) {
       await this.ensureMt5Ready();
       const mt5Bars = await this.mt5.getKlines(instrument, timeframe, 2);
-      if (mt5Bars.length > 0) return mt5Bars[mt5Bars.length - 1];
+      if (mt5Bars.length > 0) {
+        this.pinKlineSource(instrument, timeframe, 'mt5');
+        return mt5Bars[mt5Bars.length - 1];
+      }
     }
 
     if (isBuiltinTimeframe(timeframe)) {
@@ -1156,6 +1434,7 @@ export class MarketDataManager {
         2,
         undefined,
         effectiveFqt,
+        allowRepin,
       );
       return bars.length > 0 ? bars[bars.length - 1] : null;
     }
@@ -1173,6 +1452,7 @@ export class MarketDataManager {
         instrument,
         plan.baseTimeframe as '1d' | '1w' | '1M',
         effectiveFqt,
+        allowRepin,
       );
       if (allBase.length === 0) return null;
       if (plan.strategy === 'calendar_months') {
@@ -1193,6 +1473,7 @@ export class MarketDataManager {
       undefined,
       effectiveFqt,
       isCrypto,
+      allowRepin,
     );
     const resampled = resampleCandles(bars, plan);
     return resampled.length > 0 ? resampled[resampled.length - 1] : null;
@@ -1206,10 +1487,20 @@ export class MarketDataManager {
     onCandle: (candle: Candle) => void,
     onQuote?: (quote: Quote) => void,
     sessionFilter?: UsSessionFilter,
+    notifyId?: string,
   ): void {
     this.unsubscribeKline(subId);
 
     if (instrument.source === 'local') return;
+
+    const resetId = notifyId ?? subId;
+    if (!this.isCryptoInstrument(instrument)) {
+      const timeframes = new Set<string>([timeframe]);
+      if (!isBuiltinTimeframe(timeframe)) {
+        timeframes.add(resolveResamplePlan(timeframe, { isCrypto: false }).baseTimeframe);
+      }
+      this.klineSubMeta.set(subId, { instrumentId: instrument.id, timeframes, notifyId: resetId });
+    }
 
     const effectiveFilter: UsSessionFilter = sessionFilter ?? 'all';
     const applyUsFilter =
@@ -1291,6 +1582,7 @@ export class MarketDataManager {
         },
         onQuote,
         'all',
+        resetId,
       );
 
       this.subscriptions.set(subId, () => {
@@ -1478,6 +1770,7 @@ export class MarketDataManager {
               fqt,
               effectiveOnCandle,
               onQuote,
+              resetId,
             );
           });
         return;
@@ -1579,6 +1872,7 @@ export class MarketDataManager {
             fqt,
             effectiveOnCandle,
             onQuote,
+            resetId,
           );
         });
       return;
@@ -1614,6 +1908,7 @@ export class MarketDataManager {
               fqt,
               effectiveOnCandle,
               onQuote,
+              resetId,
             );
           }
           return;
@@ -1643,6 +1938,7 @@ export class MarketDataManager {
                 fqt,
                 effectiveOnCandle,
                 onQuote,
+                resetId,
               );
             }
           }
@@ -1743,6 +2039,7 @@ export class MarketDataManager {
               fqt,
               effectiveOnCandle,
               onQuote,
+              resetId,
             );
           }
         }
@@ -1758,6 +2055,7 @@ export class MarketDataManager {
       fqt,
       effectiveOnCandle,
       onQuote,
+      resetId,
     );
     this.subscriptions.set(subId, cleanup);
   }
@@ -1767,11 +2065,19 @@ export class MarketDataManager {
     timeframe: Timeframe,
     fqt: 0 | 1 | 2 | undefined,
     onCandle: (candle: Candle) => void,
-    onQuote?: (quote: Quote) => void,
+    onQuote: ((quote: Quote) => void) | undefined,
+    resetId: string,
   ): () => void {
     let active = true;
     let latestBar: Candle | null = null;
     let lastSignature = '';
+    let inFlight = false;
+    let rerunRequested = false;
+    let failures = 0;
+    let lastPollOkAt = 0;
+    let lastStaleKickAt = 0;
+    const pollMs = instrument.market === 'CRYPTO' ? 3000 : 12000;
+    const effectiveFqt = () => fqt ?? this.settings.defaultFqt;
 
     const emitIfChanged = (bar: Candle) => {
       const sig = `${bar.timestamp}:${bar.open}:${bar.high}:${bar.low}:${bar.close}:${bar.volume}`;
@@ -1781,21 +2087,93 @@ export class MarketDataManager {
       }
     };
 
+    // Emit every recent bar from `fromTs` on, oldest first. The chart replaces a
+    // bar with the same timestamp, appends newer ones and ignores older ones, so
+    // this closes any gap left by missed polls (sleep, network loss, throttling).
+    // `fromTs` null = first poll: send everything fetched.
+    const emitRecentFrom = async (fromTs: number | null): Promise<boolean> => {
+      for (const limit of BACKFILL_LIMITS) {
+        const bars = dedupAndSortCandles(
+          await this.fetchKlinesResolved(instrument, timeframe, limit, undefined, effectiveFqt()),
+        );
+        if (!active) return true;
+        if (bars.length === 0) continue;
+        if (fromTs !== null && bars[0].timestamp > fromTs) continue;
+        for (const bar of bars) {
+          if (fromTs !== null && bar.timestamp < fromTs) continue;
+          latestBar = bar;
+          emitIfChanged(bar);
+        }
+        return true;
+      }
+      return false;
+    };
+
     const reconcileLatestBar = async () => {
       if (!active) return;
+      if (inFlight) {
+        rerunRequested = true;
+        return;
+      }
+      inFlight = true;
       try {
+        if (latestBar === null) {
+          // First poll: send the last few bars so anything that closed between
+          // the history load and this subscription is not skipped.
+          await emitRecentFrom(null);
+          if (latestBar) {
+            failures = 0;
+            lastPollOkAt = Date.now();
+          }
+          return;
+        }
+
+        // After repeated failures of the pinned provider, let the chain pick
+        // another one; a provider switch makes the chart reload from it.
+        const allowRepin = failures >= PINNED_FAILURES_BEFORE_REPIN;
         const bar = await this.fetchLatestCandleForSubscription(
           instrument,
           timeframe,
-          fqt ?? this.settings.defaultFqt,
+          effectiveFqt(),
+          allowRepin,
         );
-        if (!active || !bar) return;
+        if (!active) return;
+        if (!bar) {
+          failures += 1;
+          return;
+        }
+        failures = 0;
+        lastPollOkAt = Date.now();
+
+        const prev: Candle = latestBar;
+        if (bar.timestamp < prev.timestamp) return;
+        if (bar.timestamp > prev.timestamp) {
+          // Rolled over: finalize the previous bar and fill every bar since.
+          const filled = await emitRecentFrom(prev.timestamp);
+          if (!active) return;
+          if (!filled) {
+            this.requestKlineReset(resetId);
+            return;
+          }
+          if (latestBar && bar.timestamp < latestBar.timestamp) return;
+        }
         latestBar = bar;
-        emitIfChanged(latestBar);
+        emitIfChanged(bar);
       } catch {
-        // ignore transient poll failures
+        failures += 1;
+      } finally {
+        inFlight = false;
+        if (rerunRequested && active) {
+          rerunRequested = false;
+          void reconcileLatestBar();
+        }
       }
     };
+
+    const refresh = () => {
+      void reconcileLatestBar();
+    };
+    this.liveRefreshers.add(refresh);
 
     // Seed current anchor bar right away
     void reconcileLatestBar();
@@ -1807,29 +2185,55 @@ export class MarketDataManager {
       stopSse = subscribeEastmoneySSE(secid, (tick) => {
         if (!active) return;
         if (onQuote) {
-          onQuote(
-            this.quoteBasis.stabilize(
-              {
-                id: instrument.id,
-                symbol: instrument.symbol,
-                name: instrument.name,
-                price: tick.price,
-                prevClose: tick.prevClose,
-                change: tick.change,
-                changePercent: tick.changePercent,
-                high: tick.high,
-                low: tick.low,
-                open: tick.open,
-                volume: tick.volume,
-                updatedAt: Date.now(),
-              },
-              'eastmoney',
-            ),
-          );
+          const rawQuote: Quote = {
+            id: instrument.id,
+            symbol: instrument.symbol,
+            name: instrument.name,
+            price: tick.price,
+            prevClose: tick.prevClose,
+            change: tick.change,
+            changePercent: tick.changePercent,
+            high: tick.high,
+            low: tick.low,
+            open: tick.open,
+            volume: tick.volume,
+            updatedAt: Date.now(),
+            priceOnly: tick.hasPrevClose ? undefined : true,
+          };
+          if (!tick.hasPrevClose) {
+            onQuote({ ...rawQuote, quoteSource: 'eastmoney' });
+          } else if (instrument.market === 'US') {
+            const now = Date.now();
+            const usRegularOpen =
+              classifyUsSession(now) === 'regular' &&
+              isMarketTradingAt(instrument, now, { usRegularOnly: true }) === true;
+            if (!usRegularOpen) {
+              if (isUsPreOpenResetWindow(now)) {
+                this.quoteBasis.clearIds([instrument.id]);
+                onQuote({ ...clearUsQuoteForPreOpen(rawQuote), quoteSource: 'eastmoney' });
+              } else if (!isUsPreOpenClearedQuote(rawQuote)) {
+                onQuote(this.quoteBasis.stabilize(rawQuote, 'eastmoney'));
+              }
+            } else {
+              onQuote(this.quoteBasis.stabilize(rawQuote, 'eastmoney'));
+            }
+          } else {
+            onQuote(this.quoteBasis.stabilize(rawQuote, 'eastmoney'));
+          }
         }
         // SSE pushes unadjusted prices. Under 后复权 the bar is on a different
         // scale, so leave it to the reconciliation poll instead of mixing scales.
         if (latestBar && (fqt ?? this.settings.defaultFqt) !== 2) {
+          const now = Date.now();
+          if (now - lastPollOkAt > pollMs * 2) {
+            // Polls stalled (sleep / network loss): the bar we hold may already
+            // have closed. Re-sync first instead of painting new prices onto it.
+            if (now - lastStaleKickAt > 3000) {
+              lastStaleKickAt = now;
+              void reconcileLatestBar();
+            }
+            return;
+          }
           latestBar = {
             ...latestBar,
             close: tick.price,
@@ -1842,17 +2246,18 @@ export class MarketDataManager {
     }
 
     // Gentle reconciliation poll for timeframe rollovers (or primary poll for Gate)
-    const pollMs = instrument.market === 'CRYPTO' ? 3000 : 12000;
-    const timer = setInterval(reconcileLatestBar, pollMs);
+    const timer = setInterval(refresh, pollMs);
 
     return () => {
       active = false;
       clearInterval(timer);
+      this.liveRefreshers.delete(refresh);
       if (stopSse) stopSse();
     };
   }
 
   unsubscribeKline(subId: string): void {
+    this.klineSubMeta.delete(subId);
     const cleanup = this.subscriptions.get(subId);
     if (cleanup) {
       cleanup();

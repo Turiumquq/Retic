@@ -98,6 +98,15 @@ export class LocalStore {
           customTimeframes,
           DEFAULT_SETTINGS.favoriteTimeframes,
         ),
+        favoriteIndicators: Array.isArray(parsed.settings?.favoriteIndicators)
+          ? Array.from(
+              new Set(
+                parsed.settings.favoriteIndicators.filter(
+                  (v): v is string => typeof v === 'string' && v.trim().length > 0,
+                ),
+              ),
+            )
+          : [],
       };
       const mergedUiState = {
         ...DEFAULT_UI_STATE,
