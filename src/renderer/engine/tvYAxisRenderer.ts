@@ -1,4 +1,10 @@
 import type { Chart } from 'klinecharts';
+import {
+  BADGE_TEXT_COLOR,
+  BADGE_TONE,
+  deriveBadgeFill,
+  type BadgeTone,
+} from '../utils/badgeColor.js';
 
 export interface TvYAxisConfig {
   /** Active instrument ticker shown in the left-attached last-price tag (e.g. XAUUSD, NVDA). */
@@ -614,6 +620,7 @@ function collectIndicatorBadges(
   pane: DrawPaneLike,
   yAxis: YAxisComponentLike,
   chartStore: ChartStoreLike,
+  tone: BadgeTone,
 ): Array<{ desc: IndicatorBadgeDesc; input: AxisBadgeInput }> {
   const styles = chartStore.getStyles();
   const indStyles = styles.indicator;
@@ -732,8 +739,9 @@ function collectIndicatorBadges(
           kind: 'indicator',
           id,
           priceText: text,
-          bgColor,
-          textColor: pickBadgeTextColor(bgColor),
+          // Same hue as the line, shared lightness: every badge weighs the same and takes white text.
+          bgColor: deriveBadgeFill(parseCssColor(bgColor), tone, bgColor),
+          textColor: BADGE_TEXT_COLOR,
           font: badgeFont,
           size: badgeSize,
           rowHeight,
@@ -935,7 +943,12 @@ function buildPaneBadges(
   }
 
   // 3. All visible indicators sharing this Y-axis (Priority 2)
-  const indEntries = collectIndicatorBadges(pane, yAxis, chartStore);
+  const indEntries = collectIndicatorBadges(
+    pane,
+    yAxis,
+    chartStore,
+    BADGE_TONE[config.resolvedTheme],
+  );
   for (const { desc, input } of indEntries) {
     // Only show indicator badges whose true value falls inside or very close to the visible Y viewport
     if (input.idealY < -desc.rowHeight || input.idealY > bounding.height + desc.rowHeight) continue;

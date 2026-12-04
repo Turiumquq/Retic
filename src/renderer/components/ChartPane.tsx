@@ -90,6 +90,7 @@ import {
   syncAreaChartOverlay,
   syncAreaSessionXAxis,
   syncIndicatorsOnChart,
+  applyIndicatorPrecisionOnChart,
   syncPercentageYAxisBaseline,
   syncUsSessionBackground,
   timeframeToPeriod,
@@ -1632,6 +1633,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         pricePrecision: effectivePrecision,
         volumePrecision: slot.instrument.volumePrecision ?? 0,
       });
+      applyIndicatorPrecisionOnChart(chart);
     }
     if (tfChanged) {
       chart.setPeriod(timeframeToPeriod(slot.timeframe));

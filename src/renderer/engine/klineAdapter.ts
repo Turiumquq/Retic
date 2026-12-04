@@ -170,6 +170,9 @@ export function timeframeToPeriod(tf: Timeframe): Period {
   }
 }
 
+/** Axis price / time labels: secondary text, dark enough to read at 11px. */
+export const DEFAULT_TICK_TEXT_COLOR = { dark: '#9598a1', light: '#4b505b' } as const;
+
 export function getMarketUpDownColors(
   scheme: ColorScheme,
   isDark: boolean,
@@ -231,7 +234,8 @@ export function buildChartStyles(
   const sharedAxisLineColor =
     overrides?.axisLineColor ?? (isDark ? 'rgba(255, 255, 255, 0.08)' : '#dfe2e8');
   const sharedTickLineColor = isDark ? 'rgba(255, 255, 255, 0.09)' : '#cfd4dc';
-  const sharedTickTextColor = overrides?.tickTextColor ?? (isDark ? '#707076' : '#6c727e');
+  const sharedTickTextColor =
+    overrides?.tickTextColor ?? DEFAULT_TICK_TEXT_COLOR[isDark ? 'dark' : 'light'];
 
   const yAxisLineColor = overrides?.yAxisLineColor ?? sharedAxisLineColor;
   const yAxisTickLineColor = overrides?.yAxisTickLineColor ?? sharedTickLineColor;
@@ -2909,6 +2913,45 @@ export function getIndicatorLegendValues(
   return items;
 }
 
+/**
+ * Builtin oscillators ship with 4 decimals, which reads as noise on the axis and
+ * widens every pane (the axis is sized for the widest label). Indicators measured
+ * in price units follow the symbol's price precision; bounded oscillators get 2;
+ * volume-based lines are whole numbers in compact form.
+ */
+const PRICE_UNIT_INDICATORS = new Set(['MACD', 'AO', 'DMA', 'MTM']);
+const TWO_DECIMAL_INDICATORS = new Set([
+  'KDJ', 'RSI', 'WR', 'CCI', 'BIAS', 'PSY', 'BRAR', 'DMI', 'CR', 'VR', 'ROC', 'TRIX',
+]);
+const VOLUME_UNIT_INDICATORS = new Set(['OBV', 'PVT', 'EMV']);
+
+export function builtinIndicatorPrecision(
+  name: string,
+  pricePrecision: number,
+): { precision: number; shouldFormatBigNumber?: boolean } | null {
+  if (PRICE_UNIT_INDICATORS.has(name)) return { precision: pricePrecision };
+  if (TWO_DECIMAL_INDICATORS.has(name)) return { precision: 2 };
+  if (VOLUME_UNIT_INDICATORS.has(name)) return { precision: 0, shouldFormatBigNumber: true };
+  return null;
+}
+
+/** Re-apply indicator precision after indicators sync or the symbol's precision changes. */
+export function applyIndicatorPrecisionOnChart(chart: Chart): void {
+  const pricePrecision = chart.getSymbol()?.pricePrecision ?? 2;
+  for (const ind of chart.getIndicators()) {
+    const next = builtinIndicatorPrecision(ind.name, pricePrecision);
+    if (!next) continue;
+    if (
+      ind.precision === next.precision &&
+      (next.shouldFormatBigNumber === undefined ||
+        ind.shouldFormatBigNumber === next.shouldFormatBigNumber)
+    ) {
+      continue;
+    }
+    chart.overrideIndicator({ id: ind.id, name: ind.name, ...next });
+  }
+}
+
 export function syncIndicatorsOnChart(
   chart: Chart,
   desired: IndicatorInstance[],
@@ -3288,6 +3331,7 @@ export function syncIndicatorsOnChart(
     volumeDisplayMode,
     unitMode,
   );
+  applyIndicatorPrecisionOnChart(chart);
 
   return results;
 }

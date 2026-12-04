@@ -35,7 +35,7 @@ import {
   type InspectorTargetItem,
   type ThemeInspectResult,
 } from '../utils/themeInspector.js';
-import { getMarketUpDownColors } from '../engine/klineAdapter.js';
+import { DEFAULT_TICK_TEXT_COLOR, getMarketUpDownColors } from '../engine/klineAdapter.js';
 import { APP_FONT_STACK } from '../../shared/defaults.js';
 
 type LabTab = 'ui' | 'chart' | 'axes' | 'components' | 'company' | 'font';
@@ -951,7 +951,7 @@ export const ThemeLabPanel: React.FC = () => {
     const { upColor, downColor } = getMarketUpDownColors(settings.colorScheme, isDark);
     const axisLine = isDark ? 'rgba(255, 255, 255, 0.08)' : '#dfe2e8';
     const tickLine = isDark ? 'rgba(255, 255, 255, 0.09)' : '#cfd4dc';
-    const tickText = isDark ? '#707076' : '#6c727e';
+    const tickText = DEFAULT_TICK_TEXT_COLOR[isDark ? 'dark' : 'light'];
     const crossBg = isDark ? '#2c2c30' : '#18181b';
     return {
       upColor,
