@@ -15,13 +15,11 @@ import {
   Folder,
   FolderInput,
   FolderOpen,
-  FolderPlus,
   ListPlus,
   Pin,
   PinOff,
   Plus,
   RefreshCw,
-  Search,
   SlidersHorizontal,
   StickyNote,
   Trash2,
@@ -29,11 +27,7 @@ import {
 } from 'lucide-react';
 import {
   AddSymbolIcon,
-  CollapseAllIcon,
-  ExpandAllIcon,
-  FolderAddIcon,
-  RefreshIcon,
-  SearchIcon,
+  MoreIcon,
   SessionOvernightIcon,
   SessionPostIcon,
   SessionPreIcon,
@@ -137,7 +131,6 @@ export const WatchlistSidebar: React.FC = () => {
     renameFolder,
     deleteFolder,
     toggleFolderCollapsed,
-    setAllFoldersCollapsed,
     moveFolder,
     moveInstrumentFolder,
     refreshQuotes,
@@ -177,7 +170,6 @@ export const WatchlistSidebar: React.FC = () => {
       renameFolder: s.renameFolder,
       deleteFolder: s.deleteFolder,
       toggleFolderCollapsed: s.toggleFolderCollapsed,
-      setAllFoldersCollapsed: s.setAllFoldersCollapsed,
       moveFolder: s.moveFolder,
       moveInstrumentFolder: s.moveInstrumentFolder,
       refreshQuotes: s.refreshQuotes,
@@ -207,22 +199,23 @@ export const WatchlistSidebar: React.FC = () => {
   useDismiss(listDropdownOpen, listAnchorRef, () => {
     setListDropdownOpen(false);
     setRenamingListId(null);
+    setCreating(null);
   });
   const [renameListText, setRenameListText] = useState('');
 
   const [flagFilter, setFlagFilter] = useState<WatchlistFlag | 'ALL'>('ALL');
-  const [searchOpenLocal, setSearchOpenLocal] = useState(false);
-  const [filterQuery, setFilterQuery] = useState('');
-
-  const [creatingFolder, setCreatingFolder] = useState(false);
+  /** Which "新建…" row of the list dropdown is being typed into. */
+  const [creating, setCreating] = useState<'list' | 'folder' | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
+  const settingsAnchorRef = useRef<HTMLDivElement | null>(null);
+  useDismiss(settingsMenuOpen, settingsAnchorRef, () => setSettingsMenuOpen(false));
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   const [renameFolderText, setRenameFolderText] = useState('');
 
   const [sortKey, setSortKey] = useState<WatchlistSortKey>('custom');
   const [sortDir, setSortDir] = useState<WatchlistSortDir>('desc');
 
-  const [refreshing, setRefreshing] = useState(false);
   const [flashMap, setFlashMap] = useState<Record<string, 'up' | 'down'>>({});
   const prevPriceRef = useRef<Record<string, number>>({});
 
@@ -256,7 +249,6 @@ export const WatchlistSidebar: React.FC = () => {
   const [contextMenu, setContextMenu] = useState<ActiveMenuState | null>(null);
   const [editingItem, setEditingItem] = useState<Instrument | null>(null);
 
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Configurable quote refresh interval
   useEffect(() => {
@@ -297,12 +289,6 @@ export const WatchlistSidebar: React.FC = () => {
       return () => clearTimeout(t);
     }
   }, [quotes, settings.priceFlashEnabled]);
-
-  useEffect(() => {
-    if (searchOpenLocal) {
-      setTimeout(() => searchInputRef.current?.focus(), 15);
-    }
-  }, [searchOpenLocal]);
 
   const anyFlagged = useMemo(
     () => collectionInstruments.some((item) => Boolean(watchlistMeta[item.id]?.flag)),
@@ -351,18 +337,18 @@ export const WatchlistSidebar: React.FC = () => {
     void loadCompanyFundamentals(activeInst);
   }, [detailsVisible, activeInst, loadCompanyFundamentals]);
 
-  const filterActive = flagFilter !== 'ALL' || filterQuery.trim().length > 0;
+  const filterActive = flagFilter !== 'ALL';
 
   const visibleById = useMemo(() => {
     const filtered = filterWatchlist(collectionInstruments, watchlistMeta, {
       tab: 'ALL',
       flagFilter,
-      query: filterQuery,
+      query: '',
     });
     const map = new Map<string, Instrument>();
     for (const item of filtered) map.set(item.id, item);
     return map;
-  }, [collectionInstruments, watchlistMeta, flagFilter, filterQuery]);
+  }, [collectionInstruments, watchlistMeta, flagFilter]);
 
   const uncategorizedItems = useMemo(() => {
     if (!activeCollection) return [];
@@ -381,9 +367,6 @@ export const WatchlistSidebar: React.FC = () => {
       return { folder, idx, items: sorted };
     });
   }, [folders, visibleById, watchlistMeta, quotes, sortKey, sortDir]);
-
-  const allFoldersCollapsed =
-    folders.length > 0 && folders.every((f) => Boolean(f.collapsed));
 
   const showChangeCol = Boolean(uiState.watchlistShowChange);
   const wlFontScale = useMemo(() => {
@@ -419,9 +402,7 @@ export const WatchlistSidebar: React.FC = () => {
   }, [colWidths.tableMinWidth, resizingWidth, uiState.watchlistWidth, sidebarTab]);
 
   const handleManualRefresh = async () => {
-    setRefreshing(true);
     await refreshQuotes();
-    setRefreshing(false);
   };
 
   const handleSortClick = (key: WatchlistSortKey) => {
@@ -1117,85 +1098,54 @@ export const WatchlistSidebar: React.FC = () => {
 
                 <div className="context-menu-sep" />
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '2px 4px' }}>
+                {creating === 'list' ? (
                   <input
+                    autoFocus
+                    className="wl-menu-input"
                     value={newListName}
                     onChange={(e) => setNewListName(e.target.value)}
-                    placeholder="新建自选表名称..."
-                    style={{ flex: 1, padding: '4px 7px', fontSize: 'var(--ui-font-sm)' }}
+                    placeholder="自选表名称"
+                    onBlur={() => setCreating(null)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && newListName.trim()) {
                         createWatchlist(newListName);
                         setNewListName('');
+                        setCreating(null);
                         setListDropdownOpen(false);
+                      } else if (e.key === 'Escape') {
+                        setCreating(null);
                       }
                     }}
                   />
-                  <button
-                    className="tb-btn tb-btn-primary"
-                    style={{ height: 24, padding: '0 8px', fontSize: 'var(--ui-font-xs)' }}
-                    aria-label="新建自选表"
-                    onClick={() => {
-                      if (!newListName.trim()) return;
-                      createWatchlist(newListName);
-                      setNewListName('');
-                      setListDropdownOpen(false);
-                    }}
-                  >
-                    <Plus size={13} />
+                ) : (
+                  <button className="dropdown-item" onClick={() => setCreating('list')}>
+                    新建自选表
                   </button>
-                </div>
-
-                <div className="context-menu-sep" />
-
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '3px 6px',
-                    fontSize: 'var(--ui-font-xs)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  <span>行名称显示</span>
-                  <div className="segment-inline">
-                    {(
-                      [
-                        { val: 'smart' as WatchlistLabelMode, label: '智能' },
-                        { val: 'name' as WatchlistLabelMode, label: '名称' },
-                        { val: 'symbol' as WatchlistLabelMode, label: '代码' },
-                      ]
-                    ).map((opt) => (
-                      <button
-                        key={opt.val}
-                        className={`segment-inline-btn ${(uiState.watchlistLabelMode ?? 'smart') === opt.val ? 'active' : ''}`}
-                        style={{ padding: '2px 6px', fontSize: 'var(--ui-font-xs)' }}
-                        onClick={() => updateUiState({ watchlistLabelMode: opt.val })}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="wl-menu-option-row">
-                  <span>涨跌额列</span>
-                  <div className="segment-inline">
-                    {[
-                      { val: true, label: '显示' },
-                      { val: false, label: '隐藏' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.label}
-                        className={`segment-inline-btn ${Boolean(uiState.watchlistShowChange) === opt.val ? 'active' : ''}`}
-                        style={{ padding: '2px 6px', fontSize: 'var(--ui-font-xs)' }}
-                        onClick={() => updateUiState({ watchlistShowChange: opt.val })}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                )}
+                {creating === 'folder' ? (
+                  <input
+                    autoFocus
+                    className="wl-menu-input"
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    placeholder="分组名称"
+                    onBlur={() => setCreating(null)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && newFolderName.trim()) {
+                        createFolder(newFolderName);
+                        setNewFolderName('');
+                        setCreating(null);
+                        setListDropdownOpen(false);
+                      } else if (e.key === 'Escape') {
+                        setCreating(null);
+                      }
+                    }}
+                  />
+                ) : (
+                  <button className="dropdown-item" onClick={() => setCreating('folder')}>
+                    新建分组
+                  </button>
+                )}
               </div>
             </>
           )}
@@ -1203,116 +1153,61 @@ export const WatchlistSidebar: React.FC = () => {
 
         <div className="wl-header-actions">
           <button
-            className={`wl-icon-btn wl-head-btn ${searchOpenLocal ? 'active' : ''}`}
-            aria-label="搜索自选"
-            onClick={() => {
-              if (searchOpenLocal) {
-                setSearchOpenLocal(false);
-                setFilterQuery('');
-              } else {
-                setSearchOpenLocal(true);
-              }
-            }}
-          >
-            <SearchIcon />
-          </button>
-          <button
-            className={`wl-icon-btn wl-head-btn ${creatingFolder ? 'active' : ''}`}
-            aria-label="新建分组"
-            onClick={() => {
-              setCreatingFolder(!creatingFolder);
-              setNewFolderName('');
-            }}
-          >
-            <FolderAddIcon />
-          </button>
-          {folders.length > 0 && (
-            <button
-              className="wl-icon-btn wl-head-btn"
-              aria-label={allFoldersCollapsed ? '展开全部分组' : '收起全部分组'}
-              onClick={() => setAllFoldersCollapsed(!allFoldersCollapsed)}
-            >
-              {allFoldersCollapsed ? (
-                <ExpandAllIcon />
-              ) : (
-                <CollapseAllIcon />
-              )}
-            </button>
-          )}
-          <button
-            className="wl-icon-btn wl-head-btn"
-            aria-label="刷新行情"
-            onClick={() => void handleManualRefresh()}
-          >
-            <RefreshIcon className={refreshing ? 'spin' : ''} />
-          </button>
-          <button
             className="wl-icon-btn wl-head-btn"
             aria-label="添加品种"
             onClick={() => setSearchOpen(true)}
           >
             <AddSymbolIcon />
           </button>
+          <div className="dropdown-anchor" ref={settingsAnchorRef}>
+            <button
+              className={`wl-icon-btn wl-head-btn ${settingsMenuOpen ? 'active' : ''}`}
+              aria-label="列表设置"
+              aria-expanded={settingsMenuOpen}
+              onClick={() => setSettingsMenuOpen(!settingsMenuOpen)}
+            >
+              <MoreIcon />
+            </button>
+            {settingsMenuOpen && (
+              <div className="dropdown-menu align-right wl-settings-menu">
+                <div className="wl-settings-section">名称显示</div>
+                {(
+                  [
+                    { val: 'smart' as WatchlistLabelMode, label: '智能' },
+                    { val: 'name' as WatchlistLabelMode, label: '名称' },
+                    { val: 'symbol' as WatchlistLabelMode, label: '代码' },
+                  ]
+                ).map((opt) => {
+                  const selected = (uiState.watchlistLabelMode ?? 'smart') === opt.val;
+                  return (
+                    <button
+                      key={opt.val}
+                      className="dropdown-item wl-settings-item"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      onClick={() => updateUiState({ watchlistLabelMode: opt.val })}
+                    >
+                      <span className="wl-settings-check">{selected && <Check size={13} />}</span>
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+                <div className="context-menu-sep" />
+                <div className="wl-settings-section">列</div>
+                <button
+                  className="dropdown-item wl-settings-item"
+                  role="menuitemcheckbox"
+                  aria-checked={showChangeCol}
+                  onClick={() => updateUiState({ watchlistShowChange: !showChangeCol })}
+                >
+                  <span className="wl-settings-check">{showChangeCol && <Check size={13} />}</span>
+                  <span>涨跌额</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
-
-      {/* Inline Search Filter */}
-      {searchOpenLocal && (
-        <div className="wl-search-bar">
-          <Search size={12.5} color="var(--text-muted)" />
-          <input
-            ref={searchInputRef}
-            className="wl-search-input"
-            value={filterQuery}
-            onChange={(e) => setFilterQuery(e.target.value)}
-            placeholder="过滤代码、名称或备注..."
-          />
-          {filterQuery && (
-            <button
-              className="wl-icon-btn"
-              style={{ width: 18, height: 18 }}
-              onClick={() => setFilterQuery('')}
-            >
-              <X size={11} />
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Inline New Folder Input */}
-      {creatingFolder && (
-        <div className="wl-search-bar">
-          <FolderPlus size={12.5} color="var(--text-muted)" />
-          <input
-            autoFocus
-            className="wl-search-input"
-            value={newFolderName}
-            onChange={(e) => setNewFolderName(e.target.value)}
-            placeholder="分类名称"
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && newFolderName.trim()) {
-                createFolder(newFolderName);
-                setCreatingFolder(false);
-                setNewFolderName('');
-              } else if (e.key === 'Escape') {
-                setCreatingFolder(false);
-              }
-            }}
-          />
-          <button
-            className="wl-icon-btn"
-            onClick={() => {
-              if (newFolderName.trim()) {
-                createFolder(newFolderName);
-                setCreatingFolder(false);
-                setNewFolderName('');
-              }
-            }}
-          >
-            <Check size={12} />
-          </button>
-        </div>
-      )}
 
       {/* Minimal Flag Filter Strip (shown only when flagged items exist) */}
       {anyFlagged && (

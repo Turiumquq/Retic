@@ -2151,28 +2151,37 @@ body.wl-resizing * {
   color: var(--accent-text);
 }
 
-.wl-search-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-surface-2);
+/* 自选表下拉里"新建自选表 / 新建分组"点开后的输入框 */
+.wl-menu-input {
+  margin: 1px 0;
+  padding: 5px 8px;
+  font-size: var(--ui-font-sm);
 }
 
-.wl-search-input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  background: transparent;
-  box-shadow: none;
-  font-size: var(--ui-font-sm);
-  padding: 2px 0;
+/* 列表设置菜单（⋯）：分区标题 + 勾选行，选中只显示对勾 */
+.wl-settings-menu {
+  min-width: 168px;
+}
+
+.wl-settings-section {
+  padding: 6px 8px 2px;
+  font-size: var(--ui-font-xs);
+  color: var(--text-muted);
+}
+
+.dropdown-item.wl-settings-item {
+  justify-content: flex-start;
+  gap: 6px;
   color: var(--text-primary);
 }
 
-.wl-search-input:focus {
-  box-shadow: none;
+.wl-settings-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex: none;
+  color: var(--text-primary);
 }
 
 .wl-switcher-btn {
@@ -3898,32 +3907,35 @@ html[data-theme='dark'] .sd-vol-seg.avg {
    Toast Notification
    ============================================================================ */
 
+/* Inverted neutral pill, top-center under the toolbar so it never covers the
+   time axis. Only errors carry color: a small red dot. */
 .app-toast {
   position: fixed;
-  bottom: 42px;
+  top: 84px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 250;
-  padding: 7px 14px;
-  border-radius: 7px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-pop);
-  font-size: var(--ui-font-sm);
-  color: var(--text-primary);
+  max-width: min(480px, calc(100vw - 48px));
+  padding: 6px 12px;
+  border-radius: var(--radius-control);
+  background: var(--text-primary);
+  color: var(--bg-elevated);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  font-size: var(--ui-font-size);
+  line-height: 1.4;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   pointer-events: none;
 }
 
-.app-toast.success {
-  border-color: var(--success);
-}
-
-.app-toast.error {
-  border-color: var(--danger);
-  color: var(--danger-text);
+.app-toast.error::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--danger);
 }
 
 /* ============================================================================
@@ -4959,14 +4971,6 @@ html[data-theme='dark'] .sd-vol-seg.avg {
   color: var(--text-muted);
 }
 
-.wl-menu-option-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 3px 6px;
-  font-size: var(--ui-font-xs);
-  color: var(--text-muted);
-}
 
 /* Company logos (US stocks) */
 .symbol-logo {

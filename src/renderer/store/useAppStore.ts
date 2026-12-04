@@ -263,7 +263,6 @@ interface AppStore extends PersistedState {
   renameFolder: (folderId: string, newName: string) => void;
   deleteFolder: (folderId: string, deleteInstruments?: boolean) => void;
   toggleFolderCollapsed: (folderId: string) => void;
-  setAllFoldersCollapsed: (collapsed: boolean) => void;
   moveFolder: (folderId: string, direction: 'up' | 'down') => void;
   moveInstrumentFolder: (instId: string, targetFolderId: string | null) => void;
 
@@ -1580,16 +1579,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
         folders: col.folders.map((f) =>
           f.id === folderId ? { ...f, collapsed: !f.collapsed } : f,
         ),
-      })),
-    );
-    schedulePersist(get);
-  },
-
-  setAllFoldersCollapsed: (collapsed) => {
-    set((state) =>
-      updateActiveCollection(state, (col) => ({
-        ...col,
-        folders: col.folders.map((f) => ({ ...f, collapsed })),
       })),
     );
     schedulePersist(get);
