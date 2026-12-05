@@ -3,28 +3,17 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Plus,
   RotateCcw,
   X,
   XCircle,
 } from 'lucide-react';
-import {
-  canonicalizeTimeframe,
-  formatTimeframeFullLabel,
-  formatTimeframeLabel,
-  getAllTimeframes,
-  isBuiltinTimeframe,
-  TIMEFRAME_UNIT_LIMITS,
-} from '../../shared/timeframeUtils.js';
 import type {
   AccentPreset,
   CandleStyle,
   ColorScheme,
   DataSourceHealth,
   ThemeMode,
-  TimeframeUnit,
   TimezoneId,
-  VolumeDisplayMode,
 } from '../../shared/types.js';
 import { DEFAULT_SETTINGS } from '../../shared/defaults.js';
 import { useShallow } from 'zustand/react/shallow';
@@ -307,9 +296,6 @@ export const SettingsModal: React.FC = () => {
     tabs,
     activeTabId,
     replaceWorkspaceState,
-    addCustomTimeframe,
-    removeCustomTimeframe,
-    toggleFavoriteTimeframe,
     showToast,
   } = useAppStore(
     useShallow((s) => ({
@@ -340,9 +326,6 @@ export const SettingsModal: React.FC = () => {
       tabs: s.tabs,
       activeTabId: s.activeTabId,
       replaceWorkspaceState: s.replaceWorkspaceState,
-      addCustomTimeframe: s.addCustomTimeframe,
-      removeCustomTimeframe: s.removeCustomTimeframe,
-      toggleFavoriteTimeframe: s.toggleFavoriteTimeframe,
       showToast: s.showToast,
     })),
   );
@@ -356,9 +339,6 @@ export const SettingsModal: React.FC = () => {
     (k) => settings[k] !== DEFAULT_SETTINGS[k],
   ).length;
   const [endpointsOpen, setEndpointsOpen] = useState(customEndpointCount > 0);
-  const [customSpanDraft, setCustomSpanDraft] = useState('3');
-  const [customUnitDraft, setCustomUnitDraft] = useState<TimeframeUnit>('d');
-  const [customTfError, setCustomTfError] = useState<string | null>(null);
   const [surfaceColor, setSurfaceColor] = useState('#000000');
 
   useEffect(() => {
@@ -490,31 +470,6 @@ export const SettingsModal: React.FC = () => {
     } catch (err) {
       showToast(err instanceof Error ? err.message : '导入备份失败', 'error');
     }
-  };
-
-  const allTimeframes = getAllTimeframes(settings.customTimeframes ?? []);
-
-  const handleAddCustomTimeframe = (e: React.FormEvent) => {
-    e.preventDefault();
-    const span = Number(customSpanDraft.trim());
-    const limits = TIMEFRAME_UNIT_LIMITS[customUnitDraft];
-    if (!Number.isInteger(span) || span < limits.min || span > limits.max) {
-      setCustomTfError(`请输入 ${limits.min}~${limits.max} 的整数`);
-      return;
-    }
-    const canonical = canonicalizeTimeframe(span, customUnitDraft);
-    if (!canonical) {
-      setCustomTfError(`请输入 ${limits.min}~${limits.max} 的整数`);
-      return;
-    }
-    setCustomTfError(null);
-    const added = addCustomTimeframe(canonical);
-    const label = formatTimeframeLabel(canonical);
-    const full = formatTimeframeFullLabel(canonical);
-    showToast(
-      added ? `已添加自定义周期 ${full} (${label})` : `周期 ${full} (${label}) 已存在`,
-      added ? 'success' : 'info',
-    );
   };
 
   const inputStyle: React.CSSProperties = {
@@ -743,16 +698,6 @@ export const SettingsModal: React.FC = () => {
                       onReset={() => mutateLab((s) => setChartBackground(s, resolvedTheme, undefined))}
                     />
                   </SettingRow>
-                  <SettingRow label="成交量显示位置">
-                    <InlineSegment<VolumeDisplayMode>
-                      options={[
-                        { value: 'sub', label: '独立副图' },
-                        { value: 'overlay', label: '主图背景' },
-                      ]}
-                      value={settings.volumeDisplayMode ?? 'sub'}
-                      onChange={(volumeDisplayMode) => updateSettings({ volumeDisplayMode })}
-                    />
-                  </SettingRow>
                 </SettingsSection>
 
                 <SettingsSection title="网格与坐标轴">
@@ -906,77 +851,6 @@ export const SettingsModal: React.FC = () => {
                       onChange={(showHoverCard) => updateSettings({ showHoverCard })}
                     />
                   </SettingRow>
-                </SettingsSection>
-
-                <SettingsSection title="周期管理" desc="点亮的周期显示在顶栏，自定义周期可删除">
-                  <div className="settings-tf-pills">
-                    {allTimeframes.map((tf) => {
-                      const active = settings.favoriteTimeframes.includes(tf);
-                      const isCustom = !isBuiltinTimeframe(tf);
-                      return (
-                        <button
-                          key={tf}
-                          type="button"
-                          className={`pill-btn mono ${active ? 'active' : ''}`}
-                          onClick={() => toggleFavoriteTimeframe(tf)}
-                        >
-                          <span>{formatTimeframeLabel(tf)}</span>
-                          {isCustom && (
-                            <span
-                              role="button"
-                              aria-label={`删除 ${formatTimeframeLabel(tf)}`}
-                              className="settings-tf-remove"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                removeCustomTimeframe(tf);
-                              }}
-                            >
-                              <X size={11} />
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <form
-                    className="tf-custom-form"
-                    style={{ marginTop: 10, maxWidth: 260 }}
-                    onSubmit={handleAddCustomTimeframe}
-                  >
-                    <input
-                      type="number"
-                      min={1}
-                      max={TIMEFRAME_UNIT_LIMITS[customUnitDraft].max}
-                      step={1}
-                      className="tf-custom-num mono"
-                      value={customSpanDraft}
-                      onChange={(e) => {
-                        setCustomSpanDraft(e.target.value);
-                        if (customTfError) setCustomTfError(null);
-                      }}
-                      aria-label="新增自定义周期数值"
-                    />
-                    <select
-                      className="tf-custom-unit"
-                      value={customUnitDraft}
-                      onChange={(e) => {
-                        setCustomUnitDraft(e.target.value as TimeframeUnit);
-                        if (customTfError) setCustomTfError(null);
-                      }}
-                      aria-label="新增自定义周期单位"
-                    >
-                      <option value="m">分钟</option>
-                      <option value="h">小时</option>
-                      <option value="d">日</option>
-                      <option value="w">周</option>
-                      <option value="M">月</option>
-                    </select>
-                    <button type="submit" className="tb-btn tb-btn-soft tf-custom-submit" aria-label="添加周期">
-                      <Plus size={14} />
-                    </button>
-                  </form>
-                  {customTfError && <div className="tf-custom-error">{customTfError}</div>}
                 </SettingsSection>
               </>
             )}

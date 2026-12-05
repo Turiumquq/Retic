@@ -5,6 +5,7 @@ import type {
   IndicatorTimeframeRange,
   IndicatorVisibility,
   TimeframeUnit,
+  VolumeDisplayMode,
 } from '../../shared/types.js';
 import {
   INDICATOR_VISIBILITY_UNITS,
@@ -34,6 +35,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore.js';
 import { ColorPickerButton } from './ColorPickerButton.js';
 import { useBackdropDismiss } from '../utils/useDismiss.js';
+import { SelectBox } from './SelectBox.js';
 
 interface ParamField {
   key: string;
@@ -56,6 +58,7 @@ interface InitialSnapshot {
   dynamicPeriods?: number[];
   lineStyles?: IndicatorLineStyleConfig[];
   visibility?: IndicatorVisibility;
+  volumeDisplayMode?: VolumeDisplayMode;
 }
 
 const WIDTH_OPTIONS = [1, 1.5, 2, 3];
@@ -122,6 +125,11 @@ function makeVisStrs(vis: VisibilityMap): Record<TimeframeUnit, { min: string; m
   return out;
 }
 
+const VOLUME_DISPLAY_OPTIONS: Array<{ value: VolumeDisplayMode; label: string }> = [
+  { value: 'sub', label: '独立副图' },
+  { value: 'overlay', label: '主图背景' },
+];
+
 export const IndicatorParamsModal: React.FC = () => {
   const backdropDismiss = useBackdropDismiss({ stopMouseDownPropagation: true });
   const {
@@ -131,6 +139,7 @@ export const IndicatorParamsModal: React.FC = () => {
     scripts,
     volumeDisplayMode,
     updateIndicatorConfig,
+    updateSettings,
   } = useAppStore(
     useShallow((s) => ({
       editingIndicator: s.editingIndicator,
@@ -139,6 +148,7 @@ export const IndicatorParamsModal: React.FC = () => {
       scripts: s.scripts,
       volumeDisplayMode: s.settings.volumeDisplayMode,
       updateIndicatorConfig: s.updateIndicatorConfig,
+      updateSettings: s.updateSettings,
     })),
   );
 
@@ -277,6 +287,7 @@ export const IndicatorParamsModal: React.FC = () => {
         ? indicator.lineStyles.map((s) => ({ ...s }))
         : undefined,
       visibility: sanitizeIndicatorVisibility(indicator.visibility),
+      volumeDisplayMode: useAppStore.getState().settings.volumeDisplayMode,
     };
 
     const resolvedVis = resolveIndicatorVisibility(indicator.visibility);
@@ -353,6 +364,9 @@ export const IndicatorParamsModal: React.FC = () => {
         lineStyles: snap.lineStyles,
         visibility: snap.visibility ?? null,
       });
+      if (snap.volumeDisplayMode !== useAppStore.getState().settings.volumeDisplayMode) {
+        updateSettings({ volumeDisplayMode: snap.volumeDisplayMode });
+      }
     }
     initialRef.current = null;
     setEditingIndicator(null);
@@ -547,6 +561,9 @@ export const IndicatorParamsModal: React.FC = () => {
   };
 
   const handleReset = () => {
+    if (indicator.kind === 'builtin' && indicator.name === 'VOL' && volumeDisplayMode === 'overlay') {
+      updateSettings({ volumeDisplayMode: 'sub' });
+    }
     const defVis = resolveIndicatorVisibility(undefined);
     setVisibility(defVis);
     setVisStrs(makeVisStrs(defVis));
@@ -660,6 +677,20 @@ export const IndicatorParamsModal: React.FC = () => {
 
   const mainPanel = (
     <div className="ind-modal-section">
+      {indicator.kind === 'builtin' && indicator.name === 'VOL' && (
+        <div className="ind-params-list">
+          <div className="ind-param-row">
+            <label className="ind-param-label">显示位置</label>
+            <SelectBox<VolumeDisplayMode>
+              className="ind-param-select"
+              options={VOLUME_DISPLAY_OPTIONS}
+              value={volumeDisplayMode ?? 'sub'}
+              onChange={(next) => updateSettings({ volumeDisplayMode: next })}
+              ariaLabel="显示位置"
+            />
+          </div>
+        </div>
+      )}
       {isOverlayVolumeIndicator(indicator, volumeDisplayMode) && (
         <div className="ind-muted-note">主图背景模式下不显示均量线</div>
       )}

@@ -96,6 +96,8 @@ export function useDismiss(
     const onPointerDown = (e: PointerEvent) => {
       const anchor = anchorRef.current;
       if (anchor && e.target instanceof Node && anchor.contains(e.target)) return;
+      // Portalled popovers (SelectBox options) belong to whatever opened them.
+      if (e.target instanceof Element && e.target.closest('[data-popover-layer]')) return;
       onCloseRef.current();
     };
     const onKeyDown = (e: KeyboardEvent) => {
