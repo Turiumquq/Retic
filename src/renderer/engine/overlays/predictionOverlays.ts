@@ -1,4 +1,5 @@
-import { registerOverlay, type OverlayFigure } from 'klinecharts';
+import { registerOverlay, utils, type OverlayFigure } from 'klinecharts';
+import { formatVolumeCompact } from '../../utils/chartFormat.js';
 import { normalizeDrawingConfig } from '../drawingConfig.js';
 import {
   computeAnchoredVwap,
@@ -1007,14 +1008,14 @@ export function registerPredictionOverlays(): void {
     },
   });
 
-  // 12. Measure Range (Date & Price Range)
+  // 12. Measure: price change, bar count, duration and volume in one box
   registerOverlay({
     name: 'measureRange',
     totalStep: 3,
     needDefaultPointFigure: true,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ chart, coordinates, overlay, xAxis }) => {
+    createPointFigures: ({ chart, coordinates, overlay, xAxis, bounding }) => {
       if (coordinates.length < 2) return [];
       const [c0, c1] = coordinates;
       const p0 = overlay.points[0];
@@ -1023,27 +1024,28 @@ export function registerPredictionOverlays(): void {
       const v1 = typeof p1?.value === 'number' ? p1.value : 0;
       const diff = v1 - v0;
       const pct = v0 !== 0 ? (diff / v0) * 100 : 0;
-      const idx0 =
-        typeof p0?.dataIndex === 'number'
-          ? p0.dataIndex
-          : xAxis?.convertFromPixel(c0.x);
-      const idx1 =
-        typeof p1?.dataIndex === 'number'
-          ? p1.dataIndex
-          : xAxis?.convertFromPixel(c1.x);
-      const bars =
-        typeof idx0 === 'number' && typeof idx1 === 'number'
-          ? Math.abs(Math.round(idx1 - idx0))
-          : 0;
+
+      const dataList = chart.getDataList();
+      const idx0 = resolvePointDataIndex(p0, c0, xAxis, dataList);
+      const idx1 = resolvePointDataIndex(p1, c1, xAxis, dataList);
+      const bars = Math.abs(idx1 - idx0);
+      const clampIdx = (i: number) => Math.max(0, Math.min(dataList.length - 1, i));
+      const ts0 = p0?.timestamp ?? dataList[clampIdx(idx0)]?.timestamp ?? 0;
+      const ts1 = p1?.timestamp ?? dataList[clampIdx(idx1)]?.timestamp ?? 0;
+      let volume = 0;
+      if (dataList.length > 0) {
+        const from = clampIdx(Math.min(idx0, idx1));
+        const to = clampIdx(Math.max(idx0, idx1));
+        for (let i = from; i <= to; i++) volume += dataList[i]?.volume ?? 0;
+      }
+
       const precision = chart.getSymbol()?.pricePrecision ?? 2;
       const isUp = diff >= 0;
       const barStyles = chart.getStyles()?.candle?.bar;
       const barColors =
         typeof barStyles === 'object' && barStyles !== null ? barStyles : undefined;
-      const upHex = barColors?.upColor || '#00b578';
-      const downHex = barColors?.downColor || '#e5484d';
-      const accent = isUp ? upHex : downHex;
-      const fill = hexToRgba(accent, 0.14);
+      const accent = isUp ? barColors?.upColor || '#00b578' : barColors?.downColor || '#e5484d';
+      const cfg = normalizeDrawingConfig('measureRange', overlay.extendData, accent);
 
       const left = Math.min(c0.x, c1.x);
       const top = Math.min(c0.y, c1.y);
@@ -1052,78 +1054,93 @@ export function registerPredictionOverlays(): void {
       const midX = left + width / 2;
       const midY = top + height / 2;
 
-      const cfg = normalizeDrawingConfig('measureRange', overlay.extendData, accent);
-      const noteSuffix = cfg.text ? `  ${cfg.text}` : '';
-      const labelText = `${diff >= 0 ? '+' : ''}${diff.toFixed(precision)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)  ${bars}根${noteSuffix}`;
-      const textY = isUp ? top - 8 : top + height + 8;
-      const baseline = isUp ? 'bottom' : 'top';
-
-      return [
+      const figures: OverlayFigure[] = [
         {
           type: 'rect',
           attrs: { x: left, y: top, width, height },
-          styles: {
-            style: 'stroke_fill',
-            color: fill,
-            borderColor: accent,
-            borderSize: 1.2,
-          },
+          styles: { style: 'fill', color: hexToRgba(accent, 0.12) },
         },
-        {
+      ];
+      const pushArrow = (from: Point2D, to: Point2D, length: number) => {
+        figures.push({
           type: 'line',
           ignoreEvent: true,
-          attrs: {
-            coordinates: [
-              { x: midX, y: top },
-              { x: midX, y: top + height },
-            ],
-          },
-          styles: {
-            style: 'dashed',
-            dashedValue: [3, 3],
-            color: accent,
-            size: 1,
-          },
-        },
-        {
-          type: 'line',
-          ignoreEvent: true,
-          attrs: {
-            coordinates: [
-              { x: left, y: midY },
-              { x: left + width, y: midY },
-            ],
-          },
-          styles: {
-            style: 'dashed',
-            dashedValue: [3, 3],
-            color: accent,
-            size: 1,
-          },
-        },
-        {
+          attrs: { coordinates: [from, to] },
+          styles: { style: 'solid', color: accent, size: 1 },
+        });
+        if (length >= 10) {
+          figures.push({
+            type: 'polygon',
+            ignoreEvent: true,
+            attrs: { coordinates: computeArrowHeadPoints(from, to, 6, Math.PI / 6) },
+            styles: { style: 'fill', color: accent, borderSize: 0 },
+          });
+        }
+      };
+      pushArrow({ x: midX, y: c0.y }, { x: midX, y: c1.y }, height);
+      pushArrow({ x: c0.x, y: midY }, { x: c1.x, y: midY }, width);
+
+      const sign = isUp ? '+' : '';
+      const lines = [
+        `${sign}${diff.toFixed(precision)} (${sign}${pct.toFixed(2)}%)`,
+        ts0 && ts1 ? `${bars} 根 K 线 · ${formatCompactDuration(ts1 - ts0)}` : `${bars} 根 K 线`,
+        `成交量 ${formatVolumeCompact(volume)}`,
+      ];
+      if (cfg.text) lines.push(cfg.text);
+
+      const textStyles = chart.getStyles()?.overlay?.text;
+      const family = textStyles?.family || 'sans-serif';
+      const fontSize = 12;
+      const lineHeight = 17;
+      const padX = 10;
+      const padY = 6;
+      const textW = Math.max(
+        ...lines.map((t) => utils.calcTextWidth(t, fontSize, '500', family)),
+      );
+      const cardW = Math.ceil(textW) + padX * 2;
+      const cardH = lines.length * lineHeight + padY * 2;
+      const gap = 6;
+      const cardX = Math.max(2, Math.min(bounding.width - cardW - 2, midX - cardW / 2));
+      const above = top - gap - cardH;
+      const below = top + height + gap;
+      // Prefer the side the move points to; flip when that side is off-pane.
+      let cardY = isUp ? above : below;
+      if (isUp && cardY < 2) cardY = below;
+      if (!isUp && cardY + cardH > bounding.height - 2) cardY = above;
+      cardY = Math.max(2, Math.min(bounding.height - cardH - 2, cardY));
+
+      figures.push({
+        type: 'rect',
+        ignoreEvent: true,
+        attrs: { x: cardX, y: cardY, width: cardW, height: cardH },
+        styles: { style: 'fill', color: accent, borderRadius: 4 },
+      });
+      lines.forEach((text, i) => {
+        figures.push({
           type: 'text',
           ignoreEvent: true,
           attrs: {
-            x: midX,
-            y: textY,
-            text: labelText,
+            x: cardX + cardW / 2,
+            y: cardY + padY + i * lineHeight + lineHeight / 2,
+            text,
             align: 'center',
-            baseline,
+            baseline: 'middle',
           },
           styles: {
             style: 'fill',
             color: '#ffffff',
-            backgroundColor: accent,
-            borderRadius: 4,
-            size: 11,
-            paddingLeft: 7,
-            paddingRight: 7,
-            paddingTop: 3,
-            paddingBottom: 3,
+            backgroundColor: 'transparent',
+            size: fontSize,
+            weight: i === 0 ? '600' : '500',
+            family,
+            paddingLeft: 0,
+            paddingRight: 0,
+            paddingTop: 0,
+            paddingBottom: 0,
           },
-        },
-      ];
+        });
+      });
+      return figures;
     },
   });
 }

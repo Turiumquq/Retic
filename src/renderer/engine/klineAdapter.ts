@@ -9,6 +9,7 @@ import {
   type Indicator,
   type IndicatorFigure,
   type KLineData,
+  type Overlay,
   type OverlayMode,
   type OverlayStyle,
   type PaneOptions,
@@ -681,15 +682,17 @@ export function buildChartStyles(
         paddingTop: 3,
         paddingBottom: 3,
       },
+      // Anchor handles: hollow ring in the drawing colour; on hover it fills
+      // and gains a soft halo.
       point: {
-        color: overlayColor,
-        borderColor: isDark ? '#ffffff' : '#141518',
-        borderSize: 1,
-        radius: 4,
-        activeColor: isDark ? '#ffffff' : '#141518',
-        activeBorderColor: overlayColor,
-        activeBorderSize: 2,
-        activeRadius: 5,
+        color: isDark ? '#141415' : '#ffffff',
+        borderColor: overlayColor,
+        borderSize: 1.5,
+        radius: 3.5,
+        activeColor: overlayColor,
+        activeBorderColor: hexToRgba(overlayColor, 0.28),
+        activeBorderSize: 4,
+        activeRadius: 4,
       },
     },
   };
@@ -1910,6 +1913,15 @@ export function syncUsSessionBackground(
   }
 }
 
+/**
+ * Indicator draw callbacks get the pane's bounding in chart coordinates, but
+ * each pane paints on its own canvas, so y = 0 is the pane's top edge. Using
+ * bounding.top as-is clips everything away in sub panes.
+ */
+function toPaneLocalBounding<T extends { top: number }>(bounding: T): T {
+  return { ...bounding, top: 0 };
+}
+
 function ensureCustomIndicatorRegistered(): string {
   if (getSupportedIndicators().includes(CUSTOM_SCRIPT_INDICATOR_NAME)) {
     return CUSTOM_SCRIPT_INDICATOR_NAME;
@@ -2015,8 +2027,9 @@ function ensureCustomIndicatorRegistered(): string {
       }
       return out;
     },
-    draw: ({ ctx, chart, indicator, bounding, xAxis, yAxis }) => {
+    draw: ({ ctx, chart, indicator, bounding: paneBounding, xAxis, yAxis }) => {
       if (!indicator.visible) return true;
+      const bounding = toPaneLocalBounding(paneBounding);
       const runtimeKey = extractRuntimeKey(indicator.extendData);
       const entry = runtimeKey ? customRuntimeMap.get(runtimeKey) : undefined;
       const compiled = entry?.compiled;
@@ -2414,8 +2427,9 @@ function ensureFundamentalIndicatorRegistered(): string {
       }
       return out;
     },
-    draw: ({ ctx, chart, indicator, bounding, xAxis, yAxis }) => {
+    draw: ({ ctx, chart, indicator, bounding: paneBounding, xAxis, yAxis }) => {
       if (!indicator.visible) return true;
+      const bounding = toPaneLocalBounding(paneBounding);
       const runtimeKey = extractRuntimeKey(indicator.extendData);
       const entry = runtimeKey ? fundamentalRuntimeMap.get(runtimeKey) : undefined;
       const computed = entry?.computed;
@@ -3580,6 +3594,21 @@ function fillDefaultPositionPoints(
   chart.overrideOverlay({ id: overlayId, points });
 }
 
+const HIDDEN_POINT_STYLES = {
+  radius: 0,
+  borderSize: 0,
+  activeRadius: 0,
+  activeBorderSize: 0,
+};
+
+/** Drops the creation-time point override so the theme's handles apply again. */
+function restoreOverlayPointStyles(overlay: Overlay): void {
+  const live = overlay as { styles: DeepPartial<OverlayStyle> | null };
+  if (!live.styles) return;
+  delete live.styles.point;
+  if (Object.keys(live.styles).length === 0) live.styles = null;
+}
+
 export function startInteractiveDrawing(
   chart: Chart,
   toolName: string,
@@ -3628,7 +3657,11 @@ export function startInteractiveDrawing(
     paneId: 'candle_pane',
     mode,
     extendData,
+    // klinecharts paints the point being placed as a hovered handle, which
+    // sits right on the crosshair. Hide handles while drawing.
+    styles: { point: HIDDEN_POINT_STYLES },
     onDrawEnd: ({ overlay }) => {
+      restoreOverlayPointStyles(overlay);
       if (toolName === 'longPosition' || toolName === 'shortPosition') {
         fillDefaultPositionPoints(
           chart,

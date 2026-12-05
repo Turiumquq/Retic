@@ -565,7 +565,7 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     pointLabels: ['起始时间', '结束时间'],
   },
   measureRange: {
-    label: '日期和价格范围',
+    label: '测量',
     supportsText: true,
     pointLabels: ['测距起点', '测距终点'],
   },

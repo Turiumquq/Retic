@@ -24,7 +24,6 @@ import {
   CurveShapeIcon,
   CyclicLinesIcon,
   CypherPatternIcon,
-  DateRangeIcon,
   DisjointChannelIcon,
   DoubleCurveShapeIcon,
   EllipseShapeIcon,
@@ -73,7 +72,6 @@ import {
   PriceChannelIcon,
   PriceLabelIcon,
   PriceLineIcon,
-  PriceRangeIcon,
   PriceTagIcon,
   ProjectionArcIcon,
   RayLineIcon,
@@ -494,27 +492,6 @@ const TOOL_GROUPS: ToolGroupDef[] = [
           },
         ],
       },
-      {
-        title: '测量',
-        items: [
-          {
-            name: 'priceRange',
-            label: '价格范围',
-            renderIcon: (size = 24) => <PriceRangeIcon size={size} />,
-          },
-          {
-            name: 'dateRange',
-            label: '日期范围',
-            renderIcon: (size = 24) => <DateRangeIcon size={size} />,
-          },
-          {
-            name: 'measureRange',
-            label: '日期和价格范围',
-            shortcut: 'Alt+M',
-            renderIcon: (size = 24) => <MeasureRulerIcon size={size} />,
-          },
-        ],
-      },
     ],
   },
   {
@@ -691,7 +668,7 @@ const TOOL_GROUPS: ToolGroupDef[] = [
 
 const MEASURE_TOOL: ToolItem = {
   name: 'measureRange',
-  label: '涨跌幅测距尺',
+  label: '测量',
   shortcut: 'Alt+M',
   renderIcon: (size = 24) => <MeasureRulerIcon size={size} />,
 };
