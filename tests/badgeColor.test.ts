@@ -23,18 +23,21 @@ const LINES = ['#eadb34', '#f59e0b', '#47b28c', '#c084fc', '#2962ff', '#009460']
 describe('badge fill derivation', () => {
   for (const theme of ['light', 'dark'] as const) {
     const tone = BADGE_TONE[theme];
-    it(`gives every badge the same lightness (${theme})`, () => {
+    it(`keeps every badge inside the lightness band (${theme})`, () => {
       for (const line of LINES) {
         const fill = deriveBadgeFill(hexToRgb(line), tone, line);
         const { l } = rgbToOklch(hexToRgb(fill));
-        assert.ok(Math.abs(l - tone.lightness) < 0.01, `${line} → ${fill} has L=${l.toFixed(3)}`);
+        assert.ok(
+          l > tone.minLightness - 0.01 && l < tone.maxLightness + 0.01,
+          `${line} → ${fill} has L=${l.toFixed(3)}`,
+        );
       }
     });
 
     it(`keeps white text readable (${theme})`, () => {
       for (const line of LINES) {
         const fill = deriveBadgeFill(hexToRgb(line), tone, line);
-        assert.ok(contrastWithWhite(fill) >= 3.4, `${fill} vs white = ${contrastWithWhite(fill).toFixed(2)}`);
+        assert.ok(contrastWithWhite(fill) >= 2.9, `${fill} vs white = ${contrastWithWhite(fill).toFixed(2)}`);
       }
     });
   }
@@ -48,9 +51,11 @@ describe('badge fill derivation', () => {
     }
   });
 
-  it('caps chroma so vivid lines do not become loud blocks', () => {
+  it('keeps vivid lines vivid, within the chroma cap', () => {
     const fill = deriveBadgeFill(hexToRgb('#2962ff'), BADGE_TONE.light, '#2962ff');
-    assert.ok(rgbToOklch(hexToRgb(fill)).c <= BADGE_TONE.light.maxChroma + 0.005);
+    const { c } = rgbToOklch(hexToRgb(fill));
+    assert.ok(c <= BADGE_TONE.light.maxChroma + 0.005);
+    assert.ok(c > 0.2, `blue badge chroma ${c.toFixed(3)} looks gray`);
   });
 
   it('leaves gray lines gray and passes unparseable colors through', () => {

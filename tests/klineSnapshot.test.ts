@@ -64,7 +64,11 @@ describe('kline snapshots', () => {
     );
     assert.equal(
       resolveEmptyInitRetryDelayMs(4, { isLocal: false, hasSessionFilter: false }),
-      null,
+      15_000,
+    );
+    assert.equal(
+      resolveEmptyInitRetryDelayMs(40, { isLocal: false, hasSessionFilter: false }),
+      15_000,
     );
     assert.equal(
       resolveEmptyInitRetryDelayMs(0, { isLocal: true, hasSessionFilter: false }),

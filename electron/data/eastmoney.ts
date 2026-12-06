@@ -240,7 +240,11 @@ export function aggregateDailyToPeriod(
   return result;
 }
 
-function mapEastmoneyMarket(item: Record<string, string>): MarketCategory {
+/**
+ * Markets this app can chart. Anything else Eastmoney returns (off-exchange
+ * funds, London, Xetra, Taiwan, Korea…) maps to null and is left out of search.
+ */
+function mapEastmoneyMarket(item: Record<string, string>): MarketCategory | null {
   const classify = (item.Classify || '').trim();
   const mktNum = (item.MktNum || '').trim();
   const secType = (item.SecurityTypeName || '').trim();
@@ -251,7 +255,7 @@ function mapEastmoneyMarket(item: Record<string, string>): MarketCategory {
   if (classify === 'HK' || mktNum === '116') {
     return 'HK';
   }
-  if (classify === 'Forex' || mktNum === '119') {
+  if (classify.toUpperCase() === 'FOREX' || mktNum === '119' || mktNum === '120') {
     return 'FOREX';
   }
   if (
@@ -265,10 +269,11 @@ function mapEastmoneyMarket(item: Record<string, string>): MarketCategory {
   if (classify === 'Index' || secType.includes('指数') || mktNum === '100') {
     return 'INDEX';
   }
-  if (classify === 'AStock' || mktNum === '0' || mktNum === '1') {
+  // 0/1: Shenzhen/Shanghai listings (stocks, ETFs, bonds, NEEQ); 90: concept/industry boards.
+  if (classify === 'AStock' || mktNum === '0' || mktNum === '1' || mktNum === '90') {
     return 'CN_A';
   }
-  return 'CN_A';
+  return null;
 }
 
 function defaultPrecisionForMarket(market: MarketCategory): number {
@@ -303,6 +308,50 @@ function resolveEastmoneyExchange(
   const jys = (row.JYS || '').trim();
   if (jys && !/^\d+$/.test(jys)) return jys;
   return (row.SecurityTypeName || '').trim();
+}
+
+/**
+ * Eastmoney also matches the pinyin initials of a name (and of former names),
+ * so "sndk" pulls in every "三年定开" fund and "amd" pulls in 埃蒙迪. When the
+ * query is exactly some listed ticker, keep only A-share rows whose code or
+ * name contains it; otherwise pinyin shorthand (gzmt → 贵州茅台) still works.
+ */
+export function parseEastmoneySuggestRows(
+  rows: Array<Record<string, string>> | null | undefined,
+  query: string,
+): Instrument[] {
+  if (!Array.isArray(rows)) return [];
+  const q = query.trim().toUpperCase();
+  const supported: Array<{ row: Record<string, string>; market: MarketCategory }> = [];
+  for (const row of rows) {
+    const market = mapEastmoneyMarket(row);
+    if (market) supported.push({ row, market });
+  }
+  const exactTicker = supported.some(({ row }) => (row.Code || '').toUpperCase() === q);
+  const out: Instrument[] = [];
+  const seen = new Set<string>();
+  for (const { row, market } of supported) {
+    if (exactTicker && market === 'CN_A') {
+      const code = (row.Code || '').toUpperCase();
+      const name = (row.Name || '').toUpperCase();
+      if (!code.includes(q) && !name.includes(q)) continue;
+    }
+    const secid = row.QuoteID || (row.MktNum && row.Code ? `${row.MktNum}.${row.Code}` : '');
+    if (!secid || seen.has(secid)) continue;
+    seen.add(secid);
+    out.push({
+      id: secid,
+      symbol: row.Code || secid,
+      name: row.Name || row.Code || secid,
+      market,
+      source: 'eastmoney',
+      secid,
+      exchange: resolveEastmoneyExchange(row, market, secid),
+      pricePrecision: defaultPrecisionForMarket(market),
+      volumePrecision: 0,
+    });
+  }
+  return out;
 }
 
 const EM_SEARCH_CACHE_TTL_MS = 60_000;
@@ -345,28 +394,7 @@ export async function searchEastmoney(query: string): Promise<Instrument[]> {
     const json = (await res.json()) as {
       QuotationCodeTable?: { Data?: Array<Record<string, string>> | null };
     };
-    const rows = json?.QuotationCodeTable?.Data;
-    const out: Instrument[] = [];
-    if (Array.isArray(rows)) {
-      const seen = new Set<string>();
-      for (const row of rows) {
-        const secid = row.QuoteID || (row.MktNum && row.Code ? `${row.MktNum}.${row.Code}` : '');
-        if (!secid || seen.has(secid)) continue;
-        seen.add(secid);
-        const market = mapEastmoneyMarket(row);
-        out.push({
-          id: secid,
-          symbol: row.Code || secid,
-          name: row.Name || row.Code || secid,
-          market,
-          source: 'eastmoney',
-          secid,
-          exchange: resolveEastmoneyExchange(row, market, secid),
-          pricePrecision: defaultPrecisionForMarket(market),
-          volumePrecision: 0,
-        });
-      }
-    }
+    const out = parseEastmoneySuggestRows(json?.QuotationCodeTable?.Data, q);
 
     if (emSearchCache.size >= EM_SEARCH_CACHE_MAX) {
       const oldestKey = emSearchCache.keys().next().value;

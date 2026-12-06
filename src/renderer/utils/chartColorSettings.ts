@@ -46,11 +46,11 @@ export interface ChartColorView {
 
 /** Same fallbacks as `buildChartStyles` in klineAdapter. */
 export function getDefaultHighLowColor(isDark: boolean): string {
-  return isDark ? '#9c9ca0' : '#5a606d';
+  return isDark ? '#9c9ca0' : '#5f6062';
 }
 
 export function getDefaultGridColor(isDark: boolean): string {
-  return isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.06)';
+  return isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(23, 24, 26, 0.06)';
 }
 
 export function resolveChartColorView(

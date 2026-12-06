@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import type { Instrument, WatchlistItemMeta } from '../../shared/types.js';
 import { useBackdropDismiss } from '../utils/useDismiss.js';
+import { SelectBox } from './SelectBox.js';
 
 interface WatchlistItemModalProps {
   instrument: Instrument | null;
@@ -10,8 +11,11 @@ interface WatchlistItemModalProps {
   onSave: (patch: Partial<WatchlistItemMeta>) => void;
 }
 
-const PRECISION_OPTIONS: Array<{ label: string; value: number | undefined }> = [
-  { label: '自动', value: undefined },
+/** SelectBox values must be defined; -1 stands for "auto" (no override). */
+const AUTO_PRECISION = -1;
+
+const PRECISION_OPTIONS: Array<{ label: string; value: number }> = [
+  { label: '自动', value: AUTO_PRECISION },
   { label: '0', value: 0 },
   { label: '1', value: 1 },
   { label: '2', value: 2 },
@@ -69,19 +73,16 @@ export const WatchlistItemModal: React.FC<WatchlistItemModalProps> = ({
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div>
             <div style={{ fontSize: 'var(--ui-font-sm)', color: 'var(--text-secondary)', marginBottom: 6 }}>
-              价格小数位数 · 默认 {instrument.pricePrecision ?? 2} 位
+              价格小数位数
             </div>
-            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-              {PRECISION_OPTIONS.map((opt) => (
-                <button
-                  key={opt.label}
-                  className={`pill-btn mono ${precision === opt.value ? 'active' : ''}`}
-                  onClick={() => setPrecision(opt.value)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            <SelectBox
+              className="wl-precision-select"
+              mono
+              options={PRECISION_OPTIONS}
+              value={precision ?? AUTO_PRECISION}
+              onChange={(v) => setPrecision(v === AUTO_PRECISION ? undefined : v)}
+              ariaLabel="价格小数位数"
+            />
           </div>
 
           <div>

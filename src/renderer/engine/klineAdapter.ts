@@ -55,7 +55,6 @@ import {
 } from '../../shared/sessionUtils.js';
 import { parseTimeframe, countBarsInRecentMonths } from '../../shared/timeframeUtils.js';
 import type {
-  AccentPreset,
   AppSettings,
   Candle,
   CandleChartType,
@@ -172,7 +171,7 @@ export function timeframeToPeriod(tf: Timeframe): Period {
 }
 
 /** Axis price / time labels: secondary text, dark enough to read at 11px. */
-export const DEFAULT_TICK_TEXT_COLOR = { dark: '#9598a1', light: '#4b505b' } as const;
+export const DEFAULT_TICK_TEXT_COLOR = { dark: '#989898', light: '#505050' } as const;
 
 export function getMarketUpDownColors(
   scheme: ColorScheme,
@@ -180,8 +179,8 @@ export function getMarketUpDownColors(
 ): { upColor: string; downColor: string } {
   if (scheme === 'intl') {
     return isDark
-      ? { upColor: '#00b578', downColor: '#e5484d' }
-      : { upColor: '#009460', downColor: '#cf343a' };
+      ? { upColor: '#04a970', downColor: '#e5484d' }
+      : { upColor: '#1c9e69', downColor: '#df4447' };
   }
   if (scheme === 'colorblind') {
     return isDark
@@ -189,23 +188,10 @@ export function getMarketUpDownColors(
       : { upColor: '#2563eb', downColor: '#ea580c' };
   }
   return isDark
-    ? { upColor: '#e5484d', downColor: '#00b578' }
-    : { upColor: '#cf343a', downColor: '#009460' };
+    ? { upColor: '#e5484d', downColor: '#04a970' }
+    : { upColor: '#df4447', downColor: '#1c9e69' };
 }
 
-function getAccentHex(preset: AccentPreset, isDark: boolean): string {
-  switch (preset) {
-    case 'blue':
-      return '#2962ff';
-    case 'amber':
-      return isDark ? '#e0a629' : '#b45309';
-    case 'emerald':
-      return isDark ? '#14b8a6' : '#0f766e';
-    case 'graphite':
-    default:
-      return isDark ? '#d4d4d8' : '#18181b';
-  }
-}
 
 export function buildChartStyles(
   settings: AppSettings,
@@ -224,17 +210,17 @@ export function buildChartStyles(
   const downBorderColor = overrides?.downBorderColor ?? downColor;
   const upWickColor = overrides?.upWickColor ?? upColor;
   const downWickColor = overrides?.downWickColor ?? downColor;
-  const accentHex = getAccentHex(settings.accentPreset, isDark);
+  const accentHex = isDark ? '#d4d4d8' : '#18181b';
   const monoFont = overrides?.fontFamily ?? APP_FONT_STACK.num;
   const sansFont = overrides?.fontFamily ?? APP_FONT_STACK.sans;
   const axisFontSize = overrides?.axisTextSize ?? 11;
 
   const gridColor =
     overrides?.gridColor ??
-    (isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.06)');
+    (isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(23, 24, 26, 0.06)');
   const sharedAxisLineColor =
-    overrides?.axisLineColor ?? (isDark ? 'rgba(255, 255, 255, 0.08)' : '#dfe2e8');
-  const sharedTickLineColor = isDark ? 'rgba(255, 255, 255, 0.09)' : '#cfd4dc';
+    overrides?.axisLineColor ?? (isDark ? 'rgba(255, 255, 255, 0.08)' : '#e1e2e3');
+  const sharedTickLineColor = isDark ? 'rgba(255, 255, 255, 0.09)' : '#d4d4d4';
   const sharedTickTextColor =
     overrides?.tickTextColor ?? DEFAULT_TICK_TEXT_COLOR[isDark ? 'dark' : 'light'];
 
@@ -253,22 +239,18 @@ export function buildChartStyles(
   const xAxisWeight = overrides?.xAxisWeight ?? 'normal';
 
   const separatorColor = overrides?.separatorColor ?? sharedAxisLineColor;
-  const noChangeColor = overrides?.noChangeColor ?? (isDark ? '#68686d' : '#8b919e');
-  const defaultHighLow = isDark ? '#9c9ca0' : '#5a606d';
+  const noChangeColor = overrides?.noChangeColor ?? (isDark ? '#68686d' : '#909193');
+  const defaultHighLow = isDark ? '#9c9ca0' : '#5f6062';
   const highColor = overrides?.highColor ?? defaultHighLow;
   const lowColor = overrides?.lowColor ?? defaultHighLow;
   const highLowFont = overrides?.highLowFont ?? yAxisFont;
   const highLowSize = overrides?.highLowSize ?? axisFontSize;
 
   const crosshairLineColor =
-    overrides?.crosshairLineColor ?? (isDark ? '#525258' : '#9ca3af');
+    overrides?.crosshairLineColor ?? (isDark ? '#535353' : '#a2a2a2');
   const defaultCrosshairBg =
     overrides?.crosshairTextBg ??
-    (settings.accentPreset === 'graphite'
-      ? isDark
-        ? '#2c2c30'
-        : '#18181b'
-      : accentHex);
+    (isDark ? '#2c2c30' : '#18181b');
   const defaultCrosshairColor = overrides?.crosshairTextColor ?? '#ffffff';
   const crosshairPriceBg = overrides?.crosshairPriceBg ?? defaultCrosshairBg;
   const crosshairPriceColor = overrides?.crosshairPriceColor ?? defaultCrosshairColor;
@@ -321,7 +303,7 @@ export function buildChartStyles(
   const countdownPadY = overrides?.countdownPadY ?? 2;
   const countdownJoined = countdownShown && countdownGap === 0;
 
-  const tooltipTitleColor = isDark ? '#9c9ca0' : '#5a606d';
+  const tooltipTitleColor = isDark ? '#9c9ca0' : '#5f6062';
   const tooltipLegendColor = isDark ? '#ececed' : '#141518';
   const overlayColor = settings.drawingColor || accentHex;
   const overlayLineWidth = settings.drawingLineWidth || 1.5;
@@ -1410,7 +1392,7 @@ function ensureAreaOverlayIndicatorRegistered(): string {
           ctx.save();
           ctx.strokeStyle =
             runtime.baselineColor ??
-            (isDark ? 'rgba(161, 161, 170, 0.42)' : 'rgba(100, 116, 139, 0.42)');
+            (isDark ? 'rgba(162, 162, 162, 0.42)' : 'rgba(113, 115, 117, 0.42)');
           ctx.lineWidth = 1;
           ctx.setLineDash([4, 4]);
           ctx.beginPath();
@@ -1433,13 +1415,13 @@ function ensureAreaOverlayIndicatorRegistered(): string {
           );
           ctx.setLineDash([]);
           ctx.fillStyle = isDark ? 'rgba(26, 26, 30, 0.9)' : 'rgba(255, 255, 255, 0.94)';
-          ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.14)';
+          ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(23, 24, 26, 0.14)';
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.roundRect(pillX, pillY, pillW, pillH, 3);
           ctx.fill();
           ctx.stroke();
-          ctx.fillStyle = isDark ? '#b4b4ba' : '#4b5563';
+          ctx.fillStyle = isDark ? '#b4b4ba' : '#535456';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
           ctx.fillText(tagText, pillX + 5, pillY + pillH / 2 + 0.5);
@@ -1500,7 +1482,7 @@ function ensureAreaOverlayIndicatorRegistered(): string {
             minIdx = i;
           }
         }
-        const defaultMarkerColor = isDark ? '#9c9ca0' : '#5a606d';
+        const defaultMarkerColor = isDark ? '#9c9ca0' : '#5f6062';
         const drawExtremum = (idx: number, val: number, isHigh: boolean) => {
           const x = xAxis.convertToPixel(idx);
           const y = yAxis.convertToPixel(val);
@@ -2328,7 +2310,7 @@ function ensureVolOverlayIndicatorRegistered(): string {
       const fallbackBar = typeof barStyle === 'object' && barStyle !== null ? barStyle : null;
       const upColor =
         cfg.upColor ||
-        (fallbackBar?.upColor ? hexToRgba(fallbackBar.upColor, 0.24) : 'rgba(0, 181, 120, 0.24)');
+        (fallbackBar?.upColor ? hexToRgba(fallbackBar.upColor, 0.24) : 'rgba(4, 169, 112, 0.24)');
       const downColor =
         cfg.downColor ||
         (fallbackBar?.downColor ? hexToRgba(fallbackBar.downColor, 0.24) : 'rgba(229, 72, 77, 0.24)');
@@ -2445,7 +2427,7 @@ function ensureFundamentalIndicatorRegistered(): string {
       if (computed.status !== 'ok') {
         const msg = computed.statusMessage ?? '暂无基本面数据';
         ctx.font = `12px ${APP_FONT_STACK.sans}`;
-        ctx.fillStyle = isDark ? 'rgba(156, 156, 160, 0.72)' : 'rgba(90, 96, 109, 0.75)';
+        ctx.fillStyle = isDark ? 'rgba(156, 156, 160, 0.72)' : 'rgba(95, 96, 98, 0.75)';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(msg, bounding.left + bounding.width / 2, bounding.top + bounding.height / 2);
@@ -2475,7 +2457,7 @@ function ensureFundamentalIndicatorRegistered(): string {
         if (zeroY < bounding.top || zeroY > bounding.top + bounding.height) return;
         ctx.save();
         ctx.beginPath();
-        ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.14)';
+        ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(23, 24, 26, 0.14)';
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 3]);
         ctx.moveTo(bounding.left, zeroY);
@@ -2557,7 +2539,7 @@ function ensureFundamentalIndicatorRegistered(): string {
             const visibleRight = Math.min(bounding.left + bounding.width, rightPx);
             if (visibleRight - visibleLeft >= 30) {
               ctx.font = `500 10px ${APP_FONT_STACK.num}`;
-              ctx.fillStyle = isDark ? 'rgba(228, 228, 232, 0.68)' : 'rgba(42, 46, 57, 0.66)';
+              ctx.fillStyle = isDark ? 'rgba(228, 228, 232, 0.68)' : 'rgba(45, 46, 48, 0.66)';
               ctx.textAlign = 'center';
               ctx.textBaseline = 'bottom';
               const labelY = Math.min(boundBottom - 3, Math.max(bounding.top + 14, botY - 3));
@@ -3046,7 +3028,7 @@ export function syncIndicatorsOnChart(
       const extendData = JSON.stringify({
         upColor: hexToRgba(upColor, alpha),
         downColor: hexToRgba(downColor, alpha),
-        noChangeColor: hexToRgba(isDark ? '#68686d' : '#8b919e', alpha),
+        noChangeColor: hexToRgba(isDark ? '#68686d' : '#909193', alpha),
         suppressed,
       });
 

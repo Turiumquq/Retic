@@ -237,7 +237,7 @@ export const DrawingFloatingBar: React.FC<DrawingFloatingBarProps> = ({
       </button>
 
       <button
-        className={`dfb-btn ${snapshot.lock ? 'warn' : ''}`}
+        className={`dfb-btn ${snapshot.lock ? 'active' : ''}`}
         onClick={onToggleLock}
       >
         {snapshot.lock ? <Lock size={13} /> : <Unlock size={13} />}

@@ -81,7 +81,7 @@ export function parseCssColor(color: string | null | undefined): RGBColor | null
 }
 
 /**
- * Choose high-contrast foreground text color (#ffffff or #111827) for a solid badge background.
+ * Choose high-contrast foreground text color (#ffffff or #17181a) for a solid badge background.
  */
 export function pickBadgeTextColor(bgColor: string | null | undefined): string {
   const rgb = parseCssColor(bgColor);
@@ -91,7 +91,7 @@ export function pickBadgeTextColor(bgColor: string | null | undefined): string {
     return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
   };
   const lum = 0.2126 * toLinear(rgb.r) + 0.7152 * toLinear(rgb.g) + 0.0722 * toLinear(rgb.b);
-  return lum > 0.42 ? '#111827' : '#ffffff';
+  return lum > 0.42 ? '#17181a' : '#ffffff';
 }
 
 function isOpaqueColor(color: string | null | undefined): boolean {
@@ -543,12 +543,12 @@ function readExtremeTagTheme(
   const chartBg =
     cs.getPropertyValue('--chart-bg').trim() ||
     cs.getPropertyValue('--bg-surface').trim() ||
-    (resolvedTheme === 'dark' ? '#131722' : '#ffffff');
+    (resolvedTheme === 'dark' ? '#171719' : '#ffffff');
 
   const isDark = resolvedTheme === 'dark';
   return {
-    bg: rawBg || (isDark ? '#253247' : '#dce7f7'),
-    color: rawColor || (isDark ? '#d8e4f5' : '#131722'),
+    bg: rawBg || (isDark ? '#303234' : '#e4e6e9'),
+    color: rawColor || (isDark ? '#e1e3e5' : '#171719'),
     border: rawBorder || 'transparent',
     font: rawFont || fallbackFont,
     size: Number.isFinite(rawSize) && rawSize >= 9 ? rawSize : fallbackSize,
@@ -1341,7 +1341,7 @@ function drawTvCrosshairYLabel(
   const radii: [number, number, number, number] = isRightAxis ? [2, 0, 0, 2] : [0, 2, 2, 0];
 
   ctx.save();
-  ctx.fillStyle = textStyles.backgroundColor || '#374151';
+  ctx.fillStyle = textStyles.backgroundColor || '#3f4143';
   fillRoundedRect(ctx, boxX, top, boxW, boxH, radii);
   if (Number(textStyles.borderSize ?? 0) > 0 && isOpaqueColor(textStyles.borderColor)) {
     ctx.strokeStyle = textStyles.borderColor;

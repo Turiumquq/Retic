@@ -167,7 +167,6 @@ export interface ThemeLabExportPayload {
   version: 1;
   activeTheme: ThemeMode;
   colorScheme: string;
-  accentPreset: string;
   dark: ThemeLabThemeLayer;
   light: ThemeLabThemeLayer;
   fonts: ThemeLabFontOverrides;
@@ -824,13 +823,12 @@ export function resolveActiveChartOverrides(
 
 export function buildThemeLabExportJson(
   state: ThemeLabState,
-  meta: { activeTheme: ThemeMode; colorScheme: string; accentPreset: string },
+  meta: { activeTheme: ThemeMode; colorScheme: string },
 ): string {
   const payload: ThemeLabExportPayload = {
     version: 1,
     activeTheme: meta.activeTheme,
     colorScheme: meta.colorScheme,
-    accentPreset: meta.accentPreset,
     dark: state.dark,
     light: state.light,
     fonts: state.fonts,

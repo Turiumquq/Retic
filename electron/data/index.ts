@@ -2686,6 +2686,12 @@ export class MarketDataManager {
     }
   }
 
+  /** Drop every renderer-owned subscription, e.g. when the page reloads or its process dies. */
+  clearRendererSubscriptions(): void {
+    for (const subId of [...this.subscriptions.keys()]) this.unsubscribeKline(subId);
+    for (const subId of [...this.orderBookSubscriptions.keys()]) this.unsubscribeOrderBook(subId);
+  }
+
   dispose(): void {
     for (const cleanup of this.subscriptions.values()) {
       cleanup();

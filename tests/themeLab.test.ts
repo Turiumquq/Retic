@@ -89,7 +89,6 @@ describe('Theme Lab Utilities', () => {
     const json = buildThemeLabExportJson(state, {
       activeTheme: 'dark',
       colorScheme: 'cn',
-      accentPreset: 'graphite',
     });
     const parsed = parseThemeLabImportJson(json);
     assert.deepEqual(parsed, state);
@@ -173,7 +172,6 @@ describe('Theme Lab Utilities', () => {
     const json = buildThemeLabExportJson(state, {
       activeTheme: 'dark',
       colorScheme: 'cn',
-      accentPreset: 'graphite',
     });
     assert.deepEqual(parseThemeLabImportJson(json), state);
   });

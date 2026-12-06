@@ -1,0 +1,204 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  closedBarsOf,
+  createAlert,
+  defaultPriceTrigger,
+  alertStatus,
+  describeAlert,
+  describeAlertCondition,
+  evaluateCloseAlert,
+  evaluateQuoteAlert,
+  isAlertLive,
+  normalizeAlert,
+  reviseAlert,
+} from '../src/shared/alertEngine.js';
+import type { AlertCondition, Instrument, PriceAlert } from '../src/shared/types.js';
+
+const inst = { id: 'X', symbol: 'X', name: 'X', market: 'US', source: 'eastmoney' } as Instrument;
+
+function make(condition: AlertCondition, frequency: 'once' | 'every' = 'once', cooldownMs = 60_000): PriceAlert {
+  return createAlert('a1', { instrument: inst, condition, frequency, cooldownMs }, 0);
+}
+
+test('migrates legacy price alerts to reach conditions', () => {
+  const up = normalizeAlert({ id: 'a', instrument: inst, price: 10, direction: 'up', createdAt: 1 });
+  assert.deepEqual(up?.condition, { kind: 'price', trigger: 'gte', price: 10 });
+  assert.equal(up?.frequency, 'once');
+  const down = normalizeAlert({ id: 'b', instrument: inst, price: 10, direction: 'down', createdAt: 1, triggeredAt: 5 });
+  assert.deepEqual(down?.condition, { kind: 'price', trigger: 'lte', price: 10 });
+  assert.equal(down?.triggeredAt, 5);
+  assert.equal(down && isAlertLive(down), false);
+  assert.equal(normalizeAlert({ id: 'c', instrument: inst, price: -1 }), null);
+  assert.equal(normalizeAlert({ id: 'd', instrument: inst, condition: { kind: 'close', price: 1, timeframe: 'bad' } }), null);
+});
+
+test('crossing needs the previous quote on the other side', () => {
+  const a = make({ kind: 'price', trigger: 'crossUp', price: 100 });
+  assert.equal(evaluateQuoteAlert(a, undefined, { price: 101 }, 1).fire, false);
+  assert.equal(evaluateQuoteAlert(a, 101, { price: 102 }, 1).fire, false);
+  assert.equal(evaluateQuoteAlert(a, 101, { price: 99 }, 1).fire, false);
+  const r = evaluateQuoteAlert(a, 99, { price: 100 }, 1);
+  assert.equal(r.fire, true);
+  assert.equal(r.next.triggeredAt, 1);
+  assert.equal(evaluateQuoteAlert(r.next, 99, { price: 101 }, 2).fire, false);
+
+  const either = make({ kind: 'price', trigger: 'cross', price: 100 });
+  assert.equal(evaluateQuoteAlert(either, 101, { price: 99 }, 1).fire, true);
+  const down = make({ kind: 'price', trigger: 'crossDown', price: 100 });
+  assert.equal(evaluateQuoteAlert(down, 99, { price: 101 }, 1).fire, false);
+  assert.equal(evaluateQuoteAlert(down, 101, { price: 100 }, 1).fire, true);
+});
+
+test('reach fires immediately when already satisfied', () => {
+  const a = make({ kind: 'price', trigger: 'gte', price: 100 });
+  assert.equal(evaluateQuoteAlert(a, undefined, { price: 105 }, 1).fire, true);
+  const b = make({ kind: 'price', trigger: 'lte', price: 100 });
+  assert.equal(evaluateQuoteAlert(b, undefined, { price: 105 }, 1).fire, false);
+});
+
+test('repeating level alerts re-arm only after the condition stops holding', () => {
+  let a = make({ kind: 'price', trigger: 'gte', price: 100 }, 'every', 1000);
+  let r = evaluateQuoteAlert(a, undefined, { price: 101 }, 0);
+  assert.equal(r.fire, true);
+  assert.equal(isAlertLive(r.next), true);
+  a = r.next;
+  r = evaluateQuoteAlert(a, 101, { price: 102 }, 5000);
+  assert.equal(r.fire, false, 'still above: no repeat');
+  a = evaluateQuoteAlert(r.next, 102, { price: 99 }, 6000).next;
+  r = evaluateQuoteAlert(a, 99, { price: 101 }, 7000);
+  assert.equal(r.fire, true, 'back above after dipping: fires again');
+});
+
+test('repeating crossings respect the cooldown', () => {
+  let a = make({ kind: 'price', trigger: 'cross', price: 100 }, 'every', 10_000);
+  let r = evaluateQuoteAlert(a, 99, { price: 101 }, 0);
+  assert.equal(r.fire, true);
+  a = r.next;
+  assert.equal(evaluateQuoteAlert(a, 101, { price: 99 }, 5_000).fire, false);
+  assert.equal(evaluateQuoteAlert(a, 101, { price: 99 }, 10_000).fire, true);
+});
+
+test('change alerts use the quote change percent', () => {
+  const up = make({ kind: 'change', trigger: 'up', percent: 5 });
+  assert.equal(evaluateQuoteAlert(up, undefined, { price: 1, changePercent: 4.9 }, 1).fire, false);
+  assert.equal(evaluateQuoteAlert(up, undefined, { price: 1, changePercent: 5 }, 1).fire, true);
+  const down = make({ kind: 'change', trigger: 'down', percent: 3 });
+  assert.equal(evaluateQuoteAlert(down, undefined, { price: 1, changePercent: 3 }, 1).fire, false);
+  assert.equal(evaluateQuoteAlert(down, undefined, { price: 1, changePercent: -3.2 }, 1).fire, true);
+  const either = make({ kind: 'change', trigger: 'either', percent: 2 });
+  assert.equal(evaluateQuoteAlert(either, undefined, { price: 1, changePercent: -2 }, 1).fire, true);
+  assert.equal(evaluateQuoteAlert(either, undefined, { price: 1 }, 1).fire, false);
+});
+
+test('close alerts judge each closed bar once and skip the bar at creation', () => {
+  let a = make({ kind: 'close', trigger: 'above', price: 100, timeframe: '1h' });
+  let r = evaluateCloseAlert(a, [{ timestamp: 1, close: 99 }, { timestamp: 2, close: 101 }], 0);
+  assert.equal(r.fire, false, 'first look only records the bar');
+  assert.equal(r.next.lastBarTime, 2);
+  a = r.next;
+  r = evaluateCloseAlert(a, [{ timestamp: 2, close: 101 }, { timestamp: 3, close: 102 }], 0);
+  assert.equal(r.fire, false, 'already above: not a new break');
+  a = r.next;
+  r = evaluateCloseAlert(a, [{ timestamp: 3, close: 99 }, { timestamp: 4, close: 100.5 }], 0);
+  assert.equal(r.fire, true);
+  assert.equal(evaluateCloseAlert(r.next, [{ timestamp: 3, close: 99 }, { timestamp: 4, close: 100.5 }], 0).fire, false);
+
+  const below = { ...make({ kind: 'close', trigger: 'below', price: 100, timeframe: '1d' }), lastBarTime: 1 };
+  assert.equal(evaluateCloseAlert(below, [{ timestamp: 1, close: 100 }, { timestamp: 2, close: 99 }], 0).fire, true);
+});
+
+test('closedBarsOf drops the forming bar', () => {
+  const h = 3_600_000;
+  const bars = [{ timestamp: 0, close: 1 }, { timestamp: h, close: 2 }, { timestamp: 2 * h, close: 3 }];
+  assert.deepEqual(closedBarsOf(bars, '1h', 2 * h + 10).map((b) => b.close), [1, 2]);
+  assert.deepEqual(closedBarsOf(bars, '1h', 3 * h).map((b) => b.close), [1, 2, 3]);
+});
+
+test('editing clears runtime state', () => {
+  const a: PriceAlert = { ...make({ kind: 'price', trigger: 'gte', price: 1 }), triggeredAt: 5, lastTriggeredAt: 5, armed: false };
+  const b = reviseAlert(a, { condition: { kind: 'price', trigger: 'gte', price: 2 } });
+  assert.equal(b.triggeredAt, undefined);
+  assert.equal(b.armed, undefined);
+  assert.equal(isAlertLive(b), true);
+});
+
+test('describe and default trigger', () => {
+  assert.equal(describeAlertCondition({ kind: 'price', trigger: 'crossUp', price: 1.5 }, 2), '向上穿越 1.50');
+  assert.equal(describeAlertCondition({ kind: 'change', trigger: 'either', percent: 5 }, 2), '涨跌幅达到 5%');
+  assert.equal(describeAlertCondition({ kind: 'close', trigger: 'below', price: 3, timeframe: '1d' }, 1), '1D 收盘跌破 3.0');
+  assert.equal(defaultPriceTrigger(110, 100), 'crossUp');
+  assert.equal(defaultPriceTrigger(90, 100), 'crossDown');
+  assert.equal(defaultPriceTrigger(90, undefined), 'cross');
+});
+
+test('extra conditions gate firing and are re-checked on the next quote', () => {
+  const a = createAlert(
+    'f',
+    {
+      instrument: inst,
+      condition: { kind: 'price', trigger: 'gte', price: 10 },
+      frequency: 'once',
+      cooldownMs: 0,
+      filters: [{ kind: 'change', trigger: 'up', percent: 3 }],
+    },
+    0,
+  );
+  const r1 = evaluateQuoteAlert(a, undefined, { price: 11, changePercent: 1 }, 1);
+  assert.equal(r1.fire, false);
+  const r2 = evaluateQuoteAlert(r1.next, 11, { price: 11, changePercent: 4 }, 2);
+  assert.equal(r2.fire, true);
+  const cross = createAlert(
+    'g',
+    {
+      instrument: inst,
+      condition: { kind: 'price', trigger: 'crossUp', price: 10 },
+      frequency: 'once',
+      cooldownMs: 0,
+      filters: [{ kind: 'price', op: 'lte', price: 10.5 }],
+    },
+    0,
+  );
+  assert.equal(evaluateQuoteAlert(cross, 9, { price: 11 }, 1).fire, false);
+  assert.equal(evaluateQuoteAlert(cross, 9, { price: 10.2 }, 1).fire, true);
+});
+
+test('expired alerts stop firing and report their status', () => {
+  const a = createAlert(
+    'e',
+    { instrument: inst, condition: { kind: 'price', trigger: 'gte', price: 10 }, frequency: 'every', cooldownMs: 0, expiresAt: 100 },
+    0,
+  );
+  assert.equal(alertStatus(a, 50), 'live');
+  assert.equal(alertStatus(a, 100), 'expired');
+  assert.equal(evaluateQuoteAlert(a, undefined, { price: 11 }, 150).fire, false);
+  const done = { ...a, frequency: 'once' as const, triggeredAt: 10 };
+  assert.equal(alertStatus(done, 150), 'triggered');
+});
+
+test('optional fields survive persistence and drag edits; full edits replace them', () => {
+  const a = createAlert(
+    'o',
+    {
+      instrument: inst,
+      condition: { kind: 'price', trigger: 'cross', price: 10 },
+      frequency: 'once',
+      cooldownMs: 0,
+      filters: [{ kind: 'price', op: 'gte', price: 9 }],
+      expiresAt: 500,
+      message: ' 突破 ',
+      notify: { toast: true, system: false, sound: false },
+    },
+    0,
+  );
+  assert.equal(a.message, '突破');
+  const restored = normalizeAlert(JSON.parse(JSON.stringify(a)));
+  assert.deepEqual(JSON.parse(JSON.stringify(restored)), { ...JSON.parse(JSON.stringify(a)), cooldownMs: restored?.cooldownMs });
+  const dragged = reviseAlert(a, { condition: { kind: 'price', trigger: 'cross', price: 12 } });
+  assert.deepEqual(dragged.filters, a.filters);
+  assert.equal(dragged.message, '突破');
+  const edited = reviseAlert(a, { frequency: 'once', condition: a.condition, cooldownMs: 0 });
+  assert.equal(edited.filters, undefined);
+  assert.equal(edited.message, undefined);
+  assert.equal(describeAlert(a, 2), '任一方向穿越 10.00 且 价格大于等于 9.00');
+});

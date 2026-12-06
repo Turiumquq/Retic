@@ -902,7 +902,6 @@ export const ThemeLabPanel: React.FC = () => {
     const json = buildThemeLabExportJson(labState, {
       activeTheme: resolvedTheme,
       colorScheme: settings.colorScheme,
-      accentPreset: settings.accentPreset,
     });
     try {
       await navigator.clipboard.writeText(json);
@@ -949,8 +948,8 @@ export const ThemeLabPanel: React.FC = () => {
 
   const chartDefaults = useMemo(() => {
     const { upColor, downColor } = getMarketUpDownColors(settings.colorScheme, isDark);
-    const axisLine = isDark ? 'rgba(255, 255, 255, 0.08)' : '#dfe2e8';
-    const tickLine = isDark ? 'rgba(255, 255, 255, 0.09)' : '#cfd4dc';
+    const axisLine = isDark ? 'rgba(255, 255, 255, 0.08)' : '#e1e2e3';
+    const tickLine = isDark ? 'rgba(255, 255, 255, 0.09)' : '#d4d4d4';
     const tickText = DEFAULT_TICK_TEXT_COLOR[isDark ? 'dark' : 'light'];
     const crossBg = isDark ? '#2c2c30' : '#18181b';
     return {
@@ -960,12 +959,12 @@ export const ThemeLabPanel: React.FC = () => {
       downBorderColor: downColor,
       upWickColor: upColor,
       downWickColor: downColor,
-      noChangeColor: isDark ? '#68686d' : '#8b919e',
-      gridColor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.06)',
+      noChangeColor: isDark ? '#68686d' : '#909193',
+      gridColor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(23, 24, 26, 0.06)',
       separatorColor: axisLine,
       lineColor: isDark ? '#d4d4d8' : '#18181b',
       areaVwapColor: isDark ? 'rgba(245, 180, 65, 0.85)' : 'rgba(217, 119, 6, 0.85)',
-      areaBaselineColor: isDark ? 'rgba(161, 161, 170, 0.42)' : 'rgba(100, 116, 139, 0.42)',
+      areaBaselineColor: isDark ? 'rgba(162, 162, 162, 0.42)' : 'rgba(113, 115, 117, 0.42)',
       axisLineColor: axisLine,
       tickTextColor: tickText,
       yAxisLineColor: axisLine,
@@ -974,22 +973,22 @@ export const ThemeLabPanel: React.FC = () => {
       xAxisLineColor: axisLine,
       xAxisTickLineColor: tickLine,
       xAxisTickTextColor: tickText,
-      crosshairLineColor: isDark ? '#525258' : '#9ca3af',
+      crosshairLineColor: isDark ? '#535353' : '#a2a2a2',
       crosshairPriceBg: crossBg,
       crosshairPriceColor: '#ffffff',
       crosshairTimeBg: crossBg,
       crosshairTimeColor: '#ffffff',
       overlayTagBg: crossBg,
       overlayTagColor: '#ffffff',
-      highColor: isDark ? '#9c9ca0' : '#5a606d',
-      lowColor: isDark ? '#9c9ca0' : '#5a606d',
+      highColor: isDark ? '#9c9ca0' : '#5f6062',
+      lowColor: isDark ? '#9c9ca0' : '#5f6062',
       lastLineColor: upColor,
       lastTagBg: upColor,
       lastTagTextColor: '#ffffff',
-      lastTagBorderColor: isDark ? 'rgba(255, 255, 255, 0.2)' : 'rgba(15, 23, 42, 0.18)',
-      countdownBg: isDark ? '#26262a' : '#2c2e34',
+      lastTagBorderColor: isDark ? 'rgba(255, 255, 255, 0.2)' : 'rgba(23, 24, 26, 0.18)',
+      countdownBg: isDark ? '#26262a' : '#2e2e2e',
       countdownTextColor: '#ffffff',
-      countdownBorderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : '#cfd4dc',
+      countdownBorderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : '#d4d4d4',
     };
   }, [settings.colorScheme, isDark]);
 

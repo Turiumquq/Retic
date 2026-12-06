@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, screen } from 'electron';
+import { app, BrowserWindow, crashReporter, dialog, ipcMain, Menu, nativeTheme, powerMonitor, screen } from 'electron';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,6 +21,7 @@ import {
   type WindowBoundsState,
 } from './windowState.js';
 import { MarketDataManager } from './data/index.js';
+import { attachWindowRecovery } from './windowRecovery.js';
 import { launchMt5Terminal } from './data/mt5Terminal.js';
 import { parseCsvKlines } from './data/localCsv.js';
 import { LogoCache } from './data/logos.js';
@@ -47,6 +48,8 @@ app.setPath('userData', portableUserDataDir);
 app.setPath('sessionData', path.join(portableUserDataDir, 'session'));
 app.setPath('crashDumps', path.join(portableUserDataDir, 'crashes'));
 app.setPath('logs', path.join(portableUserDataDir, 'logs'));
+// Keep minidumps locally (never uploaded) so a crash after sleep leaves evidence.
+crashReporter.start({ uploadToServer: false });
 
 let mainWindow: BrowserWindow | null = null;
 let store: LocalStore;
@@ -571,6 +574,10 @@ void app.whenReady().then(() => {
   });
   powerMonitor.on('resume', () => dataManager?.refreshLiveSubscriptions());
   powerMonitor.on('unlock-screen', () => dataManager?.refreshLiveSubscriptions());
+  attachWindowRecovery(() => mainWindow, {
+    logDir: app.getPath('logs'),
+    onBeforeReload: () => dataManager?.clearRendererSubscriptions(),
+  });
 
   registerIpcHandlers();
   createWindow(resolveInitialTheme(initial.settings.theme));

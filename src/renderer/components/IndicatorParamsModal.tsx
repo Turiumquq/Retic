@@ -63,6 +63,16 @@ interface InitialSnapshot {
 
 const WIDTH_OPTIONS = [1, 1.5, 2, 3];
 
+const FUND_PERIOD_OPTIONS = (['FQ', 'FY', 'YTD'] as FundamentalPeriodMode[]).map((value) => ({
+  value,
+  label: FUNDAMENTAL_PERIOD_MODE_LABELS[value],
+}));
+
+const FUND_DISPLAY_OPTIONS: Array<{ value: FundamentalDisplayStyle; label: string }> = [
+  { value: 'bar', label: '柱状' },
+  { value: 'line', label: '折线' },
+];
+
 const StrokeGlyph: React.FC<{ width: number; dashed?: boolean }> = ({ width, dashed }) => (
   <svg width="18" height="12" viewBox="0 0 18 12" aria-hidden="true">
     <line
@@ -701,42 +711,25 @@ export const IndicatorParamsModal: React.FC = () => {
             {fundamentalMeta.supportsPeriodMode && (
               <div className="ind-param-row">
                 <label className="ind-param-label">报告口径</label>
-                <div className="dm-seg">
-                  {(['FQ', 'FY', 'YTD'] as FundamentalPeriodMode[]).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      className={`dm-seg-btn ${fundPeriodMode === mode ? 'active' : ''}`}
-                      style={{ padding: '0 9px' }}
-                      onClick={() => handleFundPeriodModeChange(mode)}
-                    >
-                      {FUNDAMENTAL_PERIOD_MODE_LABELS[mode]}
-                    </button>
-                  ))}
-                </div>
+                <SelectBox
+                  className="ind-param-select"
+                  options={FUND_PERIOD_OPTIONS}
+                  value={fundPeriodMode}
+                  onChange={handleFundPeriodModeChange}
+                  ariaLabel="报告口径"
+                />
               </div>
             )}
             {fundamentalMeta.name !== 'FUND_PE_TTM' && (
               <div className="ind-param-row">
                 <label className="ind-param-label">展示样式</label>
-                <div className="dm-seg">
-                  <button
-                    type="button"
-                    className={`dm-seg-btn ${fundDisplayStyle === 'bar' ? 'active' : ''}`}
-                    style={{ padding: '0 10px' }}
-                    onClick={() => handleFundDisplayStyleChange('bar')}
-                  >
-                    柱状
-                  </button>
-                  <button
-                    type="button"
-                    className={`dm-seg-btn ${fundDisplayStyle === 'line' ? 'active' : ''}`}
-                    style={{ padding: '0 10px' }}
-                    onClick={() => handleFundDisplayStyleChange('line')}
-                  >
-                    折线
-                  </button>
-                </div>
+                <SelectBox
+                  className="ind-param-select"
+                  options={FUND_DISPLAY_OPTIONS}
+                  value={fundDisplayStyle}
+                  onChange={handleFundDisplayStyleChange}
+                  ariaLabel="展示样式"
+                />
               </div>
             )}
           </div>

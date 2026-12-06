@@ -15,7 +15,6 @@ import {
   Minimize2,
   Pause,
   Play,
-  RefreshCw,
   SkipForward,
   X,
 } from 'lucide-react';
@@ -54,6 +53,7 @@ import {
   isOverlayVolumeIndicator,
 } from '../../shared/indicatorLayoutUtils.js';
 import { formatTimeframeLabel } from '../../shared/timeframeUtils.js';
+import { alertLinePrice, isAlertLive, withAlertPrice } from '../../shared/alertEngine.js';
 import {
   formatBarCountdown,
   isMarketTradingAt,
@@ -131,6 +131,7 @@ import {
 import { loadThemeLabState, resolveActiveChartOverrides } from '../utils/themeLab.js';
 import { DrawingFloatingBar } from './DrawingFloatingBar.js';
 import { FeedStatusDot } from './FeedStatusDot.js';
+import { ChartLoadingBar, useLoadingBarPhase } from './ChartLoadingBar.js';
 import { ContextMenu, type ContextMenuNode } from './ContextMenu.js';
 import { DrawingSettingsModal } from './DrawingSettingsModal.js';
 
@@ -230,9 +231,15 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const themeLabRev = useAppStore((s) => s.themeLabRev);
   const slotAlerts = useAppStore(
     useShallow((s) =>
-      s.alerts.filter((a) => a.instrument.id === slot.instrument.id && !a.triggeredAt),
+      s.alerts.filter(
+        (a) =>
+          a.instrument.id === slot.instrument.id && isAlertLive(a) && alertLinePrice(a) !== null,
+      ),
     ),
   );
+  const updateAlert = useAppStore((s) => s.updateAlert);
+  const removeAlert = useAppStore((s) => s.removeAlert);
+  const openAlertEditor = useAppStore((s) => s.openAlertEditor);
 
   const setActiveSlot = useAppStore((s) => s.setActiveSlot);
   const setMaximizedSlotId = useAppStore((s) => s.setMaximizedSlotId);
@@ -257,7 +264,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const loadCompanyFundamentals = useAppStore((s) => s.loadCompanyFundamentals);
 
   const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
+  const loadingPhase = useLoadingBarPhase(loading);
   const [emptySessionNotice, setEmptySessionNotice] = useState<UsSessionFilter | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [dataRev, setDataRev] = useState(0);
@@ -272,7 +281,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   }>({ dayKey: null, availableDays: [], dayOffset: 0 });
   const [drawRestartSeq, setDrawRestartSeq] = useState(0);
   const [hudBar, setHudBar] = useState<HudBarInfo | null>(null);
-  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number } | null>(null);
+  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number; price?: number } | null>(
+    null,
+  );
+  const [alertMenu, setAlertMenu] = useState<{ x: number; y: number; alertId: string } | null>(
+    null,
+  );
+  const [alertDrag, setAlertDrag] = useState<{ id: string; price: number } | null>(null);
   const [hoverTooltip, setHoverTooltip] = useState<{
     bar: HudBarInfo;
     x: number;
@@ -548,11 +563,14 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     });
     if (!chart) return;
     chart.setLayoutOptions({ barSpaceLimit: { min: 1, max: 600 } }); // lowered by the single-day area fit
+    chart.getDom()?.classList.add('chart-kline-root');
     chartRef.current = chart;
     setChartInstance(chart);
     const detachAxisWheelFix = attachAxisWheelZoomFix(el, chart, syncYAxisAutoState);
 
     const onCrosshair = (raw?: unknown) => {
+      // While a new series loads the bars on screen are the old ones.
+      if (loadingRef.current) return;
       const ch = raw as Crosshair | undefined;
       const list = chart.getDataList();
       if (list.length === 0) {
@@ -768,7 +786,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             backward: false,
           });
           setLoading(false);
-          setErrorMsg(null);
           setEmptySessionNotice(null);
           syncLastBarHud(chart);
           setDataRev((n) => n + 1);
@@ -785,7 +802,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         const filter = effectiveSessionFilterRef.current;
         if (type === 'init') {
           setLoading(true);
-          setErrorMsg(null);
           setEmptySessionNotice(null);
         }
 
@@ -848,9 +864,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               } else {
                 clearEmptyRetry();
                 setLoading(false);
-                if (curSlot.instrument.source !== 'local') {
-                  setErrorMsg('暂无分时数据');
-                }
               }
               syncLastBarHud(chart);
               setDataRev((n) => n + 1);
@@ -948,7 +961,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             });
             callback(aligned.bars, { forward: false, backward: false });
             setLoading(false);
-            setErrorMsg(null);
             setEmptySessionNotice(null);
             syncLastBarHud(chart);
             setDataRev((n) => n + 1);
@@ -1045,7 +1057,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               emptyRetryRef.current.key = retryKey;
               emptyRetryRef.current.count = 0;
               setLoading(false);
-              setErrorMsg(null);
               setEmptySessionNotice(null);
             } else {
               const attempt =
@@ -1071,8 +1082,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                 setLoading(false);
                 if (filter !== 'all') {
                   setEmptySessionNotice(filter);
-                } else if (curSlot.instrument.source !== 'local') {
-                  setErrorMsg('暂无 K 线数据');
                 }
               }
             }
@@ -1092,9 +1101,23 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             return;
           }
           if (type === 'init') {
+            // No error UI: keep the loading bar up and retry with backoff until it loads.
+            console.warn('[chart] kline load failed, retrying', err);
+            const retryKey = `err|${curSlot.instrument.id}|${curSlot.timeframe}|${filter}`;
+            const attempt =
+              emptyRetryRef.current.key === retryKey ? emptyRetryRef.current.count : 0;
             clearEmptyRetry();
-            setLoading(false);
-            setErrorMsg(err instanceof Error ? err.message : '行情加载失败');
+            emptyRetryRef.current.key = retryKey;
+            emptyRetryRef.current.count = attempt + 1;
+            const retryDelay =
+              resolveEmptyInitRetryDelayMs(attempt, { isLocal: false, hasSessionFilter: false }) ??
+              15_000;
+            emptyRetryRef.current.timer = setTimeout(() => {
+              emptyRetryRef.current.timer = null;
+              if (seq === loadSeqRef.current && chartRef.current === chart) {
+                chart.resetData();
+              }
+            }, retryDelay);
           }
           callback([], { forward: false, backward: false });
         }
@@ -1617,6 +1640,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       setEditingOverlayId(null);
       setHoverTooltip(null);
       setEmptySessionNotice(null);
+      // The old bars stay on screen (dimmed) until the new series arrives;
+      // never show their OHLC under the new symbol's name.
+      if (instChanged || tfChanged) setHudBar(null);
       if (instChanged) {
         resetChartYAxisAutoScale(chart);
         syncYAxisAutoState();
@@ -2106,8 +2132,72 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         ? 'var(--down-color)'
         : 'var(--text-primary)';
   const rthOnly = Boolean(settings.usRegularHoursOnly);
-  const canvasMenuNodes: ContextMenuNode[] = [
-    {
+
+  /** Price under a host-relative y inside the main pane, rounded to the symbol's precision. */
+  const priceAtHostY = (y: number): number | null => {
+    const chart = chartRef.current;
+    const pane = chart?.getSize('candle_pane', 'main');
+    if (!chart || !pane || y < pane.top || y > pane.top + pane.height) return null;
+    const converted = chart.convertFromPixel([{ y }], { paneId: 'candle_pane', absolute: true });
+    const value = (Array.isArray(converted) ? converted[0] : converted)?.value;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+    return Number(value.toFixed(effectivePrecision));
+  };
+
+  /** Drag an alert line to change its price; a plain click opens the editor. */
+  const startAlertDrag = (e: React.MouseEvent, alertId: string) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setActiveSlot(slot.slotId);
+    const host = hostRef.current;
+    if (!host) return;
+    const startY = e.clientY;
+    let moved = false;
+    let latest: number | null = null;
+    const onMove = (ev: MouseEvent) => {
+      if (!moved && Math.abs(ev.clientY - startY) < 3) return;
+      moved = true;
+      const rect = host.getBoundingClientRect();
+      const pane = chartRef.current?.getSize('candle_pane', 'main');
+      if (!pane) return;
+      const y = Math.min(pane.top + pane.height, Math.max(pane.top, ev.clientY - rect.top));
+      const price = priceAtHostY(y);
+      if (price === null) return;
+      latest = price;
+      setAlertDrag({ id: alertId, price });
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.classList.remove('alert-line-dragging');
+      setAlertDrag(null);
+      const alert = useAppStore.getState().alerts.find((a) => a.id === alertId);
+      if (!alert) return;
+      if (!moved) {
+        openAlertEditor({ alertId });
+      } else if (latest !== null) {
+        updateAlert(alertId, { condition: withAlertPrice(alert.condition, latest) });
+      }
+    };
+    document.body.classList.add('alert-line-dragging');
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const canvasMenuNodes: ContextMenuNode[] = [];
+  if (canvasMenu?.price !== undefined) {
+    const price = canvasMenu.price;
+    canvasMenuNodes.push({
+      type: 'item',
+      key: 'alert',
+      label: `在 ${price.toFixed(effectivePrecision)} 添加警报`,
+      onClick: () => openAlertEditor({ instrument: slot.instrument, price }),
+    });
+  }
+  if (isUsSession && !isAreaChart) {
+    if (canvasMenuNodes.length > 0) canvasMenuNodes.push({ type: 'separator', key: 'sep-rth' });
+    canvasMenuNodes.push({
       type: 'item',
       key: 'rth',
       label: '仅显示常规时段',
@@ -2115,8 +2205,25 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       onClick: () => {
         updateSettings({ usRegularHoursOnly: !rthOnly });
       },
-    },
-  ];
+    });
+  }
+  const alertMenuNodes: ContextMenuNode[] = alertMenu
+    ? [
+        {
+          type: 'item',
+          key: 'edit',
+          label: '编辑',
+          onClick: () => openAlertEditor({ alertId: alertMenu.alertId }),
+        },
+        {
+          type: 'item',
+          key: 'delete',
+          label: '删除',
+          danger: true,
+          onClick: () => removeAlert(alertMenu.alertId),
+        },
+      ]
+    : [];
 
   const overlayIndicators: IndicatorInstance[] = [];
   const subIndicators: IndicatorInstance[] = [];
@@ -2220,7 +2327,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       onMouseDown={() => setActiveSlot(slot.slotId)}
     >
       <div
-        className="chart-canvas-host"
+        className={`chart-canvas-host${loadingPhase === 'running' ? ' is-loading' : ''}`}
         ref={hostRef}
         onMouseMove={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
@@ -2260,8 +2367,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           // A drawing already used this right-click (cancel / delete), or a tool is armed.
           if (overlayRightClickedRecently() || replay) return;
           if ((e.target as HTMLElement).closest('button, input, .chart-hud')) return;
-          if (!isUsSession || isAreaChart) return;
-          setCanvasMenu({ x: e.clientX, y: e.clientY });
+          const rect = e.currentTarget.getBoundingClientRect();
+          const price = priceAtHostY(e.clientY - rect.top);
+          if (price === null && (!isUsSession || isAreaChart)) return;
+          setCanvasMenu({ x: e.clientX, y: e.clientY, price: price ?? undefined });
         }}
         onMouseLeave={() => {
           isPointerDownRef.current = false;
@@ -2291,8 +2400,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             const pane = chart.getSize('candle_pane', 'main');
             if (!pane) return null;
             return slotAlerts.map((a) => {
+              const linePrice =
+                alertDrag?.id === a.id ? alertDrag.price : (alertLinePrice(a) ?? 0);
               const c = chart.convertToPixel(
-                { value: a.price },
+                { value: linePrice },
                 { paneId: 'candle_pane', absolute: true },
               );
               const y = (Array.isArray(c) ? c[0] : c)?.y;
@@ -2302,11 +2413,22 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               return (
                 <div
                   key={a.id}
-                  className={`chart-alert-line ${settings.yAxisPosition === 'left' ? 'axis-left' : ''}`}
+                  className={`chart-alert-line ${settings.yAxisPosition === 'left' ? 'axis-left' : ''} ${
+                    alertDrag?.id === a.id ? 'dragging' : ''
+                  }`}
                   style={{ top: Math.round(y), left: pane.left, width: pane.width }}
+                  onMouseDown={(e) => startAlertDrag(e, a.id)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setAlertMenu({ x: e.clientX, y: e.clientY, alertId: a.id });
+                  }}
                 >
                   <span className="chart-alert-tag mono">
-                    警报 {a.price.toFixed(effectivePrecision)}
+                    {a.condition.kind === 'close'
+                      ? `${formatTimeframeLabel(a.condition.timeframe)} 收盘`
+                      : '警报'}{' '}
+                    {linePrice.toFixed(effectivePrecision)}
                   </span>
                 </div>
               );
@@ -2908,28 +3030,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           </div>
         )}
 
-        {loading && (
-          <div className="chart-status-banner">
-            <RefreshCw size={12} className="spin" />
-            <span>加载 {slot.instrument.symbol} 中...</span>
-          </div>
-        )}
-        {!loading && errorMsg && (
-          <div
-            className="chart-status-banner"
-            style={{ borderColor: 'var(--danger)', color: 'var(--danger-text)' }}
-          >
-            <span>加载失败：{errorMsg}</span>
-            <button
-              className="tb-btn tb-btn-primary"
-              style={{ height: 22, padding: '0 8px' }}
-              onClick={() => setReloadNonce((n) => n + 1)}
-            >
-              重试
-            </button>
-          </div>
-        )}
-        {!loading && !errorMsg && emptySessionNotice && (
+        <ChartLoadingBar phase={loadingPhase} />
+        {!loading && emptySessionNotice && (
           <div className="chart-status-banner session-empty-banner">
             <span>
               当前数据源暂无「
@@ -2973,6 +3075,15 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           y={canvasMenu.y}
           nodes={canvasMenuNodes}
           onClose={() => setCanvasMenu(null)}
+        />
+      )}
+
+      {alertMenu && (
+        <ContextMenu
+          x={alertMenu.x}
+          y={alertMenu.y}
+          nodes={alertMenuNodes}
+          onClose={() => setAlertMenu(null)}
         />
       )}
 

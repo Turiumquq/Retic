@@ -13,6 +13,7 @@ import {
   DEFAULT_WATCHLIST_GROUPS,
 } from '../src/shared/defaults.js';
 import { resolveTabsFromLoaded } from '../src/shared/tabUtils.js';
+import { normalizeAlerts } from '../src/shared/alertEngine.js';
 import { resolveSharedIndicatorsFromLoaded } from '../src/shared/indicatorLayoutUtils.js';
 import {
   sanitizeCustomTimeframes,
@@ -174,7 +175,7 @@ export class LocalStore {
         tabs: resolvedInd.tabs,
         activeTabId: resolvedTabs.activeTabId,
         sharedIndicators: resolvedInd.sharedIndicators,
-        alerts: Array.isArray(parsed.alerts) ? parsed.alerts : [],
+        alerts: normalizeAlerts(parsed.alerts),
       };
     } catch {
       return defaults;

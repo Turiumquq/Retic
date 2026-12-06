@@ -21,9 +21,9 @@ test('parseCssColor & pickBadgeTextColor select crisp high-contrast text colors'
   assert.equal(pickBadgeTextColor('#a855f7'), '#ffffff');
 
   // Bright yellow / pale ice-blue backgrounds -> dark ink text
-  assert.equal(pickBadgeTextColor('#facc15'), '#111827');
-  assert.equal(pickBadgeTextColor('#dce7f7'), '#111827');
-  assert.equal(pickBadgeTextColor('#22d3ee'), '#111827');
+  assert.equal(pickBadgeTextColor('#facc15'), '#17181a');
+  assert.equal(pickBadgeTextColor('#e4e6e9'), '#17181a');
+  assert.equal(pickBadgeTextColor('#22d3ee'), '#17181a');
 });
 
 test('layoutAxisBadges keeps Last Price anchored and stacks 最高价 above / 最低价 below without overlap', () => {

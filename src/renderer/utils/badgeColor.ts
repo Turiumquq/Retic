@@ -3,21 +3,23 @@
  *
  * A line color is picked to read as a 1–2px stroke; used as-is for a solid
  * badge, light hues (yellow, lilac) look washed out and dark ones (blue) heavy,
- * so a column of badges never sits together. Badges keep the line's hue but
- * share one perceptual lightness (OKLCH L) and a chroma cap, so every badge
- * carries the same visual weight and takes white text.
+ * so a column of badges never sits together. Badges keep the line's hue and
+ * chroma, and only their perceptual lightness (OKLCH L) is pulled into a narrow
+ * band: light lines darken enough to take white text, dark ones lift a little.
+ * A wide band keeps colors vivid; pinning one exact L turns yellow into brown.
  */
 
 export interface BadgeTone {
-  /** OKLCH lightness of every badge fill, 0–1. */
-  lightness: number;
+  /** OKLCH lightness band for badge fills, 0–1. */
+  minLightness: number;
+  maxLightness: number;
   /** Upper bound on OKLCH chroma, so vivid lines do not become loud blocks. */
   maxChroma: number;
 }
 
 export const BADGE_TONE: Record<'light' | 'dark', BadgeTone> = {
-  light: { lightness: 0.6, maxChroma: 0.15 },
-  dark: { lightness: 0.58, maxChroma: 0.14 },
+  light: { minLightness: 0.6, maxLightness: 0.66, maxChroma: 0.26 },
+  dark: { minLightness: 0.58, maxLightness: 0.66, maxChroma: 0.26 },
 };
 
 export const BADGE_TEXT_COLOR = '#ffffff';
@@ -73,19 +75,20 @@ const toHex = (rgb: [number, number, number]) =>
   `#${rgb.map((v) => linearToSrgb(v).toString(16).padStart(2, '0')).join('')}`;
 
 /**
- * Badge fill for a line color: same hue, fixed lightness, chroma capped and
+ * Badge fill for a line color: same hue, lightness clamped to the band, chroma capped and
  * then reduced until the color fits in sRGB. Unparseable input is returned as-is.
  */
 export function deriveBadgeFill(rgb: Rgb | null, tone: BadgeTone, fallback: string): string {
   if (!rgb) return fallback;
-  const { c, h } = rgbToOklch(rgb);
+  const { l, c, h } = rgbToOklch(rgb);
+  const lightness = Math.min(tone.maxLightness, Math.max(tone.minLightness, l));
   let chroma = Math.min(c, tone.maxChroma);
   // Near-gray lines have no meaningful hue: keep them gray at the shared lightness.
   if (c < 0.02) chroma = 0;
   while (chroma > 0) {
-    const lin = oklchToLinear(tone.lightness, chroma, h);
+    const lin = oklchToLinear(lightness, chroma, h);
     if (inGamut(lin)) return toHex(lin);
     chroma -= 0.002;
   }
-  return toHex(oklchToLinear(tone.lightness, 0, h));
+  return toHex(oklchToLinear(lightness, 0, h));
 }

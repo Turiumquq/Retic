@@ -6,10 +6,11 @@ import type {
   WatchlistCollection,
   WatchlistFlag,
   WatchlistFolder,
-  WatchlistGroupBy,
   WatchlistItemMeta,
   WatchlistSortDir,
   WatchlistSortKey,
+  WatchlistColumnKey,
+  PersistedUiState,
 } from '../../shared/types.js';
 
 const MARKET_ORDER: MarketCategory[] = [
@@ -117,7 +118,7 @@ export function sortWatchlist(
 export function groupWatchlist(
   items: Instrument[],
   metaMap: Record<string, WatchlistItemMeta>,
-  groupBy: WatchlistGroupBy,
+  groupBy: 'market' | 'custom',
   customGroups: string[],
 ): WatchlistGroupBucket[] {
   if (groupBy === 'market') {
@@ -421,12 +422,46 @@ export function computeDayRangeBar(
   return { lowPos: pos(lo), highPos: pos(hi), pricePos: pos(price) };
 }
 
-export interface WatchlistColumnWidths {
-  price: number;
-  change: number;
-  pct: number;
-  tableMinWidth: number;
+/** Display order of the optional numeric columns. */
+export const WATCHLIST_COLUMN_ORDER: WatchlistColumnKey[] = [
+  'price',
+  'change',
+  'pct',
+  'volume',
+  'extended',
+];
+
+/** Columns to show; falls back to the pre-`watchlistColumns` 涨跌 toggle. */
+export function resolveWatchlistColumns(
+  ui: Pick<PersistedUiState, 'watchlistColumns' | 'watchlistShowChange'>,
+): WatchlistColumnKey[] {
+  const chosen = Array.isArray(ui.watchlistColumns)
+    ? ui.watchlistColumns
+    : ui.watchlistShowChange
+      ? ['price', 'change', 'pct']
+      : ['price', 'pct'];
+  return WATCHLIST_COLUMN_ORDER.filter((k) => chosen.includes(k));
 }
+
+export function formatWatchlistVolume(vol?: number): string {
+  if (!vol || !Number.isFinite(vol) || vol <= 0) return '--';
+  if (vol >= 1e8) return `${(vol / 1e8).toFixed(2)}亿`;
+  if (vol >= 1e4) return `${(vol / 1e4).toFixed(2)}万`;
+  if (vol >= 1000) return `${(vol / 1000).toFixed(1)}K`;
+  return vol.toFixed(0);
+}
+
+/** US pre/post/overnight change %, or null when there is no extended quote. */
+export function getExtendedChangePercent(item: Instrument, q?: Quote): number | null {
+  if (item.market !== 'US') return null;
+  const ext = q?.extendedQuote;
+  if (!ext || !(ext.price > 0) || !Number.isFinite(ext.changePercent)) return null;
+  return ext.changePercent;
+}
+
+export type WatchlistColumnWidths = Record<WatchlistColumnKey, number> & {
+  tableMinWidth: number;
+};
 
 const WL_NAME_COL_MIN_WIDTH = 92;
 const WL_COL_GAP = 6;
@@ -438,10 +473,13 @@ function estimateNumericCellWidth(text: string, fontScale = 1): number {
     const ch = text[i];
     if (ch === '.' || ch === ',') w += 4;
     else if (ch === '%') w += 10.5;
+    else if (ch.charCodeAt(0) > 0x2e80) w += 12;
     else w += 7.8;
   }
   return Math.ceil(w * fontScale) + 6;
 }
+
+const signed = (v: number, digits: number) => `${v >= 0 ? '+' : ''}${v.toFixed(digits)}`;
 
 /**
  * Compute numeric column widths wide enough to fit every visible quote without
@@ -451,37 +489,36 @@ export function computeWatchlistColumnWidths(
   items: Instrument[],
   metaMap: Record<string, WatchlistItemMeta>,
   quotes: Record<string, Quote>,
-  showChange: boolean,
+  columns: WatchlistColumnKey[],
   fontScale = 1,
 ): WatchlistColumnWidths {
   const s = Number.isFinite(fontScale) && fontScale > 1 ? fontScale : 1;
-  let price = Math.ceil(64 * s);
-  let change = Math.ceil(54 * s);
-  let pct = Math.ceil(58 * s);
+  const widths: Record<WatchlistColumnKey, number> = {
+    price: Math.ceil(64 * s),
+    change: Math.ceil(54 * s),
+    pct: Math.ceil(58 * s),
+    volume: Math.ceil(58 * s),
+    extended: Math.ceil(58 * s),
+  };
+  const fit = (key: WatchlistColumnKey, text: string) => {
+    widths[key] = Math.max(widths[key], estimateNumericCellWidth(text, s));
+  };
 
   for (const item of items) {
     const q = quotes[item.id];
     if (!q) continue;
     const prec = getEffectivePrecision(item, metaMap[item.id]);
-    price = Math.max(price, estimateNumericCellWidth(q.price.toFixed(prec), s));
-    if (showChange) {
-      const chg = q.change;
-      change = Math.max(
-        change,
-        estimateNumericCellWidth(`${chg >= 0 ? '+' : ''}${chg.toFixed(prec)}`, s),
-      );
-    }
-    const p = q.changePercent;
-    pct = Math.max(pct, estimateNumericCellWidth(`${p >= 0 ? '+' : ''}${p.toFixed(2)}%`, s));
+    fit('price', q.price.toFixed(prec));
+    fit('change', signed(q.change, prec));
+    fit('pct', `${signed(q.changePercent, 2)}%`);
+    fit('volume', formatWatchlistVolume(q.volume));
+    const ext = getExtendedChangePercent(item, q);
+    if (ext !== null) fit('extended', `${signed(ext, 2)}%`);
   }
 
-  const numTotal = showChange
-    ? price + change + pct + WL_COL_GAP * 3
-    : price + pct + WL_COL_GAP * 2;
+  const numTotal = columns.reduce((sum, key) => sum + widths[key] + WL_COL_GAP, 0);
   return {
-    price,
-    change,
-    pct,
+    ...widths,
     tableMinWidth: WL_ROW_PADDING_X + WL_NAME_COL_MIN_WIDTH + numTotal,
   };
 }

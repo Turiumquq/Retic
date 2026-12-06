@@ -13,6 +13,7 @@ import type {
   LayoutMode,
   PersistedState,
   PersistedUiState,
+  AlertDraft,
   PriceAlert,
   Quote,
   SavedDrawing,
@@ -25,6 +26,20 @@ import type {
   YAxisScaleMode,
 } from '../../shared/types.js';
 import { mergeLiveQuote } from '../../shared/quoteUtils.js';
+import {
+  closedBarsOf,
+  closePollIntervalMs,
+  createAlert,
+  DEFAULT_ALERT_NOTIFY,
+  describeAlert,
+  evaluateCloseAlert,
+  evaluateQuoteAlert,
+  isAlertLive,
+  normalizeAlerts,
+  reviseAlert,
+} from '../../shared/alertEngine.js';
+import { playAlertChime } from '../utils/alertSound.js';
+import { getEffectivePrecision } from '../utils/watchlistUtils.js';
 import {
   buildWatchlistFromInstruments,
   createDefaultState,
@@ -162,6 +177,8 @@ interface AppStore extends PersistedState {
 
   // Price alerts (persisted) and bar replay (session only)
   alerts: PriceAlert[];
+  /** Ask the toolbar alert menu to open its editor (new alert or an existing one). */
+  alertEditorRequest: AlertEditorRequest | null;
   replaySlotId: string | null;
 
   // Drawing undo / redo, per drawing key (session only)
@@ -308,10 +325,15 @@ interface AppStore extends PersistedState {
   dispatchScreenshot: (slotId: string) => void;
   showToast: (text: string, tone?: ToastMessage['tone']) => void;
 
-  addAlert: (instrument: Instrument, price: number) => void;
+  addAlert: (draft: AlertDraft) => void;
+  updateAlert: (id: string, patch: Partial<AlertDraft>) => void;
   removeAlert: (id: string) => void;
   clearTriggeredAlerts: () => void;
   checkAlerts: () => void;
+  /** Polls close-confirm alerts; with `quotes`, also refreshes quotes of alert symbols. */
+  pollAlerts: (quotes: boolean) => Promise<void>;
+  openAlertEditor: (req: Omit<AlertEditorRequest, 'seq'>) => void;
+  closeAlertEditor: () => void;
   setReplaySlotId: (slotId: string | null) => void;
   undoDrawings: (key: string) => void;
   redoDrawings: (key: string) => void;
@@ -342,38 +364,37 @@ function extractPersistedState(s: AppStore): PersistedState {
   };
 }
 
-function alertDirection(price: number, current: number | undefined): PriceAlert['direction'] {
-  return current === undefined || !Number.isFinite(current) || price >= current ? 'up' : 'down';
+export interface AlertEditorRequest {
+  seq: number;
+  /** Edit this alert; otherwise create one for `instrument`. */
+  alertId?: string;
+  instrument?: Instrument;
+  /** Prefilled price for a new price alert. */
+  price?: number;
 }
 
-/** Marks every pending alert the latest quotes have reached; returns the ones that fired. */
-function evaluateAlerts(
-  alerts: PriceAlert[],
-  quotes: Record<string, Quote>,
-): { next: PriceAlert[]; fired: PriceAlert[] } {
-  const fired: PriceAlert[] = [];
-  const now = Date.now();
-  const next = alerts.map((a) => {
-    if (a.triggeredAt) return a;
-    const q = quotes[a.instrument.id];
-    if (!q || !Number.isFinite(q.price) || q.price <= 0) return a;
-    const hit = a.direction === 'up' ? q.price >= a.price : q.price <= a.price;
-    if (!hit) return a;
-    const done = { ...a, triggeredAt: now };
-    fired.push(done);
-    return done;
-  });
-  return { next: fired.length > 0 ? next : alerts, fired };
-}
+/** Last quote price seen per instrument, for crossing detection (session only). */
+const lastAlertPrices = new Map<string, number>();
+/** Next poll time per close-alert series (instrument|timeframe). */
+const closeAlertNextPoll = new Map<string, number>();
+let closePollRunning = false;
 
-function announceAlert(alert: PriceAlert, price: number, showToast: AppStore['showToast']): void {
+function announceAlert(
+  alert: PriceAlert,
+  price: number | undefined,
+  state: Pick<AppStore, 'showToast' | 'watchlistMeta'>,
+): void {
   const name = alert.instrument.name || alert.instrument.symbol;
-  const sign = alert.direction === 'up' ? '≥' : '≤';
-  const text = `${name} ${sign} ${alert.price}，现价 ${price}`;
-  showToast(`警报：${text}`, 'info');
+  const precision = getEffectivePrecision(alert.instrument, state.watchlistMeta[alert.instrument.id]);
+  const cond = alert.message ?? describeAlert(alert, precision);
+  const text =
+    price !== undefined && Number.isFinite(price) ? `${cond}，现价 ${price.toFixed(precision)}` : cond;
+  const notify = alert.notify ?? DEFAULT_ALERT_NOTIFY;
+  if (notify.toast) state.showToast(`警报：${name} ${text}`, 'info');
+  if (notify.sound) playAlertChime();
   try {
-    if (typeof Notification !== 'undefined') {
-      new Notification(`${name} 价格警报`, { body: text });
+    if (notify.system && typeof Notification !== 'undefined') {
+      new Notification(`${name} 警报`, { body: text });
     }
   } catch {
     // notifications unavailable
@@ -613,6 +634,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   screenshotCommand: null,
   toast: null,
   alerts: [],
+  alertEditorRequest: null,
   replaySlotId: null,
   drawingHistory: {},
   drawingRestoreCommand: null,
@@ -653,7 +675,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         watchlistOpen: mergedUiState.watchlistOpen,
         scripts: loaded.scripts,
         drawings: loaded.drawings,
-        alerts: Array.isArray(loaded.alerts) ? loaded.alerts : [],
+        alerts: normalizeAlerts(loaded.alerts),
         settings: mergedSettings,
         activeScriptId: loaded.scripts[0]?.id ?? '',
         closedTabs: [],
@@ -1676,7 +1698,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
       uniqueMap.set(activeInst.id, activeInst);
     }
     for (const alert of state.alerts) {
-      if (!alert.triggeredAt) uniqueMap.set(alert.instrument.id, alert.instrument);
+      if (isAlertLive(alert) && alert.condition.kind !== 'close') {
+        uniqueMap.set(alert.instrument.id, alert.instrument);
+      }
     }
     const list = Array.from(uniqueMap.values());
     if (list.length === 0 || !window.tradingAPI) return;
@@ -1698,7 +1722,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         [quote.id]: mergeLiveQuote(state.quotes[quote.id], quote),
       },
     }));
-    if (get().alerts.some((a) => !a.triggeredAt && a.instrument.id === quote.id)) {
+    if (get().alerts.some((a) => isAlertLive(a) && a.instrument.id === quote.id)) {
       get().checkAlerts();
     }
   },
@@ -1706,14 +1730,97 @@ export const useAppStore = create<AppStore>((set, get) => ({
   checkAlerts: () => {
     const state = get();
     if (state.alerts.length === 0) return;
-    const { next, fired } = evaluateAlerts(state.alerts, state.quotes);
-    if (fired.length === 0) return;
+    const now = Date.now();
+    const fired: PriceAlert[] = [];
+    let changed = false;
+    const next = state.alerts.map((a) => {
+      if (a.condition.kind === 'close') return a;
+      const q = state.quotes[a.instrument.id];
+      if (!q) return a;
+      const r = evaluateQuoteAlert(a, lastAlertPrices.get(a.instrument.id), q, now);
+      if (r.next !== a) changed = true;
+      if (r.fire) fired.push(r.next);
+      return r.next;
+    });
+    for (const a of state.alerts) {
+      const p = state.quotes[a.instrument.id]?.price;
+      if (typeof p === 'number' && Number.isFinite(p) && p > 0) lastAlertPrices.set(a.instrument.id, p);
+    }
+    if (!changed) return;
     set({ alerts: next });
     schedulePersist(get);
-    for (const a of fired) {
-      announceAlert(a, state.quotes[a.instrument.id]?.price ?? a.price, state.showToast);
+    for (const a of fired) announceAlert(a, state.quotes[a.instrument.id]?.price, get());
+  },
+
+  pollAlerts: async (quotes) => {
+    const api = window.tradingAPI;
+    if (!api) return;
+    const live = get().alerts.filter(isAlertLive);
+    if (quotes) {
+      const insts = new Map<string, Instrument>();
+      for (const a of live) if (a.condition.kind !== 'close') insts.set(a.instrument.id, a.instrument);
+      if (insts.size > 0) {
+        try {
+          const nextQuotes = await api.getQuotes([...insts.values()]);
+          set((cur) => ({ quotes: { ...cur.quotes, ...nextQuotes } }));
+          get().checkAlerts();
+        } catch {
+          // transient network errors
+        }
+      }
+    }
+    if (closePollRunning) return;
+    const now = Date.now();
+    const series = new Map<string, { instrument: Instrument; timeframe: Timeframe }>();
+    for (const a of live) {
+      if (a.condition.kind !== 'close') continue;
+      const key = `${a.instrument.id}|${a.condition.timeframe}`;
+      if ((closeAlertNextPoll.get(key) ?? 0) > now) continue;
+      series.set(key, { instrument: a.instrument, timeframe: a.condition.timeframe });
+    }
+    if (series.size === 0) return;
+    closePollRunning = true;
+    try {
+      for (const [key, s] of series) {
+        closeAlertNextPoll.set(key, now + closePollIntervalMs(s.timeframe));
+        let bars: Array<{ timestamp: number; close: number }>;
+        try {
+          bars = await api.getKlines({
+            instrument: s.instrument,
+            timeframe: s.timeframe,
+            limit: 4,
+            fqt: get().settings.defaultFqt,
+          });
+        } catch {
+          continue;
+        }
+        const closed = closedBarsOf(bars ?? [], s.timeframe, Date.now()).slice(-2);
+        const at = Date.now();
+        const fired: PriceAlert[] = [];
+        let changed = false;
+        const next = get().alerts.map((a) => {
+          if (a.condition.kind !== 'close' || `${a.instrument.id}|${a.condition.timeframe}` !== key) return a;
+          const r = evaluateCloseAlert(a, closed, at, get().quotes[a.instrument.id]);
+          if (r.next !== a) changed = true;
+          if (r.fire) fired.push(r.next);
+          return r.next;
+        });
+        if (!changed) continue;
+        set({ alerts: next });
+        schedulePersist(get);
+        const lastClose = closed[closed.length - 1]?.close;
+        for (const a of fired) announceAlert(a, lastClose, get());
+      }
+    } finally {
+      closePollRunning = false;
     }
   },
+
+  openAlertEditor: (req) => {
+    set((state) => ({ alertEditorRequest: { ...req, seq: (state.alertEditorRequest?.seq ?? 0) + 1 } }));
+  },
+
+  closeAlertEditor: () => set({ alertEditorRequest: null }),
 
   saveDrawingsForKey: (key, list) => {
     set((state) => {
@@ -1770,18 +1877,31 @@ export const useAppStore = create<AppStore>((set, get) => ({
     schedulePersist(get);
   },
 
-  addAlert: (instrument, price) => {
-    if (!Number.isFinite(price) || price <= 0) return;
-    const current = get().quotes[instrument.id]?.price;
-    const alert: PriceAlert = {
-      id: makeInstanceId('alert'),
-      instrument,
-      price,
-      direction: alertDirection(price, current),
-      createdAt: Date.now(),
-    };
+  addAlert: (draft) => {
+    const alert = createAlert(makeInstanceId('alert'), draft, Date.now());
+    const cur = get().quotes[draft.instrument.id]?.price;
+    if (typeof cur === 'number' && Number.isFinite(cur) && cur > 0) {
+      lastAlertPrices.set(draft.instrument.id, cur);
+    }
     set((state) => ({ alerts: [...state.alerts, alert] }));
     schedulePersist(get);
+    get().checkAlerts();
+    if (alert.condition.kind === 'close') void get().pollAlerts(false);
+  },
+
+  updateAlert: (id, patch) => {
+    let revised: PriceAlert | null = null;
+    set((state) => ({
+      alerts: state.alerts.map((a) => {
+        if (a.id !== id) return a;
+        revised = reviseAlert(a, patch);
+        return revised;
+      }),
+    }));
+    if (!revised) return;
+    schedulePersist(get);
+    get().checkAlerts();
+    if ((revised as PriceAlert).condition.kind === 'close') void get().pollAlerts(false);
   },
 
   removeAlert: (id) => {
@@ -1790,7 +1910,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   clearTriggeredAlerts: () => {
-    set((state) => ({ alerts: state.alerts.filter((a) => !a.triggeredAt) }));
+    set((state) => ({ alerts: state.alerts.filter(isAlertLive) }));
     schedulePersist(get);
   },
 

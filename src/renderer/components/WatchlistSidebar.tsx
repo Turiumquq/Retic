@@ -47,8 +47,10 @@ import { isEtfInstrument, resolveSymbolIdentity } from '../../shared/symbolIdent
 import type {
   ExtendedSessionKind,
   Instrument,
+  WatchlistColumnKey,
   WatchlistFlag,
   WatchlistFolder,
+  WatchlistGrouping,
   WatchlistLabelMode,
   WatchlistSortDir,
   WatchlistSortKey,
@@ -60,8 +62,12 @@ import {
   computeDayRangeBar,
   computeWatchlistColumnWidths,
   filterWatchlist,
+  formatWatchlistVolume,
   getEffectivePrecision,
+  getExtendedChangePercent,
   getUncategorizedInstruments,
+  groupWatchlist,
+  resolveWatchlistColumns,
   sortWatchlist,
 } from '../utils/watchlistUtils.js';
 import { ContextMenu, type ContextMenuNode } from './ContextMenu.js';
@@ -92,13 +98,38 @@ function getDisplayLabel(item: Instrument, mode: WatchlistLabelMode): string {
 
 const FLAG_ORDER: WatchlistFlag[] = ['red', 'orange', 'yellow', 'green', 'blue'];
 
-function formatVol(vol?: number): string {
-  if (!vol || !Number.isFinite(vol) || vol <= 0) return '--';
-  if (vol >= 1e8) return `${(vol / 1e8).toFixed(2)}亿`;
-  if (vol >= 1e4) return `${(vol / 1e4).toFixed(2)}万`;
-  if (vol >= 1000) return `${(vol / 1000).toFixed(1)}K`;
-  return vol.toFixed(0);
-}
+const formatVol = formatWatchlistVolume;
+
+const COLUMN_LABELS: Record<WatchlistColumnKey, string> = {
+  price: '最新价',
+  change: '涨跌',
+  pct: '涨跌幅%',
+  volume: '成交量',
+  extended: '盘前盘后',
+};
+
+const GROUPING_OPTIONS: Array<{ val: WatchlistGrouping; label: string }> = [
+  { val: 'none', label: '不分组' },
+  { val: 'custom', label: '自定义分组' },
+  { val: 'market', label: '按市场' },
+];
+
+const LABEL_MODE_OPTIONS: Array<{ val: WatchlistLabelMode; label: string }> = [
+  { val: 'smart', label: '智能' },
+  { val: 'symbol', label: '代码' },
+  { val: 'name', label: '名称' },
+];
+
+const signedFixed = (v: number, digits: number) => `${v >= 0 ? '+' : ''}${v.toFixed(digits)}`;
+
+const changeColor = (v: number | null | undefined) =>
+  v == null
+    ? 'var(--text-muted)'
+    : v > 0
+      ? 'var(--up-color)'
+      : v < 0
+        ? 'var(--down-color)'
+        : 'var(--text-secondary)';
 
 type ActiveMenuState =
   | { kind: 'symbol'; x: number; y: number; item: Instrument }
@@ -131,6 +162,7 @@ export const WatchlistSidebar: React.FC = () => {
     renameFolder,
     deleteFolder,
     toggleFolderCollapsed,
+    toggleCollapsedGroup,
     moveFolder,
     moveInstrumentFolder,
     refreshQuotes,
@@ -170,6 +202,7 @@ export const WatchlistSidebar: React.FC = () => {
       renameFolder: s.renameFolder,
       deleteFolder: s.deleteFolder,
       toggleFolderCollapsed: s.toggleFolderCollapsed,
+      toggleCollapsedGroup: s.toggleCollapsedGroup,
       moveFolder: s.moveFolder,
       moveInstrumentFolder: s.moveInstrumentFolder,
       refreshQuotes: s.refreshQuotes,
@@ -368,7 +401,28 @@ export const WatchlistSidebar: React.FC = () => {
     });
   }, [folders, visibleById, watchlistMeta, quotes, sortKey, sortDir]);
 
-  const showChangeCol = Boolean(uiState.watchlistShowChange);
+  const grouping: WatchlistGrouping = uiState.watchlistGrouping ?? 'custom';
+  const columns = useMemo(
+    () => resolveWatchlistColumns(uiState),
+    [uiState.watchlistColumns, uiState.watchlistShowChange],
+  );
+  const showLogo = uiState.watchlistShowLogo !== false;
+
+  // 不分组 / 按市场: every visible item regardless of folder, in list order.
+  const flatItems = useMemo(() => {
+    if (grouping === 'custom') return [];
+    const base = collectionInstruments.filter((item) => visibleById.has(item.id));
+    return sortWatchlist(base, watchlistMeta, quotes, sortKey, sortDir);
+  }, [grouping, collectionInstruments, visibleById, watchlistMeta, quotes, sortKey, sortDir]);
+
+  const marketBuckets = useMemo(
+    () => (grouping === 'market' ? groupWatchlist(flatItems, watchlistMeta, 'market', []) : []),
+    [grouping, flatItems, watchlistMeta],
+  );
+  const collapsedGroupKeys = useMemo(
+    () => new Set(uiState.collapsedGroups ?? []),
+    [uiState.collapsedGroups],
+  );
   const wlFontScale = useMemo(() => {
     const labSize = loadThemeLabState().fonts.uiFontSize;
     const baseSize =
@@ -382,10 +436,10 @@ export const WatchlistSidebar: React.FC = () => {
         Array.from(visibleById.values()),
         watchlistMeta,
         quotes,
-        showChangeCol,
+        columns,
         wlFontScale,
       ),
-    [visibleById, watchlistMeta, quotes, showChangeCol, wlFontScale],
+    [visibleById, watchlistMeta, quotes, columns, wlFontScale],
   );
 
   useEffect(() => {
@@ -776,7 +830,7 @@ export const WatchlistSidebar: React.FC = () => {
         : '';
 
     const flagColor = meta?.flag ? WATCHLIST_FLAG_COLORS[meta.flag]?.color : undefined;
-    const canDrag = sortKey === 'custom';
+    const canDrag = sortKey === 'custom' && grouping === 'custom';
     const labelMode: WatchlistLabelMode = uiState.watchlistLabelMode ?? 'smart';
     const displayLabel = getDisplayLabel(item, labelMode);
     const changeAmt = q ? q.change : 0;
@@ -848,7 +902,7 @@ export const WatchlistSidebar: React.FC = () => {
         )}
 
         <div className="wl-sym-cell">
-          <SymbolIcon instrument={item} size={18} />
+          {showLogo && <SymbolIcon instrument={item} size={18} />}
           {(() => {
             const pair =
               item.market === 'CRYPTO' && displayLabel === item.symbol
@@ -873,20 +927,50 @@ export const WatchlistSidebar: React.FC = () => {
           )}
         </div>
 
-        <div
-          className="wl-num mono wl-col-price"
-          style={{ color: q ? 'var(--text-primary)' : 'var(--text-muted)' }}
-        >
-          {q ? q.price.toFixed(precision) : '--'}
-        </div>
-
-        <div className="wl-num mono wl-col-chg" style={{ color }}>
-          {signedChange}
-        </div>
-
-        <div className="wl-pct mono wl-col-pct" style={{ color }}>
-          {q ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : '--'}
-        </div>
+        {columns.map((key) => {
+          switch (key) {
+            case 'price':
+              return (
+                <div
+                  key={key}
+                  className="wl-num mono wl-col-price"
+                  style={{ color: q ? 'var(--text-primary)' : 'var(--text-muted)' }}
+                >
+                  {q ? q.price.toFixed(precision) : '--'}
+                </div>
+              );
+            case 'change':
+              return (
+                <div key={key} className="wl-num mono wl-col-chg" style={{ color }}>
+                  {signedChange}
+                </div>
+              );
+            case 'pct':
+              return (
+                <div key={key} className="wl-pct mono wl-col-pct" style={{ color }}>
+                  {q ? `${signedFixed(pct, 2)}%` : '--'}
+                </div>
+              );
+            case 'volume':
+              return (
+                <div
+                  key={key}
+                  className="wl-num mono wl-col-volume"
+                  style={{ color: q?.volume ? 'var(--text-secondary)' : 'var(--text-muted)' }}
+                >
+                  {formatWatchlistVolume(q?.volume)}
+                </div>
+              );
+            case 'extended': {
+              const ext = getExtendedChangePercent(item, q);
+              return (
+                <div key={key} className="wl-pct mono wl-col-extended" style={{ color: changeColor(ext) }}>
+                  {ext === null ? '--' : `${signedFixed(ext, 2)}%`}
+                </div>
+              );
+            }
+          }
+        })}
       </div>
     );
   };
@@ -951,7 +1035,7 @@ export const WatchlistSidebar: React.FC = () => {
   return (
     <aside
       ref={sidebarRef}
-      className={`watchlist-sidebar ${uiState.watchlistShowChange ? '' : 'wl-no-chg'}`}
+      className="watchlist-sidebar"
       style={{ width: resizingWidth ?? uiState.watchlistWidth }}
     >
       <div
@@ -1170,14 +1254,57 @@ export const WatchlistSidebar: React.FC = () => {
             </button>
             {settingsMenuOpen && (
               <div className="dropdown-menu align-right wl-settings-menu">
-                <div className="wl-settings-section">名称显示</div>
-                {(
-                  [
-                    { val: 'smart' as WatchlistLabelMode, label: '智能' },
-                    { val: 'name' as WatchlistLabelMode, label: '名称' },
-                    { val: 'symbol' as WatchlistLabelMode, label: '代码' },
-                  ]
-                ).map((opt) => {
+                <div className="wl-settings-section">分组</div>
+                {GROUPING_OPTIONS.map((opt) => {
+                  const selected = grouping === opt.val;
+                  return (
+                    <button
+                      key={opt.val}
+                      className="dropdown-item wl-settings-item"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      onClick={() => updateUiState({ watchlistGrouping: opt.val })}
+                    >
+                      <span className="wl-settings-check">{selected && <Check size={13} />}</span>
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+                <div className="context-menu-sep" />
+                <div className="wl-settings-section">列</div>
+                {(Object.keys(COLUMN_LABELS) as WatchlistColumnKey[]).map((key) => {
+                  const on = columns.includes(key);
+                  return (
+                    <button
+                      key={key}
+                      className="dropdown-item wl-settings-item"
+                      role="menuitemcheckbox"
+                      aria-checked={on}
+                      onClick={() =>
+                        updateUiState({
+                          watchlistColumns: on
+                            ? columns.filter((k) => k !== key)
+                            : [...columns, key],
+                        })
+                      }
+                    >
+                      <span className="wl-settings-check">{on && <Check size={13} />}</span>
+                      <span>{COLUMN_LABELS[key]}</span>
+                    </button>
+                  );
+                })}
+                <div className="context-menu-sep" />
+                <div className="wl-settings-section">商品显示</div>
+                <button
+                  className="dropdown-item wl-settings-item"
+                  role="menuitemcheckbox"
+                  aria-checked={showLogo}
+                  onClick={() => updateUiState({ watchlistShowLogo: !showLogo })}
+                >
+                  <span className="wl-settings-check">{showLogo && <Check size={13} />}</span>
+                  <span>Logo</span>
+                </button>
+                {LABEL_MODE_OPTIONS.map((opt) => {
                   const selected = (uiState.watchlistLabelMode ?? 'smart') === opt.val;
                   return (
                     <button
@@ -1192,17 +1319,6 @@ export const WatchlistSidebar: React.FC = () => {
                     </button>
                   );
                 })}
-                <div className="context-menu-sep" />
-                <div className="wl-settings-section">列</div>
-                <button
-                  className="dropdown-item wl-settings-item"
-                  role="menuitemcheckbox"
-                  aria-checked={showChangeCol}
-                  onClick={() => updateUiState({ watchlistShowChange: !showChangeCol })}
-                >
-                  <span className="wl-settings-check">{showChangeCol && <Check size={13} />}</span>
-                  <span>涨跌额</span>
-                </button>
               </div>
             )}
           </div>
@@ -1260,6 +1376,8 @@ export const WatchlistSidebar: React.FC = () => {
               '--wl-col-price': `${colWidths.price}px`,
               '--wl-col-chg': `${colWidths.change}px`,
               '--wl-col-pct': `${colWidths.pct}px`,
+              '--wl-col-volume': `${colWidths.volume}px`,
+              '--wl-col-extended': `${colWidths.extended}px`,
               '--wl-table-min-w': `${colWidths.tableMinWidth}px`,
             } as React.CSSProperties
           }
@@ -1275,25 +1393,28 @@ export const WatchlistSidebar: React.FC = () => {
                 {renderSortIcon('symbol')}
               </button>
             </div>
-            <div className="wl-col-price wl-head-right">
-              <button
-                className={`wl-sort-btn ${sortKey === 'price' ? 'active' : ''}`}
-                onClick={() => handleSortClick('price')}
-              >
-                <span>最新价</span>
-                {renderSortIcon('price')}
-              </button>
-            </div>
-            <div className="wl-col-chg wl-head-right">涨跌</div>
-            <div className="wl-col-pct wl-head-right">
-              <button
-                className={`wl-sort-btn ${sortKey === 'changePercent' ? 'active' : ''}`}
-                onClick={() => handleSortClick('changePercent')}
-              >
-                <span>涨跌%</span>
-                {renderSortIcon('changePercent')}
-              </button>
-            </div>
+            {columns.map((key) => {
+              const sortable: WatchlistSortKey | null =
+                key === 'price' ? 'price' : key === 'pct' ? 'changePercent' : null;
+              const colClass =
+                key === 'change' ? 'wl-col-chg' : key === 'volume' ? 'wl-col-volume' : key === 'extended' ? 'wl-col-extended' : `wl-col-${key}`;
+              const label = key === 'pct' ? '涨跌%' : key === 'extended' ? '盘前后%' : COLUMN_LABELS[key];
+              return (
+                <div key={key} className={`${colClass} wl-head-right`}>
+                  {sortable ? (
+                    <button
+                      className={`wl-sort-btn ${sortKey === sortable ? 'active' : ''}`}
+                      onClick={() => handleSortClick(sortable)}
+                    >
+                      <span>{label}</span>
+                      {renderSortIcon(sortable)}
+                    </button>
+                  ) : (
+                    label
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           {/* Watchlist Tree Body (Uncategorized + Collapsible Category Folders) */}
@@ -1310,6 +1431,41 @@ export const WatchlistSidebar: React.FC = () => {
             暂无品种
           </div>
         ) : (
+          grouping === 'none' ? (
+            flatItems.length > 0 ? (
+              flatItems.map(renderRow)
+            ) : (
+              <div className="wl-empty">无匹配品种</div>
+            )
+          ) : grouping === 'market' ? (
+            marketBuckets.length > 0 ? (
+              marketBuckets.map((bucket) => {
+                const isCollapsed = !filterActive && collapsedGroupKeys.has(bucket.key);
+                return (
+                  <div key={bucket.key}>
+                    <div
+                      className="wl-folder-row"
+                      onClick={() => toggleCollapsedGroup(bucket.key)}
+                    >
+                      <div className="wl-folder-title">
+                        {isCollapsed ? (
+                          <ChevronRight size={13} color="var(--text-muted)" />
+                        ) : (
+                          <ChevronDown size={13} color="var(--text-muted)" />
+                        )}
+                        <span>{bucket.label}</span>
+                      </div>
+                    </div>
+                    {!isCollapsed && (
+                      <div className="wl-folder-children">{bucket.items.map(renderRow)}</div>
+                    )}
+                  </div>
+                );
+              })
+            ) : (
+              <div className="wl-empty">无匹配品种</div>
+            )
+          ) : (
           <>
             {uncategorizedItems.map(renderRow)}
 
@@ -1456,6 +1612,7 @@ export const WatchlistSidebar: React.FC = () => {
               </div>
             )}
           </>
+          )
         )}
           </div>
         </div>

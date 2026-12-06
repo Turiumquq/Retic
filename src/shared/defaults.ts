@@ -59,7 +59,6 @@ export const APP_FONT_STACK = {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
-  accentPreset: 'graphite',
   density: 'comfortable',
   uiScale: 100,
   colorScheme: 'cn',
@@ -114,10 +113,9 @@ export const DEFAULT_UI_STATE: PersistedUiState = {
   watchlistWidth: 320,
   watchlistTabsCollapsed: false,
   watchlistDetailsCollapsed: false,
-  watchlistViewMode: 'flat',
-  watchlistGroupBy: 'market',
+  watchlistGrouping: 'custom',
   watchlistLabelMode: 'smart',
-  watchlistShowChange: false,
+  watchlistShowLogo: true,
   collapsedGroups: [],
   indicatorsCollapsed: false,
   focusMode: false,

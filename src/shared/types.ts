@@ -176,7 +176,6 @@ export type VolumeDisplayMode = 'sub' | 'overlay';
 
 export type ThemeMode = 'dark' | 'light' | 'system';
 
-export type AccentPreset = 'graphite' | 'blue' | 'amber' | 'emerald';
 
 export type UiDensity = 'comfortable' | 'compact';
 
@@ -186,9 +185,10 @@ export type TimezoneId = 'Asia/Shanghai' | 'America/New_York' | 'UTC';
 
 export type WatchlistFlag = 'red' | 'orange' | 'yellow' | 'green' | 'blue';
 
-export type WatchlistViewMode = 'flat' | 'grouped';
+/** How the watchlist body is grouped: flat, by the user's folders, or by market. */
+export type WatchlistGrouping = 'none' | 'custom' | 'market';
 
-export type WatchlistGroupBy = 'market' | 'custom';
+export type WatchlistColumnKey = 'price' | 'change' | 'pct' | 'volume' | 'extended';
 
 export type WatchlistSortKey = 'custom' | 'symbol' | 'price' | 'changePercent';
 
@@ -226,11 +226,13 @@ export interface PersistedUiState {
   watchlistDetailsCollapsed: boolean;
   /** Optional custom height (px) for the bottom symbol details panel; undefined = auto fit. */
   watchlistDetailsHeight?: number;
-  watchlistViewMode?: WatchlistViewMode;
-  watchlistGroupBy?: WatchlistGroupBy;
+  watchlistGrouping?: WatchlistGrouping;
   watchlistLabelMode?: WatchlistLabelMode;
-  /** Show the absolute change column (涨跌额); off by default to give names room. */
+  /** Numeric columns shown in the watchlist, in display order. */
+  watchlistColumns?: WatchlistColumnKey[];
+  /** Legacy (pre-watchlistColumns): whether the 涨跌 column was on. */
   watchlistShowChange?: boolean;
+  watchlistShowLogo?: boolean;
   collapsedGroups?: string[];
   indicatorsCollapsed?: boolean;
   focusMode: boolean;
@@ -238,7 +240,6 @@ export interface PersistedUiState {
 
 export interface AppSettings {
   theme: ThemeMode;
-  accentPreset: AccentPreset;
   density: UiDensity;
   uiScale: 90 | 100 | 110;
   colorScheme: ColorScheme;
@@ -314,14 +315,66 @@ export interface WorkspaceTab {
   pinned?: boolean;
 }
 
+/** 价格：穿越（需上一笔报价在另一侧）或到达（已满足即触发）。 */
+export type AlertPriceTrigger = 'crossUp' | 'crossDown' | 'cross' | 'gte' | 'lte';
+/** 当日涨跌幅：涨幅 ≥ X%、跌幅 ≥ X%、任一方向 ≥ X%。 */
+export type AlertChangeTrigger = 'up' | 'down' | 'either';
+/** 指定周期 K 线收盘由下向上站上 / 由上向下跌破。 */
+export type AlertCloseTrigger = 'above' | 'below';
+
+export type AlertCondition =
+  | { kind: 'price'; trigger: AlertPriceTrigger; price: number }
+  | { kind: 'change'; trigger: AlertChangeTrigger; percent: number }
+  | { kind: 'close'; trigger: AlertCloseTrigger; price: number; timeframe: Timeframe };
+
+export type AlertFrequency = 'once' | 'every';
+
+/** Extra "且" conditions: states that must hold when the main condition fires. */
+export type AlertFilter =
+  | { kind: 'price'; op: 'gte' | 'lte'; price: number }
+  | { kind: 'change'; trigger: AlertChangeTrigger; percent: number };
+
+/** How a firing is announced. */
+export interface AlertNotify {
+  toast: boolean;
+  system: boolean;
+  sound: boolean;
+}
+
 export interface PriceAlert {
   id: string;
   instrument: Instrument;
-  price: number;
-  /** 'up': fires once the price reaches `price` from below; 'down': from above. */
-  direction: 'up' | 'down';
+  condition: AlertCondition;
+  frequency: AlertFrequency;
+  /** Minimum gap between two firings of an 'every' alert. */
+  cooldownMs: number;
   createdAt: number;
+  /** 'once' alerts: when it fired (the alert is then finished). */
   triggeredAt?: number;
+  /** Last firing, for cooldown and display. */
+  lastTriggeredAt?: number;
+  /** Level conditions (gte / lte / change) re-arm only after the condition stops holding. */
+  armed?: boolean;
+  /** 'close' alerts: open time of the last closed bar already evaluated. */
+  lastBarTime?: number;
+  filters?: AlertFilter[];
+  /** After this time the alert no longer fires. */
+  expiresAt?: number;
+  /** Custom text for the toast / notification; empty means the condition text. */
+  message?: string;
+  notify?: AlertNotify;
+}
+
+/** Fields the alert editor sets; the rest is runtime state. */
+export interface AlertDraft {
+  instrument: Instrument;
+  condition: AlertCondition;
+  frequency: AlertFrequency;
+  cooldownMs: number;
+  filters?: AlertFilter[];
+  expiresAt?: number;
+  message?: string;
+  notify?: AlertNotify;
 }
 
 export interface PersistedState {

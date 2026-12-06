@@ -62,17 +62,19 @@ export function clearKlineSnapshotsForTest(): void {
 }
 
 const EMPTY_INIT_RETRY_DELAYS_MS = [1200, 2200, 3500, 5000] as const;
+const EMPTY_INIT_RETRY_MAX_MS = 15_000;
 
 /**
- * Returns the backoff delay (ms) before retrying an empty initial kline load,
- * or null once retries are exhausted or when empty results are expected
- * (local CSV or filtered US trading session).
+ * Returns the backoff delay (ms) before retrying a failed or empty initial
+ * kline load. Remote sources keep retrying (capped at 15s) while the loading
+ * bar stays up; null only when empty results are expected (local CSV or a
+ * filtered US trading session).
  */
 export function resolveEmptyInitRetryDelayMs(
   attempt: number,
   options: { isLocal: boolean; hasSessionFilter: boolean },
 ): number | null {
   if (options.isLocal || options.hasSessionFilter) return null;
-  if (attempt < 0 || attempt >= EMPTY_INIT_RETRY_DELAYS_MS.length) return null;
-  return EMPTY_INIT_RETRY_DELAYS_MS[attempt];
+  if (attempt < 0) return EMPTY_INIT_RETRY_DELAYS_MS[0];
+  return EMPTY_INIT_RETRY_DELAYS_MS[attempt] ?? EMPTY_INIT_RETRY_MAX_MS;
 }

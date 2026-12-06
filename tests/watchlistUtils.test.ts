@@ -10,6 +10,8 @@ import { buildWatchlistFromInstruments } from '../src/shared/defaults.js';
 import {
   addInstrumentToCollection,
   computeWatchlistColumnWidths,
+  getExtendedChangePercent,
+  resolveWatchlistColumns,
   filterWatchlist,
   getEffectivePrecision,
   getUncategorizedInstruments,
@@ -265,8 +267,8 @@ describe('Watchlist Utilities', () => {
   });
 
   it('expands numeric column widths for long quotes so numbers never truncate', () => {
-    const base = computeWatchlistColumnWidths(ITEMS, {}, QUOTES, false);
-    const withChange = computeWatchlistColumnWidths(ITEMS, {}, QUOTES, true);
+    const base = computeWatchlistColumnWidths(ITEMS, {}, QUOTES, ['price', 'pct']);
+    const withChange = computeWatchlistColumnWidths(ITEMS, {}, QUOTES, ['price', 'change', 'pct']);
     assert.ok(withChange.tableMinWidth > base.tableMinWidth);
 
     const tinyCrypto: Instrument = {
@@ -294,7 +296,7 @@ describe('Watchlist Utilities', () => {
       [...ITEMS, tinyCrypto],
       {},
       wideQuotes,
-      true,
+      ['price', 'change', 'pct'],
     );
     assert.ok(expanded.price > withChange.price);
     assert.ok(expanded.change > withChange.change);
@@ -304,10 +306,49 @@ describe('Watchlist Utilities', () => {
       [...ITEMS, tinyCrypto],
       {},
       wideQuotes,
-      true,
+      ['price', 'change', 'pct'],
       14 / 12,
     );
     assert.ok(enlarged.price > expanded.price);
     assert.ok(enlarged.pct > expanded.pct);
+  });
+
+  it('adds volume and extended-hours columns to the table width only when shown', () => {
+    const base = computeWatchlistColumnWidths(ITEMS, {}, QUOTES, ['price', 'pct']);
+    const more = computeWatchlistColumnWidths(ITEMS, {}, QUOTES, [
+      'price',
+      'pct',
+      'volume',
+      'extended',
+    ]);
+    assert.equal(more.tableMinWidth, base.tableMinWidth + more.volume + more.extended + 12);
+  });
+
+  it('keeps the legacy 涨跌 toggle when no column list is saved', () => {
+    assert.deepEqual(resolveWatchlistColumns({}), ['price', 'pct']);
+    assert.deepEqual(resolveWatchlistColumns({ watchlistShowChange: true }), [
+      'price',
+      'change',
+      'pct',
+    ]);
+    assert.deepEqual(
+      resolveWatchlistColumns({ watchlistColumns: ['extended', 'price'], watchlistShowChange: true }),
+      ['price', 'extended'],
+    );
+  });
+
+  it('reads the extended-hours change only for US quotes that have one', () => {
+    const us = ITEMS.find((i) => i.market === 'US')!;
+    const q = QUOTES[us.id];
+    assert.equal(getExtendedChangePercent(us, q), null);
+    assert.equal(
+      getExtendedChangePercent(us, {
+        ...q,
+        extendedQuote: { session: 'pre', price: 10, change: 0.1, changePercent: 1.01, updatedAt: 1 },
+      } as Quote),
+      1.01,
+    );
+    const nonUs = ITEMS.find((i) => i.market !== 'US')!;
+    assert.equal(getExtendedChangePercent(nonUs, QUOTES[nonUs.id]), null);
   });
 });

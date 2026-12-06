@@ -14,6 +14,17 @@ import {
   type FibLevelItem,
   type SelectedDrawingSnapshot,
 } from '../engine/drawingConfig.js';
+import { SelectBox } from './SelectBox.js';
+
+const FIB_VALUE_OPTIONS = [
+  { value: 'ratio' as const, label: '0.618' },
+  { value: 'percent' as const, label: '61.8%' },
+];
+
+const FIB_LABEL_OPTIONS = [
+  { value: 'left' as const, label: '左侧' },
+  { value: 'right' as const, label: '右侧' },
+];
 
 interface DrawingSettingsModalProps {
   snapshot: SelectedDrawingSnapshot;
@@ -397,28 +408,26 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
           <div className="dm-row">
             <span className="dm-row-label">数值</span>
             <div className="dm-row-controls">
-              {segment(
-                [
-                  { value: 'ratio' as const, label: '0.618' },
-                  { value: 'percent' as const, label: '61.8%' },
-                ],
-                draftConfig.fibPercentMode ?? 'ratio',
-                (v) => patchConfig({ fibPercentMode: v }),
-              )}
+              <SelectBox
+                className="dm-select"
+                options={FIB_VALUE_OPTIONS}
+                value={draftConfig.fibPercentMode ?? 'ratio'}
+                onChange={(v) => patchConfig({ fibPercentMode: v })}
+                ariaLabel="数值"
+              />
             </div>
           </div>
 
           <div className="dm-row">
             <span className="dm-row-label">标签</span>
             <div className="dm-row-controls">
-              {segment(
-                [
-                  { value: 'left' as const, label: '左侧' },
-                  { value: 'right' as const, label: '右侧' },
-                ],
-                draftConfig.fibLabelAlign ?? 'left',
-                (v) => patchConfig({ fibLabelAlign: v }),
-              )}
+              <SelectBox
+                className="dm-select"
+                options={FIB_LABEL_OPTIONS}
+                value={draftConfig.fibLabelAlign ?? 'left'}
+                onChange={(v) => patchConfig({ fibLabelAlign: v })}
+                ariaLabel="标签"
+              />
             </div>
           </div>
         </>

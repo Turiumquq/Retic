@@ -1046,7 +1046,7 @@ export const LeftDrawingBar: React.FC = () => {
       {/* Lock All Drawings */}
       <div className="rail-slot">
         <button
-          className={`rail-btn ${drawingsLocked ? 'warn-active' : ''}`}
+          className={`rail-btn ${drawingsLocked ? 'active' : ''}`}
           onClick={() => {
             setOpenFlyout(null);
             toggleDrawingsLocked();
@@ -1060,7 +1060,7 @@ export const LeftDrawingBar: React.FC = () => {
       {/* Show / Hide All Drawings */}
       <div className="rail-slot">
         <button
-          className={`rail-btn ${!drawingsVisible ? 'warn-active' : ''}`}
+          className={`rail-btn ${!drawingsVisible ? 'active' : ''}`}
           onClick={() => {
             setOpenFlyout(null);
             toggleDrawingsVisible();

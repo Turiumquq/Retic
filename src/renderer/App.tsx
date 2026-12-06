@@ -11,6 +11,7 @@ import { IndicatorModal } from './components/IndicatorModal.js';
 import { IndicatorParamsModal } from './components/IndicatorParamsModal.js';
 import { ScriptEditorDrawer } from './components/ScriptEditorDrawer.js';
 import { SettingsModal } from './components/SettingsModal.js';
+import { AlertEditorModal } from './components/AlertEditorModal.js';
 import { QuickTimeframeModal } from './components/QuickTimeframeModal.js';
 import { ThemeLabPanel } from './components/ThemeLabPanel.js';
 import { FundamentalsDrawer } from './components/fundamentals/FundamentalsDrawer.js';
@@ -55,6 +56,19 @@ export const App: React.FC = () => {
     void initApp();
   }, [initApp]);
 
+  // Close-confirm alerts poll K lines; quote alerts also poll here when the watchlist
+  // refresh is off (focus mode hides the sidebar, or refresh set to manual).
+  useEffect(() => {
+    const tick = () => {
+      const s = useAppStore.getState();
+      if (!s.initialized || s.alerts.length === 0) return;
+      const watchlistPolling = !s.uiState.focusMode && s.settings.quoteRefreshMs > 0;
+      void s.pollAlerts(!watchlistPolling);
+    };
+    const timer = setInterval(tick, 15_000);
+    return () => clearInterval(timer);
+  }, []);
+
   useEffect(() => {
     const onBeforeUnload = () => flushPendingPersist();
     window.addEventListener('beforeunload', onBeforeUnload);
@@ -96,13 +110,11 @@ export const App: React.FC = () => {
   // Sync appearance tokens onto <html> dataset
   useEffect(() => {
     const ds = document.documentElement.dataset;
-    ds.accent = settings.accentPreset || 'graphite';
     ds.density = settings.density || 'comfortable';
     ds.scale = String(settings.uiScale || 100);
     ds.colorScheme = settings.colorScheme || 'cn';
     ds.motion = settings.animationsEnabled === false ? 'reduced' : 'full';
   }, [
-    settings.accentPreset,
     settings.density,
     settings.uiScale,
     settings.colorScheme,
@@ -312,6 +324,7 @@ export const App: React.FC = () => {
       <IndicatorModal />
       <IndicatorParamsModal />
       <SettingsModal />
+      <AlertEditorModal />
       <FundamentalsDrawer />
       <ThemeLabPanel />
       <QuickTimeframeModal seed={quickTfSeed} onClose={() => setQuickTfSeed(null)} />

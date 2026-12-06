@@ -14,6 +14,12 @@ import type { Candle, CustomScript } from '../../shared/types.js';
 import { executeScript } from '../engine/scriptEngine.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore.js';
+import { SelectBox } from './SelectBox.js';
+
+const PANE_TYPE_OPTIONS = [
+  { value: 'overlay' as const, label: '主图叠加' },
+  { value: 'sub' as const, label: '独立副图' },
+];
 
 const neutralDarkOverride = EditorView.theme(
   {
@@ -51,14 +57,14 @@ const neutralLightOverride = EditorView.theme(
     },
     '.cm-gutters': {
       backgroundColor: '#f7f8fa',
-      color: '#8b919e',
+      color: '#909193',
       borderRight: '1px solid #e4e6eb',
     },
     '.cm-activeLine': {
-      backgroundColor: 'rgba(15, 23, 42, 0.035)',
+      backgroundColor: 'rgba(23, 24, 26, 0.035)',
     },
     '.cm-activeLineGutter': {
-      backgroundColor: 'rgba(15, 23, 42, 0.06)',
+      backgroundColor: 'rgba(23, 24, 26, 0.06)',
       color: '#141518',
     },
   },
@@ -225,28 +231,16 @@ export const ScriptEditorDrawer: React.FC = () => {
                 style={{ width: 170, padding: '3px 8px', fontSize: 'var(--ui-font-sm)' }}
                 placeholder="指标名称"
               />
-              <div style={{ display: 'flex', gap: 4 }}>
-                <button
-                  className={`pill-btn ${draftPaneType === 'overlay' ? 'active' : ''}`}
-                  style={{ padding: '2px 8px', fontSize: 'var(--ui-font-xs)' }}
-                  onClick={() => {
-                    setDraftPaneType('overlay');
-                    setDirty(true);
-                  }}
-                >
-                  主图叠加
-                </button>
-                <button
-                  className={`pill-btn ${draftPaneType === 'sub' ? 'active' : ''}`}
-                  style={{ padding: '2px 8px', fontSize: 'var(--ui-font-xs)' }}
-                  onClick={() => {
-                    setDraftPaneType('sub');
-                    setDirty(true);
-                  }}
-                >
-                  独立副图
-                </button>
-              </div>
+              <SelectBox
+                className="script-pane-select"
+                options={PANE_TYPE_OPTIONS}
+                value={draftPaneType}
+                onChange={(v) => {
+                  setDraftPaneType(v);
+                  setDirty(true);
+                }}
+                ariaLabel="显示位置"
+              />
             </>
           )}
         </div>

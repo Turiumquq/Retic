@@ -8,7 +8,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
-  AccentPreset,
   CandleStyle,
   ColorScheme,
   DataSourceHealth,
@@ -19,6 +18,7 @@ import { DEFAULT_SETTINGS } from '../../shared/defaults.js';
 import { useShallow } from 'zustand/react/shallow';
 import { type SettingsTab, useAppStore } from '../store/useAppStore.js';
 import { useBackdropDismiss } from '../utils/useDismiss.js';
+import { SelectBox } from './SelectBox.js';
 import { getMarketUpDownColors } from '../engine/klineAdapter.js';
 import {
   commitThemeLabState,
@@ -44,13 +44,6 @@ import {
   SettingsInteractionIcon,
   SettingsShortcutsIcon,
 } from './SettingsNavIcons.js';
-
-const ACCENT_OPTIONS: Array<{ value: AccentPreset; label: string; color: string }> = [
-  { value: 'graphite', label: '石墨', color: '#a1a1aa' },
-  { value: 'blue', label: '蓝', color: '#2962ff' },
-  { value: 'amber', label: '金', color: '#e0a629' },
-  { value: 'emerald', label: '青', color: '#14b8a6' },
-];
 
 const COLOR_SCHEME_OPTIONS: Array<{ value: ColorScheme; label: string }> = [
   { value: 'cn', label: '红涨绿跌' },
@@ -121,33 +114,6 @@ const ToggleSwitch: React.FC<{
     onClick={() => onChange(!checked)}
   />
 );
-
-function InlineSegment<T extends string | number>({
-  options,
-  value,
-  onChange,
-  mono = false,
-}: {
-  options: Array<{ value: T; label: string }>;
-  value: T;
-  onChange: (val: T) => void;
-  mono?: boolean;
-}) {
-  return (
-    <div className="segment-inline">
-      {options.map((opt) => (
-        <button
-          key={String(opt.value)}
-          type="button"
-          className={`segment-inline-btn ${mono ? 'mono' : ''} ${value === opt.value ? 'active' : ''}`}
-          onClick={() => onChange(opt.value)}
-        >
-          {opt.label}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 /** A titled group of rows: small title, hairline rule, optional action on the right. */
 const SettingsSection: React.FC<{
@@ -519,7 +485,7 @@ export const SettingsModal: React.FC = () => {
               <>
                 <SettingsSection title="主题与配色">
                   <SettingRow label="界面主题">
-                    <InlineSegment
+                    <SelectBox
                       options={[
                         { value: 'dark' as ThemeMode, label: '深色' },
                         { value: 'light' as ThemeMode, label: '浅色' },
@@ -529,29 +495,14 @@ export const SettingsModal: React.FC = () => {
                       onChange={(theme) => updateSettings({ theme })}
                     />
                   </SettingRow>
-                  <SettingRow label="界面强调色">
-                    <div className="accent-swatch-row">
-                      {ACCENT_OPTIONS.map((a) => (
-                        <button
-                          key={a.value}
-                          type="button"
-                          className={`accent-dot-btn ${settings.accentPreset === a.value ? 'active' : ''}`}
-                          onClick={() => updateSettings({ accentPreset: a.value })}
-                        >
-                          <span className="accent-dot" style={{ background: a.color }} />
-                          <span>{a.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </SettingRow>
                   <SettingRow label="涨跌颜色习惯" sub="K 线单独改过的颜色不随此切换">
-                    <InlineSegment
+                    <SelectBox
                       options={COLOR_SCHEME_OPTIONS}
                       value={settings.colorScheme}
                       onChange={(colorScheme) => updateSettings({ colorScheme })}
                     />
                   </SettingRow>
-                  <SettingRow label="实时调色盘" sub="细调全部界面、图表配色与字体 · Ctrl+Shift+P">
+                  <SettingRow label="实时调色盘" sub="Ctrl+Shift+P">
                     <button
                       type="button"
                       className="pill-btn"
@@ -567,7 +518,7 @@ export const SettingsModal: React.FC = () => {
 
                 <SettingsSection title="字体与缩放">
                   <SettingRow label="界面字号缩放">
-                    <InlineSegment
+                    <SelectBox
                       mono
                       options={[
                         { value: 90, label: '90%' },
@@ -582,7 +533,7 @@ export const SettingsModal: React.FC = () => {
 
                 <SettingsSection title="界面密度与动效">
                   <SettingRow label="列表行距密度">
-                    <InlineSegment
+                    <SelectBox
                       options={[
                         { value: 'comfortable', label: '标准' },
                         { value: 'compact', label: '紧凑' },
@@ -619,7 +570,7 @@ export const SettingsModal: React.FC = () => {
                   }
                 >
                   <SettingRow label="K 线样式">
-                    <InlineSegment<CandleStyle>
+                    <SelectBox<CandleStyle>
                       options={[
                         { value: 'candle_solid', label: '实心' },
                         { value: 'candle_up_stroke', label: '阳空阴实' },
@@ -714,7 +665,7 @@ export const SettingsModal: React.FC = () => {
                     />
                   </SettingRow>
                   <SettingRow label="网格线型">
-                    <InlineSegment
+                    <SelectBox
                       options={[
                         { value: 'solid', label: '实线' },
                         { value: 'dashed', label: '虚线' },
@@ -734,7 +685,7 @@ export const SettingsModal: React.FC = () => {
                     />
                   </SettingRow>
                   <SettingRow label="十字光标线型">
-                    <InlineSegment
+                    <SelectBox
                       options={[
                         { value: 'dashed', label: '虚线' },
                         { value: 'solid', label: '实线' },
@@ -744,7 +695,7 @@ export const SettingsModal: React.FC = () => {
                     />
                   </SettingRow>
                   <SettingRow label="价格坐标轴位置">
-                    <InlineSegment
+                    <SelectBox
                       options={[
                         { value: 'right', label: '右侧' },
                         { value: 'left', label: '左侧' },
@@ -754,7 +705,7 @@ export const SettingsModal: React.FC = () => {
                     />
                   </SettingRow>
                   <SettingRow label="右侧未来空间留白">
-                    <InlineSegment
+                    <SelectBox
                       mono
                       options={[
                         { value: 24, label: '24px' },
@@ -778,7 +729,7 @@ export const SettingsModal: React.FC = () => {
                     <>
                       <SettingRow label="最新价线颜色">
                         <div className="set-color-field">
-                          <InlineSegment
+                          <SelectBox
                             options={[
                               { value: 'follow' as const, label: '跟随涨跌' },
                               { value: 'custom' as const, label: '自定义' },
@@ -858,7 +809,7 @@ export const SettingsModal: React.FC = () => {
             {settingsTab === 'behavior' && (
               <>
                 <SettingsSection title="画线默认样式">
-                  <SettingRow label="默认画线颜色">
+                  <SettingRow label="颜色">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
                       {DRAWING_COLORS.map((hex) => (
                         <button
@@ -872,8 +823,8 @@ export const SettingsModal: React.FC = () => {
                       ))}
                     </div>
                   </SettingRow>
-                  <SettingRow label="默认线宽">
-                    <InlineSegment
+                  <SettingRow label="线宽">
+                    <SelectBox
                       mono
                       options={[
                         { value: 1, label: '1px' },
@@ -889,7 +840,7 @@ export const SettingsModal: React.FC = () => {
 
                 <SettingsSection title="时区与交易时段">
                   <SettingRow label="图表与底栏时区">
-                    <InlineSegment
+                    <SelectBox
                       options={[
                         { value: 'Asia/Shanghai' as TimezoneId, label: '北京 UTC+8' },
                         { value: 'America/New_York' as TimezoneId, label: '美东' },
@@ -909,7 +860,7 @@ export const SettingsModal: React.FC = () => {
 
                 <SettingsSection title="行情刷新">
                   <SettingRow label="自选行情刷新间隔">
-                    <InlineSegment
+                    <SelectBox
                       options={[
                         { value: 2000, label: '2s' },
                         { value: 5000, label: '5s' },
@@ -935,7 +886,7 @@ export const SettingsModal: React.FC = () => {
               <>
                 <SettingsSection title="行情通道">
                   <SettingRow label="加密货币主数据源" sub="不可用时自动切换备源">
-                    <InlineSegment
+                    <SelectBox
                       options={[
                         { value: 'binance', label: 'Binance Vision' },
                         { value: 'gate', label: 'Gate.io' },
@@ -1130,7 +1081,7 @@ export const SettingsModal: React.FC = () => {
                       </SettingRow>
                       <SettingRow
                         label="启用 WSS 加密"
-                        sub="需在 FutuOpenD 开启 WebSocket 端口（默认 33333）"
+                        sub="需在 FutuOpenD 开启 WebSocket 端口"
                       >
                         <ToggleSwitch
                           checked={settings.futuUseSsl}
@@ -1143,7 +1094,7 @@ export const SettingsModal: React.FC = () => {
 
                 <SettingsSection title="复权与涨跌口径">
                   <SettingRow label="股票默认复权">
-                    <InlineSegment
+                    <SelectBox
                       options={[
                         { value: 1 as const, label: '前复权' },
                         { value: 0 as const, label: '不复权' },
@@ -1154,7 +1105,7 @@ export const SettingsModal: React.FC = () => {
                     />
                   </SettingRow>
                   <SettingRow label="加密货币涨跌幅起算">
-                    <InlineSegment
+                    <SelectBox
                       options={[
                         { value: 'utc0', label: 'UTC 0 点' },
                         { value: 'rolling24h', label: '24 小时滚动' },
