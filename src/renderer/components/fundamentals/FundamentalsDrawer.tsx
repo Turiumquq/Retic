@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import {
   formatCompactPeriodLabel,
   formatMoney,
+  withRecentPeriods,
 } from '../../../shared/fundamentalsUtils.js';
 import { useAppStore } from '../../store/useAppStore.js';
 import { useBackdropDismiss } from '../../utils/useDismiss.js';
@@ -68,7 +69,7 @@ export const FundamentalsDrawer: React.FC = () => {
     void loadCompanyFundamentals(activeInst);
   }, [open, activeInst, loadCompanyFundamentals]);
 
-  const data = entry?.data;
+  const data = withRecentPeriods(entry?.data);
   const fastFade = useSessionFastFade(activeInst.id, Boolean(data), open);
 
   useEffect(() => {

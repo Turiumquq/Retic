@@ -264,6 +264,11 @@ export interface AppSettings {
   customTimeframes: Timeframe[];
   quoteRefreshMs: number;
   priceFlashEnabled: boolean;
+  /** 公司事件标识（总开关 + 分类）。 */
+  eventMarks: boolean;
+  eventEarnings: boolean;
+  eventSplits: boolean;
+  eventNextEarnings: boolean;
   timezone: TimezoneId;
   drawingColor: string;
   drawingLineWidth: number;
@@ -522,6 +527,7 @@ export interface TradingAPI {
     instrument: Instrument,
     forceRefresh?: boolean,
   ) => Promise<CompanyFundamentalsResult>;
+  getCorporateEvents: (instrument: Instrument) => Promise<CorporateEvents>;
   listSystemFonts?: () => Promise<SystemFontInfo[]>;
 }
 
@@ -537,6 +543,8 @@ export interface FinancialPeriod {
   netProfitYoY?: number;
   netMargin?: number;
   eps?: number;
+  /** Actual disclosure date (A 股 / 美股); not available for 港股. */
+  noticeDate?: string;
 }
 
 export interface SegmentSlice {
@@ -617,9 +625,9 @@ export interface CompanyFundamentals {
     marketCap?: number;
     marketCapCurrency?: string;
   };
-  periods: FinancialPeriod[]; // 单季/默认按时间升序，最多 12 期
-  cumulativePeriods?: FinancialPeriod[]; // 累计（时间升序，最多 12 期）
-  annualPeriods?: FinancialPeriod[]; // 年度（时间升序，最多 12 期）
+  periods: FinancialPeriod[]; // 单季/默认按时间升序，完整历史
+  cumulativePeriods?: FinancialPeriod[]; // 累计（时间升序，完整历史）
+  annualPeriods?: FinancialPeriod[]; // 年度（时间升序，完整历史）
   segments: {
     reportName: string;
     regionReportName?: string;
@@ -636,3 +644,30 @@ export interface CompanyFundamentals {
 export type CompanyFundamentalsResult =
   | CompanyFundamentals
   | { unsupported: true; reason: string };
+
+/** A published earnings report, placed on its disclosure date. */
+export interface EarningsEvent {
+  date: string;
+  reportDate: string;
+  label: string;
+  revenue?: number;
+  revenueYoY?: number;
+  netProfit?: number;
+  netProfitYoY?: number;
+}
+
+/** Share-count change: split, reverse split (合股) or A 股 送转. */
+export interface SplitEvent {
+  date: string;
+  kind: 'split' | 'reverse' | 'bonus';
+  /** Shares after per share before (4 = 1 拆 4, 0.1 = 10 合 1). */
+  ratio: number;
+  text: string;
+}
+
+export interface CorporateEvents {
+  currency: string;
+  earnings: EarningsEvent[];
+  splits: SplitEvent[];
+  next?: { date: string; label?: string };
+}

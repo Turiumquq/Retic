@@ -1,8 +1,34 @@
 import type {
+  CompanyFundamentals,
   DividendRecord,
   FinancialPeriod,
   SegmentSlice,
 } from './types.js';
+
+/** 面板/抽屉只展示最近的若干期；图表指标用完整历史。 */
+export const DISPLAY_PERIOD_LIMIT = 12;
+
+const recentCache = new WeakMap<CompanyFundamentals, CompanyFundamentals>();
+
+/** Same object with every period list trimmed to the latest `limit` entries (cached per input). */
+export function withRecentPeriods(
+  data: CompanyFundamentals | undefined,
+  limit = DISPLAY_PERIOD_LIMIT,
+): CompanyFundamentals | undefined {
+  if (!data) return data;
+  const cached = limit === DISPLAY_PERIOD_LIMIT ? recentCache.get(data) : undefined;
+  if (cached) return cached;
+  const trim = <T,>(list: T[] | undefined): T[] | undefined =>
+    list && list.length > limit ? list.slice(list.length - limit) : list;
+  const trimmed: CompanyFundamentals = {
+    ...data,
+    periods: trim(data.periods) ?? [],
+    cumulativePeriods: trim(data.cumulativePeriods),
+    annualPeriods: trim(data.annualPeriods),
+  };
+  if (limit === DISPLAY_PERIOD_LIMIT) recentCache.set(data, trimmed);
+  return trimmed;
+}
 
 export interface TreemapItem {
   id: string;

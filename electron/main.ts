@@ -26,6 +26,7 @@ import { launchMt5Terminal } from './data/mt5Terminal.js';
 import { parseCsvKlines } from './data/localCsv.js';
 import { LogoCache } from './data/logos.js';
 import { fetchCompanyFundamentals, FundamentalsCache } from './data/fundamentals.js';
+import { fetchCorporateEvents } from './data/corporateEvents.js';
 
 // Node's fetch drops idle sockets after 4s, so every chart switch paid a fresh
 // TLS handshake (~1s). Quote polling every few seconds keeps these warm.
@@ -50,6 +51,10 @@ app.setPath('crashDumps', path.join(portableUserDataDir, 'crashes'));
 app.setPath('logs', path.join(portableUserDataDir, 'logs'));
 // Keep minidumps locally (never uploaded) so a crash after sleep leaves evidence.
 crashReporter.start({ uploadToServer: false });
+// Chromium's native occlusion tracking marks the window hidden when the lid
+// closes / the screen turns off and on Modern Standby laptops sometimes never
+// marks it visible again, leaving a white window until restart.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 let mainWindow: BrowserWindow | null = null;
 let store: LocalStore;
@@ -169,6 +174,10 @@ function createWindow(initialTheme: 'dark' | 'light'): void {
   mainWindow.webContents.on('before-input-event', (_event, input) => {
     if (input.type === 'keyDown' && (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i'))) {
       mainWindow?.webContents.toggleDevTools();
+    }
+    // Manual way out of a blank window without restarting the app.
+    if (input.type === 'keyDown' && input.key === 'F5' && !input.control && !input.alt) {
+      mainWindow?.webContents.reload();
     }
   });
 
@@ -379,6 +388,10 @@ function registerIpcHandlers(): void {
       });
     },
   );
+
+  ipcMain.handle('company:events', async (_event, instrument: Instrument) => {
+    return await fetchCorporateEvents(instrument, fundamentalsCache);
+  });
 
   ipcMain.handle('market:health', async () => {
     return await dataManager.testConnectivity();

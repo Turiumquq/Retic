@@ -145,3 +145,27 @@ export const UndoIcon = makeIcon(27, (
 export const RedoIcon = makeIcon(27, (
   <path d="M18 6l4 4-4 4M22 10H11.5a5.5 5.5 0 0 0 0 11H16" />
 ));
+
+// ---- 16px · 24 格：带文字的顶栏按钮（指标 / 警报 / 回放） ----
+
+export const IndicatorIcon = makeIcon(24, (
+  <>
+    <path d="M13 4.5h-.5c-1.9 0-2.9 1.1-3.3 3L7.3 17c-.4 1.9-1.4 3-3.3 3" />
+    <path d="M7 10h5M14 11l5.5 7M19.5 11 14 18" />
+  </>
+));
+
+export const AlertIcon = makeIcon(24, (
+  <>
+    <path d="M4.5 17.5c1.5-1 2.5-2.6 2.5-5V11a5 5 0 0 1 10 0v1.5c0 2.4 1 4 2.5 5Z" />
+    <path d="M10 20.5a2 2 0 0 0 4 0" />
+    <circle cx="12" cy="4" r="1.6" fill="currentColor" stroke="none" />
+  </>
+));
+
+export const ReplayIcon = makeIcon(24, (
+  <>
+    <path d="M11.5 7.5 5 12l6.5 4.5Z" fill="currentColor" />
+    <path d="M19.5 7.5 13 12l6.5 4.5Z" />
+  </>
+));

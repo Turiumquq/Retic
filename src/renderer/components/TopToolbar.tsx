@@ -24,6 +24,9 @@ import {
   SidebarIcon,
   SunIcon,
   UndoIcon,
+  AlertIcon,
+  IndicatorIcon,
+  ReplayIcon,
 } from './ToolbarIcons.js';
 import { AlertsMenu } from './AlertsMenu.js';
 import {
@@ -448,7 +451,8 @@ export const TopToolbar: React.FC = () => {
           className="tb-btn tb-btn-soft"
           onClick={() => setIndicatorModalOpen(true)}
         >
-          <span>ƒx 指标</span>
+          <IndicatorIcon />
+          指标
         </button>
 
         <AlertsMenu instrument={inst} />
@@ -459,6 +463,7 @@ export const TopToolbar: React.FC = () => {
             className={`tb-btn tb-btn-soft ${replayActive ? 'active' : ''}`}
             onClick={() => setReplaySlotId(replayActive ? null : activeSlot.slotId)}
           >
+            <ReplayIcon />
             回放
           </button>
         )}

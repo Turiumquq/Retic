@@ -5,6 +5,7 @@ import {
   aggregateDividendsByYear,
   formatCompactPeriodLabel,
   formatMoney,
+  withRecentPeriods,
 } from '../../../shared/fundamentalsUtils.js';
 import { formatProfileCategories } from '../../../shared/symbolIdentity.js';
 import { useAppStore } from '../../store/useAppStore.js';
@@ -49,7 +50,7 @@ export const CompanySidebarPanel: React.FC = () => {
     void loadCompanyFundamentals(activeInst);
   }, [activeInst, loadCompanyFundamentals]);
 
-  const data = entry?.data;
+  const data = withRecentPeriods(entry?.data);
   const unitMode: 'cn' | 'intl' = activeInst.market === 'US' ? 'intl' : 'cn';
   const fastFade = useSessionFastFade(activeInst.id, Boolean(data), true);
 

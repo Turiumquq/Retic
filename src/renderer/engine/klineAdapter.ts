@@ -798,6 +798,43 @@ export function applyYAxisScaleMode(chart: Chart, mode: YAxisScaleMode): void {
   }
 }
 
+const HIDDEN_INDICATOR_RANGE_PATCHED = Symbol.for('antitrade.yAxisSkipsHiddenIndicators');
+
+/**
+ * klinecharts' Y-axis auto range counts every indicator on the pane, including
+ * hidden ones, so a hidden long-period MA far from the visible bars squashes the
+ * candles. Patch the shared Y-axis base class once so range calculation only
+ * sees visible indicators (precision / tick formatting are untouched).
+ */
+export function ensureYAxisSkipsHiddenIndicators(chart: Chart): void {
+  const axis = chart.getYAxes({ paneId: 'candle_pane' })[0] as object | undefined;
+  if (!axis) return;
+  let proto: object | null = Object.getPrototypeOf(axis);
+  while (proto && !Object.prototype.hasOwnProperty.call(proto, 'createRangeImp')) {
+    proto = Object.getPrototypeOf(proto);
+  }
+  if (!proto) return;
+  const target = proto as Record<PropertyKey, unknown> & {
+    createRangeImp: (this: object) => unknown;
+  };
+  if (target[HIDDEN_INDICATOR_RANGE_PATCHED]) return;
+  const original = target.createRangeImp;
+  target.createRangeImp = function (this: object) {
+    const self = this as { _getIndicatorsByYAxisIds?: () => Array<{ visible?: boolean }> };
+    const getAll = self._getIndicatorsByYAxisIds;
+    if (typeof getAll !== 'function') return original.call(this);
+    const hadOwn = Object.prototype.hasOwnProperty.call(self, '_getIndicatorsByYAxisIds');
+    self._getIndicatorsByYAxisIds = () => getAll.call(self).filter((ind) => ind.visible !== false);
+    try {
+      return original.call(this);
+    } finally {
+      if (hadOwn) self._getIndicatorsByYAxisIds = getAll;
+      else delete self._getIndicatorsByYAxisIds;
+    }
+  };
+  target[HIDDEN_INDICATOR_RANGE_PATCHED] = true;
+}
+
 export const DEFAULT_CANDLE_Y_AXIS_GAP = { top: 0.2, bottom: 0.1 } as const;
 export const OVERLAY_VOLUME_CANDLE_Y_AXIS_GAP = { top: 0.16, bottom: 0.32 } as const;
 export const VOL_OVERLAY_INDICATOR_NAME = 'ANTITRADE_VOL_OVERLAY';
@@ -2471,7 +2508,101 @@ function ensureFundamentalIndicatorRegistered(): string {
         drawZeroLine();
       }
 
-      if (entry.displayStyle === 'bar' && computed.blocks.length > 0) {
+      const stepBlocks =
+        entry.displayStyle === 'step'
+          ? computed.blocks.filter((b) => !b.isEvent && b.endIdx < dataList.length)
+          : [];
+      if (stepBlocks.length > 0) {
+        // Step line: each report holds its value from its period end to the next
+        // one; a diamond marks every report with value / change / period above it.
+        const pts = stepBlocks.map((b) => ({
+          x: xAxis.convertToPixel(b.endIdx),
+          y: yAxis.convertToPixel(b.value),
+          blk: b,
+        }));
+        const endX = xAxis.convertToPixel(dataList.length - 1) + barSpace.halfBar;
+        const left = bounding.left;
+        const right = bounding.left + bounding.width;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.strokeStyle = entry.color;
+        ctx.lineWidth = Math.max(1.5, entry.lineWidth);
+        ctx.lineJoin = 'miter';
+        if (entry.lineStyle === 'dashed') ctx.setLineDash([5, 4]);
+        pts.forEach((p, k) => {
+          const sx = Math.round(p.x) + 0.5;
+          if (k === 0) ctx.moveTo(sx, p.y);
+          else ctx.lineTo(sx, p.y);
+          const nx = k + 1 < pts.length ? Math.round(pts[k + 1].x) + 0.5 : endX;
+          ctx.lineTo(nx, p.y);
+        });
+        ctx.stroke();
+        ctx.restore();
+
+        const textMain = isDark ? 'rgba(236, 236, 237, 0.92)' : 'rgba(20, 21, 24, 0.9)';
+        const textSub = isDark ? 'rgba(156, 156, 160, 0.9)' : 'rgba(90, 96, 109, 0.9)';
+        const LINE_H = 14;
+        const showLabels = bounding.height >= 90;
+        const fmtValue = (v: number) =>
+          formatFundamentalLegendValue(v, entry.meta.formatKind, computed.currency, entry.unitMode, entry.meta.signed);
+        const showChange = entry.meta.formatKind === 'money' || entry.meta.formatKind === 'eps';
+        let lastLabelRight = -Infinity;
+
+        pts.forEach((p, k) => {
+          if (p.x < left - 80 || p.x > right + 80) return;
+          const cx = Math.round(p.x) + 0.5;
+          const cy = Math.round(p.y) + 0.5;
+          // Halo + diamond
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(Math.PI / 4);
+          ctx.fillStyle = hexToRgba(entry.color, isDark ? 0.28 : 0.2);
+          ctx.fillRect(-7, -7, 14, 14);
+          ctx.fillStyle = entry.color;
+          ctx.fillRect(-4, -4, 8, 8);
+          ctx.restore();
+
+          if (!showLabels) return;
+          const prev = k > 0 ? pts[k - 1].blk.value : null;
+          const lines: Array<{ text: string; main: boolean }> = [{ text: fmtValue(p.blk.value), main: true }];
+          if (showChange && prev !== null && prev !== 0) {
+            const pct = ((p.blk.value - prev) / Math.abs(prev)) * 100;
+            lines.push({ text: `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`, main: false });
+          }
+          lines.push({ text: p.blk.label, main: false });
+
+          // The label sits right of the diamond, over (or under) its own flat
+          // segment: the line never passes through that box.
+          const segEnd = k + 1 < pts.length ? pts[k + 1].x : right;
+          const lx = Math.max(cx + 9, lastLabelRight + 8);
+          const maxW = Math.min(segEnd, right) - 6 - lx;
+          const top = bounding.top + 20;
+          const bottom = bounding.top + bounding.height - 2;
+          const roomAbove = cy - 6 - top;
+          const roomBelow = bottom - (cy + 6);
+          const fit = (n: number) => n * LINE_H <= Math.max(roomAbove, roomBelow);
+          while (lines.length > 1 && !fit(lines.length)) lines.splice(lines.length - 1, 1);
+          if (!fit(lines.length)) return;
+          const measure = (l: { text: string; main: boolean }) => {
+            ctx.font = l.main ? `600 11px ${APP_FONT_STACK.num}` : `11px ${APP_FONT_STACK.num}`;
+            return ctx.measureText(l.text).width;
+          };
+          while (lines.length > 0 && Math.max(...lines.map(measure)) > maxW) lines.splice(lines.length - 1, 1);
+          if (lines.length === 0) return;
+          const blockH = lines.length * LINE_H;
+          const startY = blockH <= roomAbove ? cy - 6 - blockH : cy + 6;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          let w = 0;
+          lines.forEach((l, i) => {
+            w = Math.max(w, measure(l));
+            ctx.fillStyle = l.main ? textMain : textSub;
+            ctx.fillText(l.text, lx, startY + i * LINE_H + 1);
+          });
+          lastLabelRight = lx + w;
+        });
+      } else if (entry.displayStyle === 'bar' && computed.blocks.length > 0) {
         const baseY = yAxis.convertToPixel(0);
         const boundBottom = bounding.top + bounding.height;
 

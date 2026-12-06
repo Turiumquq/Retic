@@ -69,6 +69,7 @@ const FUND_PERIOD_OPTIONS = (['FQ', 'FY', 'YTD'] as FundamentalPeriodMode[]).map
 }));
 
 const FUND_DISPLAY_OPTIONS: Array<{ value: FundamentalDisplayStyle; label: string }> = [
+  { value: 'step', label: '阶梯' },
   { value: 'bar', label: '柱状' },
   { value: 'line', label: '折线' },
 ];
@@ -475,6 +476,7 @@ export const IndicatorParamsModal: React.FC = () => {
         params: {
           periodMode: fundPeriodMode,
           displayStyle: fundDisplayStyle,
+          ...styleSetFlag,
         },
         lineStyles: nextStyles,
       });
@@ -486,12 +488,15 @@ export const IndicatorParamsModal: React.FC = () => {
     }
   };
 
+  const styleSetFlag: Record<string, number> = indicator.params?.displayStyleSet ? { displayStyleSet: 1 } : {};
+
   const handleFundPeriodModeChange = (mode: FundamentalPeriodMode) => {
     setFundPeriodMode(mode);
     updateIndicatorConfig(slot.slotId, indicator.instanceId, {
       params: {
         periodMode: mode,
         displayStyle: fundDisplayStyle,
+        ...styleSetFlag,
       },
       lineStyles: lineStyles.length > 0 ? lineStyles : undefined,
     });
@@ -503,6 +508,7 @@ export const IndicatorParamsModal: React.FC = () => {
       params: {
         periodMode: fundPeriodMode,
         displayStyle: style,
+        displayStyleSet: 1,
       },
       lineStyles: lineStyles.length > 0 ? lineStyles : undefined,
     });

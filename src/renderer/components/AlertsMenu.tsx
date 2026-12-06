@@ -6,6 +6,7 @@ import { alertStatus, describeAlert, isAlertLive } from '../../shared/alertEngin
 import { useAppStore } from '../store/useAppStore.js';
 import { getEffectivePrecision } from '../utils/watchlistUtils.js';
 import { useDismiss } from '../utils/useDismiss.js';
+import { AlertIcon } from './ToolbarIcons.js';
 
 interface Props {
   instrument: Instrument;
@@ -49,6 +50,7 @@ export const AlertsMenu: React.FC<Props> = ({ instrument }) => {
         className={`tb-btn tb-btn-soft ${open ? 'active' : ''}`}
         onClick={() => setOpen(!open)}
       >
+        <AlertIcon />
         警报
       </button>
 

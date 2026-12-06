@@ -21,7 +21,7 @@ import { fetchEmJsonWithRetry, toFiniteNumber } from './eastmoney.js';
 const DATACENTER_BASE = 'https://datacenter.eastmoney.com/securities/api/data/v1/get';
 const DATACENTER_WEB_BASE = 'https://datacenter-web.eastmoney.com/api/data/v1/get';
 export const FUNDAMENTALS_TTL_MS = 12 * 60 * 60 * 1000;
-export const FUNDAMENTALS_SCHEMA_VERSION = 3;
+export const FUNDAMENTALS_SCHEMA_VERSION = 4;
 
 interface EastmoneyDatacenterResponse {
   success?: boolean;
@@ -154,7 +154,7 @@ function buildDatacenterUrl(
   return `${DATACENTER_BASE}?${params.toString()}`;
 }
 
-async function fetchDatacenterRows(
+export async function fetchDatacenterRows(
   reportName: string,
   secucode: string,
   sortColumns: string,
@@ -226,6 +226,7 @@ export function parseCnFinancialRows(rows: Array<Record<string, unknown>>): {
       netProfitYoY: optionalFinite(row.PARENTNETPROFITTZ),
       netMargin,
       eps: optionalFinite(row.EPSJB),
+      noticeDate: toIsoDate(row.NOTICE_DATE) ?? undefined,
     };
 
     allCum.push(period);
@@ -239,9 +240,9 @@ export function parseCnFinancialRows(rows: Array<Record<string, unknown>>): {
 
   return {
     currency,
-    periods: computeSingleQuarterPeriods(allCum, 12),
-    cumulativePeriods: allCum.slice(-12),
-    annualPeriods: annual.slice(-12),
+    periods: computeSingleQuarterPeriods(allCum, Infinity),
+    cumulativePeriods: allCum,
+    annualPeriods: annual,
   };
 }
 
@@ -315,9 +316,9 @@ export function parseHkFinancialRows(rows: Array<Record<string, unknown>>): {
 
   return {
     currency,
-    periods: computeSingleQuarterPeriods(allCum, 12),
-    cumulativePeriods: allCum.slice(-12),
-    annualPeriods: annual.slice(-12),
+    periods: computeSingleQuarterPeriods(allCum, Infinity),
+    cumulativePeriods: allCum,
+    annualPeriods: annual,
     snapshot,
   };
 }
@@ -366,6 +367,7 @@ export function parseUsFinancialRows(rows: Array<Record<string, unknown>>): {
       netMargin:
         computeRatioMargin(netProfit, revenue) ?? optionalFinite(row.NET_PROFIT_RATIO),
       eps: optionalFinite(row.BASIC_EPS),
+      noticeDate: toIsoDate(row.NOTICE_DATE) ?? undefined,
     };
 
     if (isSingle && !singleMap.has(reportDate)) {
@@ -378,7 +380,7 @@ export function parseUsFinancialRows(rows: Array<Record<string, unknown>>): {
   }
 
   const sortAsc = (list: FinancialPeriod[]) =>
-    list.sort((a, b) => a.reportDate.localeCompare(b.reportDate)).slice(-12);
+    list.sort((a, b) => a.reportDate.localeCompare(b.reportDate));
 
   const single = sortAsc(Array.from(singleMap.values()));
   const cumulative = sortAsc(Array.from(cumMap.values()));
@@ -722,7 +724,8 @@ export class FundamentalsCache {
   private loaded = false;
 
   constructor(userDataDir: string) {
-    this.filePath = path.join(userDataDir, 'fundamentals-cache.json');
+    // v2: periods are no longer capped at 12; older cache files hold truncated history.
+    this.filePath = path.join(userDataDir, 'fundamentals-cache-v2.json');
   }
 
   private ensureLoaded(): void {
@@ -1212,7 +1215,7 @@ const NASDAQ_HEADERS = {
   Referer: 'https://www.nasdaq.com/',
 };
 
-async function fetchNasdaqJson(url: string): Promise<Record<string, unknown> | null> {
+export async function fetchNasdaqJson(url: string): Promise<Record<string, unknown> | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const res = await fetch(url, {
@@ -1376,7 +1379,7 @@ export async function fetchCompanyFundamentals(
       predictRes,
       profitFcRes,
     ] = await Promise.allSettled([
-      fetchDatacenterRows('RPT_F10_FINANCE_MAINFINADATA', secucode, 'REPORT_DATE', 24),
+      fetchDatacenterRows('RPT_F10_FINANCE_MAINFINADATA', secucode, 'REPORT_DATE', 120),
       fetchDatacenterRows('RPT_F10_FN_MAINOP', secucode, 'REPORT_DATE', 60),
       fetchDatacenterRows('RPT_SHAREBONUS_DET', secucode, 'EX_DIVIDEND_DATE', 25),
       fetchDatacenterRows('RPT_VALUEANALYSIS_DET', secucode, 'TRADE_DATE', 1),
@@ -1444,7 +1447,7 @@ export async function fetchCompanyFundamentals(
     };
   } else if (instrument.market === 'HK') {
     const [finRes, prodRes, regRes, divRes, profRes] = await Promise.allSettled([
-      fetchDatacenterRows('RPT_HKF10_FN_MAININDICATOR', secucode, 'REPORT_DATE', 24),
+      fetchDatacenterRows('RPT_HKF10_FN_MAININDICATOR', secucode, 'REPORT_DATE', 120),
       fetchDatacenterRows('RPT_HKF10_INFO_PRODUCTSTRUCTURE', secucode, 'REPORT_DATE', 30),
       fetchDatacenterRows('RPT_HKF10_INFO_REGIONSTRUCTURE', secucode, 'REPORT_DATE', 30),
       fetchDatacenterRows('RPT_HKF10_INFO_DIVIDEND', secucode, 'EX_DIVIDEND_DATE', 25),
@@ -1506,7 +1509,7 @@ export async function fetchCompanyFundamentals(
         : `${usSuffix === 'N' ? '106' : usSuffix === 'A' ? '107' : '105'}.${usCode.toUpperCase()}`;
     const [finRes, prodRes, regRes, divRes, valRes, profRes, nqFcRes, nqDateRes, usSectorRes] =
       await Promise.allSettled([
-        fetchDatacenterRows('RPT_USF10_FN_GMAININDICATOR', secucode, 'REPORT_DATE', 40),
+        fetchDatacenterRows('RPT_USF10_FN_GMAININDICATOR', secucode, 'REPORT_DATE', 200),
         fetchDatacenterRows('RPT_USF10_INFO_PRODUCTSTRUCTURE', secucode, 'REPORT_DATE', 30),
         fetchDatacenterRows('RPT_USF10_INFO_REGIONSTRUCTURE', secucode, 'REPORT_DATE', 30),
         fetchDatacenterRows('RPT_USF10_INFO_DIVIDEND', secucode, 'EX_DIVIDEND_DATE', 30),

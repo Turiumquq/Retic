@@ -11,7 +11,7 @@ import type {
 } from '../../shared/types.js';
 
 export type FundamentalPeriodMode = 'FQ' | 'FY' | 'YTD';
-export type FundamentalDisplayStyle = 'bar' | 'line';
+export type FundamentalDisplayStyle = 'bar' | 'line' | 'step';
 export type FundamentalCategory = 'income' | 'profitability' | 'valuation';
 export type FundamentalFormatKind = 'money' | 'percent' | 'eps' | 'ratio' | 'dividend';
 
@@ -52,7 +52,7 @@ export const FUNDAMENTAL_INDICATORS: FundamentalIndicatorMeta[] = [
     signed: false,
     supportsPeriodMode: true,
     defaultPeriodMode: 'FQ',
-    defaultDisplayStyle: 'bar',
+    defaultDisplayStyle: 'step',
     defaultColor: '#2962ff',
   },
   {
@@ -65,7 +65,7 @@ export const FUNDAMENTAL_INDICATORS: FundamentalIndicatorMeta[] = [
     signed: true,
     supportsPeriodMode: true,
     defaultPeriodMode: 'FQ',
-    defaultDisplayStyle: 'bar',
+    defaultDisplayStyle: 'step',
     defaultColor: '#00b578',
   },
   {
@@ -78,7 +78,7 @@ export const FUNDAMENTAL_INDICATORS: FundamentalIndicatorMeta[] = [
     signed: true,
     supportsPeriodMode: true,
     defaultPeriodMode: 'FQ',
-    defaultDisplayStyle: 'bar',
+    defaultDisplayStyle: 'step',
     defaultColor: '#06b6d4',
   },
   {
@@ -91,7 +91,7 @@ export const FUNDAMENTAL_INDICATORS: FundamentalIndicatorMeta[] = [
     signed: true,
     supportsPeriodMode: true,
     defaultPeriodMode: 'FQ',
-    defaultDisplayStyle: 'bar',
+    defaultDisplayStyle: 'step',
     defaultColor: '#f59e0b',
   },
   {
@@ -194,7 +194,12 @@ export function resolveFundamentalDisplayStyle(
   inst: Pick<IndicatorInstance, 'params'>,
 ): FundamentalDisplayStyle {
   const raw = inst.params?.displayStyle;
-  if (raw === 'bar' || raw === 'line') {
+  // Panes created before the step style existed saved 'bar' as their default;
+  // only a style the user picked (displayStyleSet) is kept.
+  if (raw === 'bar' && meta.defaultDisplayStyle === 'step' && !inst.params?.displayStyleSet) {
+    return 'step';
+  }
+  if (raw === 'bar' || raw === 'line' || raw === 'step') {
     return raw;
   }
   return meta.defaultDisplayStyle;

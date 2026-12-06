@@ -10349,3 +10349,129 @@ body.tl-picking-active .theme-lab-panel button * {
 .alert-modal-and .tf-menu-del-btn {
   opacity: 1;
 }
+
+/* Corporate event marks (财报 / 拆股 / 下次财报) above the time axis */
+:root {
+  --event-earnings: #4a7cf0;
+  --event-split: #e0962b;
+}
+
+.event-marks {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  gap: 2px;
+  cursor: default;
+}
+
+.event-mark {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 600;
+  color: var(--event-earnings);
+  background: var(--bg-surface);
+  border: 1.5px solid currentColor;
+}
+
+.event-mark.split {
+  color: var(--event-split);
+}
+
+.event-mark.future {
+  border-style: dashed;
+}
+
+.event-marks:hover .event-mark {
+  background: color-mix(in srgb, currentColor 12%, var(--bg-surface));
+}
+
+.event-card {
+  position: absolute;
+  z-index: 20;
+  transform: translateY(-100%);
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-popover, 0 6px 20px rgba(0, 0, 0, 0.18));
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.event-card-block + .event-card-block {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.event-card-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 6px;
+}
+
+.event-card-unit {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.event-card-grid {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  column-gap: 12px;
+  row-gap: 2px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.event-card-val {
+  text-align: right;
+  color: var(--text-primary);
+}
+
+.event-card-grid > span {
+  white-space: nowrap;
+}
+
+.event-card-val.wide {
+  grid-column: span 2;
+}
+
+.event-card-yoy {
+  min-width: 56px;
+  text-align: right;
+}
+
+.event-card-yoy.up {
+  color: var(--up-color);
+}
+
+.event-card-yoy.down {
+  color: var(--down-color);
+}
+
+.event-card-text {
+  margin-top: 4px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.event-card-more {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}

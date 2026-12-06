@@ -107,6 +107,7 @@ const api: TradingAPI = {
   importScriptsJson: () => ipcRenderer.invoke('scripts:import-json'),
   getCompanyFundamentals: (instrument: Instrument, forceRefresh?: boolean) =>
     ipcRenderer.invoke('company:fundamentals', instrument, forceRefresh),
+  getCorporateEvents: (instrument: Instrument) => ipcRenderer.invoke('company:events', instrument),
   listSystemFonts: () => ipcRenderer.invoke('system:list-fonts'),
 };
 

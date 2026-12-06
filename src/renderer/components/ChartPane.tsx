@@ -73,6 +73,7 @@ import {
   buildChartStyles,
   captureSubPaneHeights,
   cleanupChartCustomRuntimes,
+  ensureYAxisSkipsHiddenIndicators,
   exportChartDrawings,
   fitFixedSessionAreaViewport,
   getAreaChartVwapAtIndex,
@@ -133,6 +134,7 @@ import { DrawingFloatingBar } from './DrawingFloatingBar.js';
 import { FeedStatusDot } from './FeedStatusDot.js';
 import { ChartLoadingBar, useLoadingBarPhase } from './ChartLoadingBar.js';
 import { ContextMenu, type ContextMenuNode } from './ContextMenu.js';
+import { ChartEventMarks } from './ChartEventMarks.js';
 import { DrawingSettingsModal } from './DrawingSettingsModal.js';
 
 interface ChartPaneProps {
@@ -564,6 +566,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     if (!chart) return;
     chart.setLayoutOptions({ barSpaceLimit: { min: 1, max: 600 } }); // lowered by the single-day area fit
     chart.getDom()?.classList.add('chart-kline-root');
+    ensureYAxisSkipsHiddenIndicators(chart);
     chartRef.current = chart;
     setChartInstance(chart);
     const detachAxisWheelFix = attachAxisWheelZoomFix(el, chart, syncYAxisAutoState);
@@ -2434,6 +2437,15 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               );
             });
           })()}
+
+        {chartRef.current && (
+          <ChartEventMarks
+            chart={chartRef.current}
+            instrument={slot.instrument}
+            timeframe={slot.timeframe}
+            rev={viewRev * 100000 + dataRev}
+          />
+        )}
 
         {replay?.phase === 'select' && replayHoverX !== null && (
           <div className="replay-cursor-line" style={{ left: replayHoverX }} />

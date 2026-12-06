@@ -790,6 +790,34 @@ export const SettingsModal: React.FC = () => {
                       </div>
                     </SettingRow>
                   )}
+                  <SettingRow label="公司事件">
+                    <ToggleSwitch
+                      checked={settings.eventMarks !== false}
+                      onChange={(eventMarks) => updateSettings({ eventMarks })}
+                    />
+                  </SettingRow>
+                  {settings.eventMarks !== false && (
+                    <>
+                      <SettingRow label="财报">
+                        <ToggleSwitch
+                          checked={settings.eventEarnings !== false}
+                          onChange={(eventEarnings) => updateSettings({ eventEarnings })}
+                        />
+                      </SettingRow>
+                      <SettingRow label="拆股 / 送转 / 合股">
+                        <ToggleSwitch
+                          checked={settings.eventSplits !== false}
+                          onChange={(eventSplits) => updateSettings({ eventSplits })}
+                        />
+                      </SettingRow>
+                      <SettingRow label="下次财报">
+                        <ToggleSwitch
+                          checked={settings.eventNextEarnings !== false}
+                          onChange={(eventNextEarnings) => updateSettings({ eventNextEarnings })}
+                        />
+                      </SettingRow>
+                    </>
+                  )}
                   <SettingRow label="画布居中水印">
                     <ToggleSwitch
                       checked={settings.showWatermark}
