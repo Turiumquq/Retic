@@ -423,12 +423,20 @@ export interface DetachedWindowState {
   bounds?: WindowBounds;
 }
 
-/** A tab dragged between windows (carried in the drag data). */
-export interface TabTransfer {
+/** The main process asks the window under the pointer whether a dragged tab lands on its tab bar. */
+export interface TabDropRequest {
   tab: WorkspaceTab;
-  sourceWindowId: string;
-  /** Tabs the source window had when the drag started. */
-  sourceTabCount: number;
+  /** Pointer position in this window's CSS pixels. */
+  x: number;
+  y: number;
+}
+
+export type TabDropAnswer = 'accepted' | 'outside';
+
+/** Where the pointer holds a dragged window, in its CSS pixels. */
+export interface DragGrabOffset {
+  x: number;
+  y: number;
 }
 
 export interface KlineRequestParams {
@@ -524,9 +532,22 @@ export interface TradingAPI {
   windowId?: string;
   /** Opens `tab` in a new window under the cursor; false if nothing was opened. */
   detachTab?: (tab: WorkspaceTab, opts?: { atCursor?: boolean }) => Promise<boolean>;
-  /** This window took a tab from `sourceWindowId`; the source drops it. */
-  notifyTabMoved?: (tabId: string, sourceWindowId: string) => Promise<void>;
-  onTabRemoved?: (callback: (tabId: string) => void) => () => void;
+  /**
+   * A tab dragged off the tab bar: opens it in a new window that follows the
+   * pointer until `endWindowDrag`. False if no window was opened.
+   */
+  tearOffTab?: (tab: WorkspaceTab, grab: DragGrabOffset) => Promise<boolean>;
+  /** This window's only tab is dragged: the whole window follows the pointer. */
+  startWindowDrag?: (tab: WorkspaceTab, grab: DragGrabOffset) => Promise<void>;
+  /** Pointer released: the dragged window merges into the tab bar under it, or stays where it is. */
+  endWindowDrag?: () => Promise<'merged' | 'placed' | 'none'>;
+  /**
+   * This window is following the pointer: it watches for the button release
+   * too, since the release lands on it if the source window lost the pointer.
+   */
+  onWindowDragState?: (callback: (dragging: boolean) => void) => () => void;
+  /** Answers whether a tab dragged from another window lands on this window's tab bar. */
+  onTabDrop?: (handler: (request: TabDropRequest) => TabDropAnswer) => () => void;
   onSharedStateChanged?: (callback: (patch: Partial<PersistedState>) => void) => () => void;
   setWindowTheme: (resolvedTheme: 'dark' | 'light') => Promise<void>;
   minimizeWindow: () => Promise<void>;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Pin,
@@ -7,20 +7,34 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { TabAddIcon, TabCloseIcon, TabListIcon, TabPinIcon } from './TabBarIcons.js';
+import { TabAddIcon, TabCloseIcon, TabPinIcon } from './TabBarIcons.js';
 import { formatTimeframeLabel } from '../../shared/timeframeUtils.js';
 import {
   getTabDisplayInfo,
   getVisibleSlotCount,
 } from '../../shared/tabUtils.js';
-import type { TabTransfer, WorkspaceTab } from '../../shared/types.js';
-import { MAIN_WINDOW_ID, TAB_TRANSFER_MIME } from '../../shared/multiWindow.js';
+import type { TabDropAnswer, TabDropRequest, WorkspaceTab } from '../../shared/types.js';
 import { useShallow } from 'zustand/react/shallow';
-import { currentWindowId, useAppStore } from '../store/useAppStore.js';
-import { getEffectivePrecision } from '../utils/watchlistUtils.js';
+import { isMainWindow, useAppStore } from '../store/useAppStore.js';
 import { ContextMenu, type ContextMenuNode } from './ContextMenu.js';
 import { SymbolIcon } from './SymbolIcon.js';
-import { useDismiss } from '../utils/useDismiss.js';
+
+/** How far the pointer may stray above or below the tab bar before a tab tears off. */
+const TEAR_OFF_SLACK_PX = 24;
+/** Pointer travel before a press on a tab becomes a drag. */
+const DRAG_START_PX = 5;
+
+interface TabPointerDrag {
+  pointerId: number;
+  tabId: string;
+  startX: number;
+  startY: number;
+  /** pending: not moved far enough yet; reorder: within the bar; window: a window follows the pointer; idle: nothing more to do. */
+  mode: 'pending' | 'reorder' | 'window' | 'idle';
+  /** Pointer offset inside the pressed tab. */
+  grabX: number;
+  grabY: number;
+}
 
 function getTimeframeLabel(tf: string): string {
   return formatTimeframeLabel(tf);
@@ -32,7 +46,6 @@ export const TabBar: React.FC = () => {
     activeTabId,
     closedTabs,
     quotes,
-    watchlistMeta,
     uiState,
     setActiveTab,
     createTab,
@@ -44,7 +57,7 @@ export const TabBar: React.FC = () => {
     togglePinTab,
     reorderTabs,
     moveTabToNewWindow,
-    receiveTransferredTab,
+    removeTransferredTab,
     setSearchOpen,
   } = useAppStore(
     useShallow((s) => ({
@@ -52,7 +65,6 @@ export const TabBar: React.FC = () => {
       activeTabId: s.activeTabId,
       closedTabs: s.closedTabs,
       quotes: s.quotes,
-      watchlistMeta: s.watchlistMeta,
       uiState: s.uiState,
       setActiveTab: s.setActiveTab,
       createTab: s.createTab,
@@ -64,57 +76,181 @@ export const TabBar: React.FC = () => {
       togglePinTab: s.togglePinTab,
       reorderTabs: s.reorderTabs,
       moveTabToNewWindow: s.moveTabToNewWindow,
-      receiveTransferredTab: s.receiveTransferredTab,
+      removeTransferredTab: s.removeTransferredTab,
       setSearchOpen: s.setSearchOpen,
     })),
   );
 
   const stripRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-  const overviewAnchorRef = useRef<HTMLDivElement | null>(null);
-  const overviewInputRef = useRef<HTMLInputElement | null>(null);
-
-  const [listOpen, setListOpen] = useState(false);
-  useDismiss(listOpen, overviewAnchorRef, () => setListOpen(false));
-  const [listAlignRight, setListAlignRight] = useState(false);
-  const [listQuery, setListQuery] = useState('');
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
     tabId: string;
   } | null>(null);
-  const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
-  const [dragOver, setDragOver] = useState<{
-    id: string;
-    pos: 'before' | 'after';
-  } | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
 
   const labelMode = uiState.watchlistLabelMode ?? 'smart';
 
-  /** A tab from another window is being dragged over this one. */
-  const isForeignTabDrag = (e: React.DragEvent) =>
-    !draggedTabId && Array.from(e.dataTransfer.types).includes(TAB_TRANSFER_MIME);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<TabPointerDrag | null>(null);
 
-  /** Takes a tab dropped in from another window; the source window then drops it. */
-  const acceptForeignTab = (
-    e: React.DragEvent,
-    targetId?: string,
-    pos?: 'before' | 'after',
-  ): boolean => {
-    let transfer: TabTransfer;
-    try {
-      transfer = JSON.parse(e.dataTransfer.getData(TAB_TRANSFER_MIME)) as TabTransfer;
-    } catch {
-      return false;
-    }
-    if (!transfer?.tab || transfer.sourceWindowId === currentWindowId()) return false;
-    // The main window always keeps at least one tab.
-    if (transfer.sourceWindowId === MAIN_WINDOW_ID && transfer.sourceTabCount <= 1) return false;
-    receiveTransferredTab(transfer.tab, targetId, pos);
-    void window.tradingAPI?.notifyTabMoved?.(transfer.tab.id, transfer.sourceWindowId);
-    return true;
+  /**
+   * Tab dragging, browser style: within the bar the tab reorders live; dragged
+   * off it, the tab opens in a new window that follows the pointer (a window's
+   * only tab moves the whole window); released over a tab bar, it joins it.
+   * The bar holds pointer capture, so moves keep arriving outside the window.
+   */
+  const beginTabPointer = (e: React.PointerEvent<HTMLDivElement>, tabId: string) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('.browser-tab-close')) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    dragRef.current = {
+      pointerId: e.pointerId,
+      tabId,
+      startX: e.clientX,
+      startY: e.clientY,
+      mode: 'pending',
+      grabX: e.clientX - rect.left,
+      grabY: e.clientY - rect.top,
+    };
+
+    const bar = barRef.current;
+    const onMove = (ev: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || ev.pointerId !== d.pointerId || !bar) return;
+      // Button no longer held (the release happened where we could not see it).
+      if (d.mode !== 'pending' && ev.buttons === 0) {
+        finish(ev);
+        return;
+      }
+      if (d.mode === 'window' || d.mode === 'idle') return;
+      if (d.mode === 'pending') {
+        if (Math.hypot(ev.clientX - d.startX, ev.clientY - d.startY) < DRAG_START_PX) return;
+        d.mode = 'reorder';
+        bar.setPointerCapture(d.pointerId);
+        useAppStore.getState().setActiveTab(d.tabId);
+      }
+      const barRect = bar.getBoundingClientRect();
+      const offBar =
+        ev.clientY < barRect.top - TEAR_OFF_SLACK_PX ||
+        ev.clientY > barRect.bottom + TEAR_OFF_SLACK_PX ||
+        ev.clientX < 0 ||
+        ev.clientX > window.innerWidth;
+      if (offBar) {
+        startWindowDrag(d, ev);
+        return;
+      }
+      reorderUnderPointer(d.tabId, ev.clientX);
+    };
+    const finish = (ev: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || ev.pointerId !== d.pointerId) return;
+      // Moving the window under the pointer can drop capture while the button is
+      // still held; the drag goes on until the release.
+      if (ev.type === 'lostpointercapture' && d.mode === 'window') return;
+      dragRef.current = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      bar?.removeEventListener('lostpointercapture', finish);
+      if (bar?.hasPointerCapture(d.pointerId)) bar.releasePointerCapture(d.pointerId);
+      if (d.mode === 'window') void window.tradingAPI?.endWindowDrag?.();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    bar?.addEventListener('lostpointercapture', finish);
   };
+
+  /** Moves the dragged tab past a neighbour once the pointer crosses that neighbour's middle. */
+  const reorderUnderPointer = (draggedId: string, clientX: number) => {
+    const list = useAppStore.getState().tabs;
+    const from = list.findIndex((t) => t.id === draggedId);
+    if (from === -1) return;
+    for (let i = 0; i < list.length; i++) {
+      if (i === from) continue;
+      const r = tabRefs.current.get(list[i].id)?.getBoundingClientRect();
+      if (!r || clientX < r.left || clientX >= r.right) continue;
+      const mid = r.left + r.width / 2;
+      if (i < from && clientX < mid) reorderTabs(draggedId, list[i].id, 'before');
+      else if (i > from && clientX > mid) reorderTabs(draggedId, list[i].id, 'after');
+      return;
+    }
+  };
+
+  /** The pointer left the bar: tear the tab off, or move this window if it is the only tab. */
+  const startWindowDrag = (d: TabPointerDrag, ev: PointerEvent) => {
+    const api = window.tradingAPI;
+    const state = useAppStore.getState();
+    const tab = state.tabs.find((t) => t.id === d.tabId);
+    d.mode = 'idle';
+    if (!api || !tab) return;
+    if (state.tabs.length > 1 && api.tearOffTab) {
+      // In the new window the tab is the first one, at the strip's left edge.
+      const strip = stripRef.current?.getBoundingClientRect();
+      const barTop = barRef.current?.getBoundingClientRect().top ?? 0;
+      const grab = { x: (strip?.left ?? 0) + d.grabX, y: d.grabY + (strip?.top ?? 0) - barTop };
+      d.mode = 'window';
+      void api.tearOffTab(tab, grab).then((opened) => {
+        if (opened) removeTransferredTab(tab.id);
+        else if (dragRef.current === d) d.mode = 'idle';
+      });
+    } else if (!isMainWindow() && api.startWindowDrag) {
+      d.mode = 'window';
+      void api.startWindowDrag(tab, { x: ev.clientX, y: ev.clientY });
+    }
+  };
+
+  // While this window follows the pointer, a release over it ends the drag.
+  useEffect(() => {
+    const api = window.tradingAPI;
+    let off: (() => void) | null = null;
+    const stop = () => {
+      off?.();
+      off = null;
+    };
+    const unsubscribe = api?.onWindowDragState?.((dragging) => {
+      stop();
+      if (!dragging) return;
+      const onMouse = (e: MouseEvent) => {
+        if (e.type === 'mouseup' || e.buttons === 0) {
+          stop();
+          void api.endWindowDrag?.();
+        }
+      };
+      window.addEventListener('mouseup', onMouse, true);
+      window.addEventListener('mousemove', onMouse, true);
+      off = () => {
+        window.removeEventListener('mouseup', onMouse, true);
+        window.removeEventListener('mousemove', onMouse, true);
+      };
+    });
+    return () => {
+      stop();
+      unsubscribe?.();
+    };
+  }, []);
+
+  // A dragged window was released over this window: take its tab if the
+  // pointer is on the tab bar.
+  useEffect(() => {
+    return window.tradingAPI?.onTabDrop?.((req: TabDropRequest): TabDropAnswer => {
+      const bar = barRef.current?.getBoundingClientRect();
+      if (!bar || req.y < bar.top || req.y > bar.bottom + TEAR_OFF_SLACK_PX) return 'outside';
+      let targetId: string | undefined;
+      let pos: 'before' | 'after' = 'after';
+      for (const [id, el] of tabRefs.current) {
+        const r = el.getBoundingClientRect();
+        if (req.x >= r.left && req.x < r.right) {
+          targetId = id;
+          pos = req.x - r.left < r.width / 2 ? 'before' : 'after';
+          break;
+        }
+      }
+      useAppStore.getState().receiveTransferredTab(req.tab, targetId, pos);
+      return 'accepted';
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -135,26 +271,6 @@ export const TabBar: React.FC = () => {
     const el = tabRefs.current.get(activeTabId);
     el?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
   }, [activeTabId]);
-
-  useEffect(() => {
-    if (listOpen) {
-      setListQuery('');
-      setTimeout(() => overviewInputRef.current?.focus(), 20);
-    }
-  }, [listOpen]);
-
-  const filteredOverviewTabs = useMemo(() => {
-    const q = listQuery.trim().toLowerCase();
-    if (!q) return tabs;
-    return tabs.filter((tab) => {
-      const visibleSlots = tab.slots.slice(0, getVisibleSlotCount(tab.layout));
-      return visibleSlots.some(
-        (s) =>
-          s.instrument.name.toLowerCase().includes(q) ||
-          s.instrument.symbol.toLowerCase().includes(q),
-      );
-    });
-  }, [tabs, listQuery]);
 
   const buildTabTooltip = (tab: WorkspaceTab): string => {
     // Tabs truncate; the tooltip only restates the full name, no prices or usage hints.
@@ -254,7 +370,7 @@ export const TabBar: React.FC = () => {
   };
 
   return (
-    <div className="tab-bar" role="tablist" aria-label="品种窗口标签页">
+    <div ref={barRef} className="tab-bar" role="tablist" aria-label="品种窗口标签页">
       <div className="tab-bar-brand">
         {/* App logo: same artwork as resources/icon/icon-small.svg (the ≤24px glyph). */}
         <svg width="16" height="16" viewBox="0 0 64 64" aria-hidden="true">
@@ -271,18 +387,6 @@ export const TabBar: React.FC = () => {
       <div
         ref={stripRef}
         className="tab-strip no-drag"
-        onDragOver={(e) => {
-          // Empty strip space: a tab from another window lands at the end.
-          if (e.defaultPrevented || !isForeignTabDrag(e)) return;
-          e.preventDefault();
-          e.dataTransfer.dropEffect = 'move';
-        }}
-        onDrop={(e) => {
-          if (e.defaultPrevented || draggedTabId) return;
-          e.preventDefault();
-          acceptForeignTab(e);
-          setDragOver(null);
-        }}
         onWheel={(e) => {
           const el = stripRef.current;
           if (!el || el.scrollWidth <= el.clientWidth) return;
@@ -306,12 +410,6 @@ export const TabBar: React.FC = () => {
               : pct < 0
                 ? 'var(--down-color)'
                 : 'var(--text-secondary)';
-          const dragClass =
-            dragOver?.id === tab.id
-              ? dragOver.pos === 'before'
-                ? 'drag-over-left'
-                : 'drag-over-right'
-              : '';
 
           return (
             <div
@@ -325,13 +423,13 @@ export const TabBar: React.FC = () => {
               }}
               role="tab"
               aria-selected={isActive}
-              className={`browser-tab ${isActive ? 'active' : ''} ${tab.pinned ? 'pinned' : ''} ${dragClass}`}
-              draggable
+              className={`browser-tab ${isActive ? 'active' : ''} ${tab.pinned ? 'pinned' : ''}`}
               onClick={() => setActiveTab(tab.id)}
               onDoubleClick={() => {
                 setActiveTab(tab.id);
                 setSearchOpen(true);
               }}
+              onPointerDown={(e) => beginTabPointer(e, tab.id)}
               onMouseDown={(e) => {
                 if (e.button === 1) {
                   e.preventDefault();
@@ -341,67 +439,7 @@ export const TabBar: React.FC = () => {
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                setListOpen(false);
                 setContextMenu({ x: e.clientX, y: e.clientY, tabId: tab.id });
-              }}
-              onDragStart={(e) => {
-                setDraggedTabId(tab.id);
-                e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', tab.id);
-                const transfer: TabTransfer = {
-                  tab,
-                  sourceWindowId: currentWindowId(),
-                  sourceTabCount: tabs.length,
-                };
-                e.dataTransfer.setData(TAB_TRANSFER_MIME, JSON.stringify(transfer));
-              }}
-              onDragOver={(e) => {
-                if (isForeignTabDrag(e)) {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const pos = e.clientX - rect.left < rect.width / 2 ? 'before' : 'after';
-                  setDragOver({ id: tab.id, pos });
-                  return;
-                }
-                if (!draggedTabId || draggedTabId === tab.id) return;
-                const draggedTab = tabs.find((t) => t.id === draggedTabId);
-                if (!draggedTab || Boolean(draggedTab.pinned) !== Boolean(tab.pinned)) {
-                  return;
-                }
-                e.preventDefault();
-                const rect = e.currentTarget.getBoundingClientRect();
-                const pos =
-                  e.clientX - rect.left < rect.width / 2 ? 'before' : 'after';
-                setDragOver({ id: tab.id, pos });
-              }}
-              onDragLeave={() => {
-                if (dragOver?.id === tab.id) setDragOver(null);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                if (!draggedTabId) {
-                  acceptForeignTab(e, tab.id, dragOver?.pos ?? 'after');
-                } else if (draggedTabId !== tab.id) {
-                  const pos = dragOver?.pos ?? 'after';
-                  reorderTabs(draggedTabId, tab.id, pos);
-                }
-                setDraggedTabId(null);
-                setDragOver(null);
-              }}
-              onDragEnd={(e) => {
-                setDraggedTabId(null);
-                setDragOver(null);
-                // Released outside every tab strip: tear the tab off into its own window.
-                // The main process ignores it when the pointer is still over this window,
-                // and a window that took the tab has already removed it here.
-                if (e.dataTransfer.dropEffect !== 'none' || tabs.length <= 1) return;
-                const tabId = tab.id;
-                setTimeout(() => {
-                  if (useAppStore.getState().tabs.some((t) => t.id === tabId)) {
-                    void moveTabToNewWindow(tabId, { atCursor: true });
-                  }
-                }, 120);
               }}
             >
               <SymbolIcon instrument={instrument} size={14} />
@@ -453,174 +491,6 @@ export const TabBar: React.FC = () => {
       >
         <TabAddIcon />
       </button>
-
-      <div ref={overviewAnchorRef} className="dropdown-anchor no-drag">
-        <button
-          type="button"
-          className={`tab-list-btn ${listOpen ? 'active' : ''}`}
-          onClick={() => {
-            if (!listOpen && overviewAnchorRef.current) {
-              const rect = overviewAnchorRef.current.getBoundingClientRect();
-              setListAlignRight(rect.left + 356 > window.innerWidth - 12);
-            }
-            setListOpen(!listOpen);
-          }}
-          aria-label="查看全部已打开标签页"
-        >
-          <TabListIcon />
-        </button>
-
-        {listOpen && (
-          <>
-            <div className={`dropdown-menu tab-overview-menu ${listAlignRight ? 'align-right' : ''}`}>
-              {tabs.length >= 6 && (
-                <div style={{ padding: '4px 4px 6px' }}>
-                  <input
-                    ref={overviewInputRef}
-                    value={listQuery}
-                    onChange={(e) => setListQuery(e.target.value)}
-                    placeholder="筛选已打开标签页..."
-                    style={{ width: '100%', padding: '5px 8px', fontSize: 'var(--ui-font-sm)' }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        setListOpen(false);
-                      } else if (e.key === 'Enter' && filteredOverviewTabs[0]) {
-                        setActiveTab(filteredOverviewTabs[0].id);
-                        setListOpen(false);
-                      }
-                    }}
-                  />
-                </div>
-              )}
-
-              <div className="tab-overview-list">
-                {filteredOverviewTabs.length === 0 ? (
-                  <div
-                    style={{
-                      padding: '16px 12px',
-                      textAlign: 'center',
-                      fontSize: 'var(--ui-font-sm)',
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    未找到匹配的标签页
-                  </div>
-                ) : (
-                  filteredOverviewTabs.map((tab) => {
-                    const isActive = tab.id === activeTabId;
-                    const { instrument, tfLabel, splitBadge } = getTabDisplayInfo(
-                      tab,
-                      labelMode,
-                    );
-                    const quote = quotes[instrument.id];
-                    const prec = getEffectivePrecision(
-                      instrument,
-                      watchlistMeta[instrument.id],
-                    );
-                    const pct = quote?.changePercent ?? 0;
-                    const pctColor = !quote
-                      ? 'var(--text-muted)'
-                      : pct > 0
-                        ? 'var(--up-color)'
-                        : pct < 0
-                          ? 'var(--down-color)'
-                          : 'var(--text-secondary)';
-
-                    return (
-                      <div
-                        key={tab.id}
-                        className={`dropdown-item tab-overview-row ${isActive ? 'active' : ''}`}
-                        onClick={() => {
-                          setActiveTab(tab.id);
-                          setListOpen(false);
-                        }}
-                      >
-                        <div className="tab-overview-main">
-                          <SymbolIcon instrument={instrument} size={15} />
-                          <div className="tab-overview-text">
-                            <div className="tab-overview-name">
-                              <span>{instrument.name}</span>
-                              <span
-                                className="mono"
-                                style={{ fontSize: 'var(--ui-font-xs)', color: 'var(--text-muted)' }}
-                              >
-                                {instrument.symbol}
-                              </span>
-                              {splitBadge && (
-                                <span className="market-badge">{splitBadge}</span>
-                              )}
-                              {tab.pinned && (
-                                <TabPinIcon style={{ color: 'var(--accent-text)' }} />
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="tab-overview-right">
-                          <span className="browser-tab-tf mono">{tfLabel}</span>
-                          {quote && (
-                            <span
-                              className="mono"
-                              style={{ fontSize: 'var(--ui-font-xs)', color: pctColor, whiteSpace: 'nowrap' }}
-                            >
-                              {quote.price.toFixed(prec)} ({pct >= 0 ? '+' : ''}
-                              {pct.toFixed(2)}%)
-                            </span>
-                          )}
-                          {!tab.pinned && tabs.length > 1 && (
-                            <button
-                              type="button"
-                              className="wl-icon-btn"
-                              style={{ width: 20, height: 20 }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                closeTab(tab.id);
-                              }}
-                            >
-                              <TabCloseIcon />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-
-              <div className="context-menu-sep" />
-
-              <button
-                type="button"
-                className="dropdown-item"
-                onClick={() => {
-                  createTab({ afterTabId: activeTabId });
-                  setListOpen(false);
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <span>新建标签页</span>
-                </span>
-                <span className="kbd-hint">Ctrl+T</span>
-              </button>
-
-              <button
-                type="button"
-                className="dropdown-item"
-                disabled={closedTabs.length === 0}
-                onClick={() => {
-                  reopenClosedTab();
-                  setListOpen(false);
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <span>重新打开已关闭标签页</span>
-                </span>
-                <span className="kbd-hint">Ctrl+Shift+T</span>
-              </button>
-            </div>
-          </>
-        )}
-      </div>
 
       <div className="tab-bar-drag-spacer" />
 

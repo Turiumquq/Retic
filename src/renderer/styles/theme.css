@@ -415,14 +415,6 @@ textarea:focus {
   padding: 0 8px;
 }
 
-.browser-tab.drag-over-left {
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
-.browser-tab.drag-over-right {
-  box-shadow: inset -2px 0 0 var(--accent);
-}
-
 .browser-tab-title {
   flex: 1;
   min-width: 0;
@@ -477,8 +469,7 @@ textarea:focus {
   opacity: 1 !important;
 }
 
-.tab-add-btn,
-.tab-list-btn {
+.tab-add-btn {
   height: 26px;
   margin-bottom: 3px;
   border-radius: 6px;
@@ -494,25 +485,9 @@ textarea:focus {
   width: 26px;
 }
 
-.tab-list-btn {
-  padding: 0 7px;
-  gap: 3px;
-  font-size: var(--ui-font-xs);
-}
-
-.tab-add-btn:hover,
-.tab-list-btn:hover {
+.tab-add-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
-
-.tab-list-btn.active {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
-.tab-bar > .dropdown-anchor {
-  flex-shrink: 0;
 }
 
 .tab-bar-drag-spacer {
@@ -558,54 +533,6 @@ textarea:focus {
 .win-ctrl-btn.close:active {
   background: #c50f1f;
   color: #ffffff;
-}
-
-.tab-overview-menu {
-  min-width: 296px;
-  max-width: 356px;
-  z-index: 150;
-}
-
-.tab-overview-list {
-  max-height: 300px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tab-overview-row {
-  cursor: pointer;
-  padding: 6px 8px;
-}
-
-.tab-overview-main {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-
-.tab-overview-text {
-  min-width: 0;
-  flex: 1;
-}
-
-.tab-overview-name {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tab-overview-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
 }
 
 .top-toolbar {
@@ -9223,7 +9150,7 @@ body.alert-line-dragging * {
 }
 
 /* 图标按钮静止态用 --icon-fg；悬停、选中仍由各按钮自己的规则决定。带内联颜色的按钮（如收藏星标）不受影响 */
-:is(.tb-btn, .tf-btn, .tab-add-btn, .tab-list-btn, .wl-icon-btn):not(:hover):not(.active):not([style*='color']) > svg,
+:is(.tb-btn, .tf-btn, .tab-add-btn, .wl-icon-btn):not(:hover):not(.active):not([style*='color']) > svg,
 .rail-btn:not(:hover):not(.active) svg {
   color: var(--icon-fg);
 }

@@ -9,6 +9,9 @@ import type {
   PersistedState,
   Quote,
   Timeframe,
+  DragGrabOffset,
+  TabDropAnswer,
+  TabDropRequest,
   TradingAPI,
   UsSessionFilter,
   WorkspaceTab,
@@ -26,13 +29,33 @@ const api: TradingAPI = {
   windowId,
   detachTab: (tab: WorkspaceTab, opts?: { atCursor?: boolean }) =>
     ipcRenderer.invoke('window:detach-tab', tab, opts),
-  notifyTabMoved: (tabId: string, sourceWindowId: string) =>
-    ipcRenderer.invoke('window:tab-moved', tabId, sourceWindowId),
-  onTabRemoved: (callback: (tabId: string) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, tabId: string) => callback(tabId);
-    ipcRenderer.on('window:tab-removed', handler);
+  tearOffTab: (tab: WorkspaceTab, grab: DragGrabOffset) =>
+    ipcRenderer.invoke('window:tear-off-tab', tab, grab),
+  startWindowDrag: (tab: WorkspaceTab, grab: DragGrabOffset) =>
+    ipcRenderer.invoke('window:window-drag-start', tab, grab),
+  endWindowDrag: () => ipcRenderer.invoke('window:window-drag-end'),
+  onWindowDragState: (callback: (dragging: boolean) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, dragging: boolean) => callback(dragging);
+    ipcRenderer.on('window:drag-state', handler);
     return () => {
-      ipcRenderer.removeListener('window:tab-removed', handler);
+      ipcRenderer.removeListener('window:drag-state', handler);
+    };
+  },
+  onTabDrop: (handler: (request: TabDropRequest) => TabDropAnswer) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      request: TabDropRequest & { replyId: number },
+    ) => {
+      let answer: TabDropAnswer = 'outside';
+      try {
+        answer = handler(request);
+      } finally {
+        ipcRenderer.send('window:reply', request.replyId, answer);
+      }
+    };
+    ipcRenderer.on('window:tab-drop', listener);
+    return () => {
+      ipcRenderer.removeListener('window:tab-drop', listener);
     };
   },
   onSharedStateChanged: (callback: (patch: Partial<PersistedState>) => void) => {

@@ -9,9 +9,6 @@ import { resolveTabsFromLoaded } from './tabUtils.js';
 
 export const MAIN_WINDOW_ID = 'main';
 
-/** Drag data type for a tab moving between windows. */
-export const TAB_TRANSFER_MIME = 'application/x-retic-tab';
-
 /** Fields every window shares; a change in one window is pushed to the others. */
 export const SHARED_STATE_KEYS = [
   'watchlist',

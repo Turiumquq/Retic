@@ -102,6 +102,8 @@ app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 let mainWindow: BrowserWindow | null = null;
 /** Torn-off windows by id; each shows its own tabs. */
 const detachedWindows = new Map<string, BrowserWindow>();
+/** App windows, most recently focused first: stands in for z-order when finding the window under the cursor. */
+let focusOrder: BrowserWindow[] = [];
 /** Window id ('main' or a detached id) per webContents id. */
 const windowIdByContents = new Map<number, string>();
 /** The whole saved state, merged from every window's saves. */
@@ -234,10 +236,15 @@ function buildAppWindow(
   win.on('leave-full-screen', emitMaximizedState);
   // Polling-based live charts may have missed bars while the window was in the
   // background; re-sync them as soon as the user comes back.
-  win.on('focus', () => dataManager?.refreshLiveSubscriptions());
+  win.on('focus', () => {
+    focusOrder = [win, ...focusOrder.filter((w) => w !== win)];
+    dataManager?.refreshLiveSubscriptions();
+  });
   win.on('show', () => dataManager?.refreshLiveSubscriptions());
   win.on('restore', () => dataManager?.refreshLiveSubscriptions());
+  focusOrder = [...focusOrder, win];
   win.on('closed', () => {
+    focusOrder = focusOrder.filter((w) => w !== win);
     clearSubscriptionsFor(contentsId);
     windowIdByContents.delete(contentsId);
   });
@@ -347,7 +354,11 @@ function createWindow(initialTheme: 'dark' | 'light'): void {
 const DETACHED_FALLBACK_SIZE = { width: 1280, height: 820 };
 
 /** Opens a torn-off window for an entry already in `currentState.detachedWindows`. */
-function openDetachedWindow(windowId: string, initialTheme: 'dark' | 'light'): BrowserWindow | null {
+function openDetachedWindow(
+  windowId: string,
+  initialTheme: 'dark' | 'light',
+  opts: { showNow?: boolean } = {},
+): BrowserWindow | null {
   const entry = (currentState.detachedWindows ?? []).find((w) => w.id === windowId);
   if (!entry) return null;
   const displays = screen.getAllDisplays().map((d) => d.workArea);
@@ -357,14 +368,20 @@ function openDetachedWindow(windowId: string, initialTheme: 'dark' | 'light'): B
       ? { x: b.x, y: b.y, width: Math.max(1024, b.width), height: Math.max(640, b.height) }
       : { ...DETACHED_FALLBACK_SIZE };
 
-  // Shown once painted, so dragging a tab out never flashes an empty frame.
   const win = buildAppWindow(windowId, geometry, initialTheme, false);
   detachedWindows.set(windowId, win);
-  win.once('ready-to-show', () => {
-    if (win.isDestroyed()) return;
-    if (b?.isMaximized) win.maximize();
-    win.show();
-  });
+  if (opts.showNow) {
+    // A tab being dragged out: show the window at once, without taking focus
+    // (that would end the drag in the window the pointer started in).
+    win.showInactive();
+  } else {
+    // Restored at launch: shown once painted, so it never flashes an empty frame.
+    win.once('ready-to-show', () => {
+      if (win.isDestroyed()) return;
+      if (b?.isMaximized) win.maximize();
+      win.show();
+    });
+  }
 
   let lastNormal = win.getNormalBounds();
   let boundsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -399,25 +416,13 @@ function openDetachedWindow(windowId: string, initialTheme: 'dark' | 'light'): B
   return win;
 }
 
-/** Ids of tabs just moved into another window: a late detach for them is ignored. */
-const recentlyMovedTabs = new Map<string, number>();
-
 function detachTabToNewWindow(
   tab: WorkspaceTab,
   source: WebContents,
   atCursor: boolean,
 ): boolean {
-  const movedAt = recentlyMovedTabs.get(tab.id);
-  if (movedAt && Date.now() - movedAt < 3_000) return false;
   const sourceWin = BrowserWindow.fromWebContents(source);
   const cursor = screen.getCursorScreenPoint();
-  if (atCursor && sourceWin && !sourceWin.isDestroyed()) {
-    // Released over its own window: the drag was just cancelled.
-    const r = sourceWin.getBounds();
-    const inside = cursor.x >= r.x && cursor.x < r.x + r.width && cursor.y >= r.y && cursor.y < r.y + r.height;
-    if (inside) return false;
-  }
-
   const base = sourceWin && !sourceWin.isDestroyed() ? sourceWin.getNormalBounds() : null;
   const width = base?.width ?? DETACHED_FALLBACK_SIZE.width;
   const height = base?.height ?? DETACHED_FALLBACK_SIZE.height;
@@ -425,9 +430,12 @@ function detachTabToNewWindow(
   const bounds: WindowBounds = atCursor || !base
     ? { x: cursor.x - 140, y: cursor.y - 16, width, height }
     : { x: base.x + 32, y: base.y + 32, width, height };
+  // Keep the whole window on the display the tab was dropped on.
   const workArea = screen.getDisplayNearestPoint(cursor).workArea;
-  bounds.x = Math.min(Math.max(bounds.x, workArea.x), workArea.x + workArea.width - 200);
-  bounds.y = Math.min(Math.max(bounds.y, workArea.y), workArea.y + workArea.height - 120);
+  bounds.width = Math.min(bounds.width, workArea.width);
+  bounds.height = Math.min(bounds.height, workArea.height);
+  bounds.x = Math.min(Math.max(bounds.x, workArea.x), workArea.x + workArea.width - bounds.width);
+  bounds.y = Math.min(Math.max(bounds.y, workArea.y), workArea.y + workArea.height - bounds.height);
 
   const id = makeDetachedWindowId();
   currentState = upsertDetachedWindow(currentState, {
@@ -439,6 +447,111 @@ function detachTabToNewWindow(
   persistCurrentState();
   const theme = resolveInitialTheme(currentState.settings.theme);
   return openDetachedWindow(id, theme) !== null;
+}
+
+// ---- Requests the main process sends to a window and awaits an answer for ----
+let replySeq = 0;
+const pendingReplies = new Map<number, (value: unknown) => void>();
+
+function askWindow(win: BrowserWindow, channel: string, payload: object, timeoutMs = 1_500): Promise<unknown> {
+  return new Promise((resolve) => {
+    const replyId = ++replySeq;
+    const timer = setTimeout(() => {
+      pendingReplies.delete(replyId);
+      resolve(null);
+    }, timeoutMs);
+    pendingReplies.set(replyId, (value) => {
+      clearTimeout(timer);
+      resolve(value);
+    });
+    win.webContents.send(channel, { ...payload, replyId });
+  });
+}
+
+/** The topmost app window whose content area holds the screen point. */
+function windowAtPoint(
+  point: { x: number; y: number },
+  exclude?: BrowserWindow,
+): BrowserWindow | null {
+  for (const win of focusOrder) {
+    if (win === exclude || win.isDestroyed() || !win.isVisible() || win.isMinimized()) continue;
+    const r = win.getContentBounds();
+    if (point.x >= r.x && point.x < r.x + r.width && point.y >= r.y && point.y < r.y + r.height) {
+      return win;
+    }
+  }
+  return null;
+}
+
+type TabDropAnswer = 'accepted' | 'outside';
+
+/** A window following the pointer while its tab is dragged. */
+interface WindowDrag {
+  win: BrowserWindow;
+  tab: WorkspaceTab;
+  timer: ReturnType<typeof setInterval>;
+}
+let windowDrag: WindowDrag | null = null;
+
+/** Moves `win` with the pointer, keeping the grabbed point under it. */
+function followPointer(win: BrowserWindow, grab: { x: number; y: number }, tab: WorkspaceTab): void {
+  stopWindowDrag();
+  const zoom = win.webContents.getZoomFactor() || 1;
+  const frame = win.getBounds();
+  const content = win.getContentBounds();
+  const dx = grab.x * zoom + (content.x - frame.x);
+  const dy = grab.y * zoom + (content.y - frame.y);
+  // setPosition on a scaled display grows the window a little on every call; pin the size.
+  const { width, height } = frame;
+  const tick = () => {
+    if (win.isDestroyed()) {
+      stopWindowDrag();
+      return;
+    }
+    const c = screen.getCursorScreenPoint();
+    win.setBounds({ x: Math.round(c.x - dx), y: Math.round(c.y - dy), width, height });
+  };
+  tick();
+  windowDrag = { win, tab, timer: setInterval(tick, 8) };
+  win.webContents.send('window:drag-state', true);
+}
+
+function stopWindowDrag(): WindowDrag | null {
+  const drag = windowDrag;
+  windowDrag = null;
+  if (drag) {
+    clearInterval(drag.timer);
+    if (!drag.win.isDestroyed()) drag.win.webContents.send('window:drag-state', false);
+  }
+  return drag;
+}
+
+/** The dragged window was released: merge its tab into the tab bar under the pointer, if any. */
+async function finishWindowDrag(): Promise<'merged' | 'placed' | 'none'> {
+  const drag = stopWindowDrag();
+  if (!drag || drag.win.isDestroyed()) return 'none';
+  const cursor = screen.getCursorScreenPoint();
+  const target = windowAtPoint(cursor, drag.win);
+  if (target) {
+    const content = target.getContentBounds();
+    const zoom = target.webContents.getZoomFactor() || 1;
+    const answer = (await askWindow(target, 'window:tab-drop', {
+      tab: drag.tab,
+      x: (cursor.x - content.x) / zoom,
+      y: (cursor.y - content.y) / zoom,
+    })) as TabDropAnswer | null;
+    if (answer === 'accepted') {
+      // The tab now lives in the target; the window it was dragged in goes.
+      if (!drag.win.isDestroyed()) drag.win.close();
+      target.focus();
+      return 'merged';
+    }
+  }
+  if (!drag.win.isDestroyed()) {
+    drag.win.show();
+    drag.win.focus();
+  }
+  return 'placed';
 }
 
 /** Applies one window's save and pushes the shared fields it changed to the other windows. */
@@ -479,17 +592,50 @@ function registerIpcHandlers(): void {
     return detachTabToNewWindow(tab, event.sender, opts?.atCursor !== false);
   });
 
-  ipcMain.handle('window:tab-moved', (event, tabId: string, sourceWindowId: string) => {
-    recentlyMovedTabs.set(tabId, Date.now());
-    for (const [id, at] of recentlyMovedTabs) {
-      if (Date.now() - at > 10_000) recentlyMovedTabs.delete(id);
+  ipcMain.handle('window:tear-off-tab', (event, tab: WorkspaceTab, grab: { x: number; y: number }) => {
+    if (!tab || typeof tab.id !== 'string' || !grab) return false;
+    const source = BrowserWindow.fromWebContents(event.sender);
+    const base = source && !source.isDestroyed() ? source.getNormalBounds() : null;
+    const cursor = screen.getCursorScreenPoint();
+    const id = makeDetachedWindowId();
+    currentState = upsertDetachedWindow(currentState, {
+      id,
+      tabs: [tab],
+      activeTabId: tab.id,
+      bounds: {
+        x: Math.round(cursor.x - grab.x),
+        y: Math.round(cursor.y - grab.y),
+        width: base?.width ?? DETACHED_FALLBACK_SIZE.width,
+        height: base?.height ?? DETACHED_FALLBACK_SIZE.height,
+      },
+    });
+    persistCurrentState();
+    const win = openDetachedWindow(id, resolveInitialTheme(currentState.settings.theme), {
+      showNow: true,
+    });
+    if (!win) return false;
+    followPointer(win, grab, tab);
+    return true;
+  });
+
+  ipcMain.handle('window:window-drag-start', (event, tab: WorkspaceTab, grab: { x: number; y: number }) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed() || !tab || !grab) return;
+    let hold = grab;
+    if (win.isMaximized()) {
+      win.unmaximize();
+      // The restored window is narrower: keep the grab point inside its tab bar.
+      hold = { x: Math.min(grab.x, Math.max(120, win.getContentBounds().width / 3)), y: grab.y };
     }
-    const source =
-      sourceWindowId === MAIN_WINDOW_ID ? mainWindow : detachedWindows.get(sourceWindowId);
-    if (source && !source.isDestroyed() && source.webContents.id !== event.sender.id) {
-      source.webContents.send('window:tab-removed', tabId);
-    }
-    senderWindow(event.sender)?.focus();
+    followPointer(win, hold, tab);
+  });
+
+  ipcMain.handle('window:window-drag-end', () => finishWindowDrag());
+
+  ipcMain.on('window:reply', (_event, replyId: number, value: unknown) => {
+    const done = pendingReplies.get(replyId);
+    pendingReplies.delete(replyId);
+    done?.(value);
   });
 
   ipcMain.handle('window:set-theme', (event, resolvedTheme: 'dark' | 'light') => {

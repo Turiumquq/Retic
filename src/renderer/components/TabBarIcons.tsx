@@ -28,9 +28,6 @@ const makeIcon = (grid: 18 | 24, body: React.ReactNode): React.FC<{ style?: Reac
 /** 新建标签页 */
 export const TabAddIcon = makeIcon(24, <path d="M12 5v14M5 12h14" />);
 
-/** 查看全部标签页：圆头下拉箭头 */
-export const TabListIcon = makeIcon(24, <path d="M6.5 9.5l4.4 4.4q1.1 1.1 2.2 0l4.4-4.4" />);
-
 /** 标签上的关闭按钮 */
 export const TabCloseIcon = makeIcon(18, <path d="M5 5l8 8M13 5l-8 8" />);
 

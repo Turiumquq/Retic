@@ -121,17 +121,11 @@ export const App: React.FC = () => {
     settings.animationsEnabled,
   ]);
 
-  // Other windows: shared data they changed, and tabs they took from this window.
+  // Shared data another window changed.
   useEffect(() => {
-    const api = window.tradingAPI;
-    const offShared = api?.onSharedStateChanged?.((patch) => {
+    return window.tradingAPI?.onSharedStateChanged?.((patch) => {
       if (useAppStore.getState().initialized) useAppStore.getState().applyRemoteShared(patch);
     });
-    const offTab = api?.onTabRemoved?.((tabId) => useAppStore.getState().removeTransferredTab(tabId));
-    return () => {
-      offShared?.();
-      offTab?.();
-    };
   }, []);
 
   useEffect(() => {
