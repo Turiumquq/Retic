@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { MarketCategory, StockLogo } from '../../src/shared/types.js';
+import { cryptoPairSymbol } from '../../src/shared/cryptoContract.js';
 
 /**
  * Normalise a US ticker for logo lookup.
@@ -38,12 +39,39 @@ export function logoTickerFor(symbol: string, market: MarketCategory = 'US'): st
     return `${String(Number(s)).padStart(4, '0')}.HK`;
   }
   if (market === 'US') return normalizeLogoTicker(s);
+  if (market === 'CRYPTO') {
+    const base = cryptoBaseAsset(s);
+    return base ? `COIN-${base}` : null;
+  }
   return null;
+}
+
+const CRYPTO_QUOTES = ['USDT', 'USDC', 'FDUSD', 'BUSD', 'USD', 'BTC', 'ETH'];
+
+/**
+ * Base asset of a crypto pair: `HYPEUSDT` / `HYPE_USDT` / `HYPE/USDT` -> `HYPE`.
+ * Futures multiplier prefixes are dropped (`1000PEPEUSDT` -> `PEPE`).
+ */
+export function cryptoBaseAsset(symbol: string): string | null {
+  const s = cryptoPairSymbol(symbol);
+  const parts = s.split(/[_/\-:]/).filter(Boolean);
+  let base = parts.length >= 2 ? parts[0] : s;
+  if (parts.length < 2) {
+    for (const q of CRYPTO_QUOTES) {
+      if (base.length > q.length && base.endsWith(q)) {
+        base = base.slice(0, -q.length);
+        break;
+      }
+    }
+  }
+  base = base.replace(/^(1000000|1000|1M)(?=[A-Z])/, '');
+  return /^[A-Z0-9]{1,15}$/.test(base) ? base : null;
 }
 
 interface LogoSource {
   variant: StockLogo['variant'];
   url: (ticker: string) => string;
+  kind: 'stock' | 'coin';
   /** The nvstly set only covers US tickers. */
   usOnly?: boolean;
 }
@@ -51,16 +79,33 @@ interface LogoSource {
 // Both reachable from mainland China without a proxy (checked 2026-11).
 // FMP serves full-colour logos; the nvstly set is white-on-transparent, so it
 // is only a fallback and is drawn on a dark disc by the renderer.
+// Coin logos: OKX's mirror CDN, then CoinCap. Both are reachable without a
+// proxy (checked 2026-12); Binance's and Gate's icon CDNs are not. FMP's
+// `HYPEUSD`-style crypto images are not used: they can be a different coin
+// sharing the ticker.
+const coinOf = (t: string) => t.slice('COIN-'.length).toLowerCase();
 const SOURCES: LogoSource[] = [
   {
+    kind: 'stock',
     variant: 'color',
     url: (t) => `https://financialmodelingprep.com/image-stock/${encodeURIComponent(t)}.png`,
   },
   {
+    kind: 'stock',
     variant: 'mono',
     usOnly: true,
     url: (t) =>
       `https://cdn.jsdelivr.net/gh/nvstly/icons@main/ticker_icons/${encodeURIComponent(t.replace('-', '.'))}.png`,
+  },
+  {
+    kind: 'coin',
+    variant: 'coin',
+    url: (t) => `https://static.coinall.ltd/cdn/oksupport/asset/currency/icon/${coinOf(t)}.png`,
+  },
+  {
+    kind: 'coin',
+    variant: 'coin',
+    url: (t) => `https://assets.coincap.io/assets/icons/${coinOf(t)}@2x.png`,
   },
 ];
 
@@ -98,7 +143,9 @@ export class LogoCache {
   }
 
   private async resolve(ticker: string): Promise<StockLogo | null> {
-    for (const src of SOURCES) {
+    const kind = ticker.startsWith('COIN-') ? 'coin' : 'stock';
+    const sources = SOURCES.filter((s) => s.kind === kind);
+    for (const src of sources) {
       const file = path.join(this.dir, `${ticker}.${src.variant}.png`);
       if (fs.existsSync(file)) return toLogo(fs.readFileSync(file), src.variant);
     }
@@ -111,8 +158,8 @@ export class LogoCache {
       // no miss marker
     }
 
-    const isUs = !ticker.includes('.');
-    for (const src of SOURCES) {
+    const isUs = kind === 'stock' && !ticker.includes('.');
+    for (const src of sources) {
       if (src.usOnly && !isUs) continue;
       const bytes = await fetchPng(src.url(ticker));
       if (bytes) {

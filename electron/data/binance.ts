@@ -8,6 +8,23 @@ import type {
   Timeframe,
   TradeTick,
 } from '../../src/shared/types.js';
+import {
+  binanceFuturesApiSymbol,
+  cryptoContractKind,
+  cryptoPairSymbol,
+  isCryptoContract,
+  toCryptoContractSymbol,
+  type CryptoContractKind,
+} from '../../src/shared/cryptoContract.js';
+import { fetchGateFuturesContract, fetchGateFuturesContracts } from './gate.js';
+
+/** USDⓈ-M futures endpoints. The spot mirror (data-api.binance.vision) carries no futures. */
+export const BINANCE_FUTURES_REST_URL = 'https://fapi.binance.com';
+export const BINANCE_FUTURES_MARKET_WS_URL = 'wss://fstream.binance.com/market/ws';
+export const BINANCE_FUTURES_PUBLIC_WS_URL = 'wss://fstream.binance.com/public/ws';
+export const BINANCE_FUTURES_WS_URL = BINANCE_FUTURES_MARKET_WS_URL;
+
+export type BinanceFuturesWsChannel = 'market' | 'public';
 
 const BINANCE_INTERVAL_MAP: Partial<Record<Timeframe, string>> = {
   '1m': '1m',
@@ -60,6 +77,154 @@ export function resetCryptoPairsCacheForTest(): void {
   cachedPairs = null;
   inFlightPairsLoad = null;
   lastFailedAtByKey.clear();
+  cachedContracts = null;
+  inFlightContractsLoad = null;
+  contractsFailedAt = 0;
+  utc0OpenBySymbol.clear();
+  probedContracts.clear();
+  binanceFuturesBlockedAt = 0;
+}
+
+let cachedContracts: { ts: number; items: Instrument[] } | null = null;
+let inFlightContractsLoad: Promise<Instrument[]> | null = null;
+let contractsFailedAt = 0;
+
+const SUPPORTED_CONTRACT_QUOTES = new Set(['USDT', 'USDC']);
+
+function contractKindOf(contractType: string | undefined): CryptoContractKind | null {
+  const type = String(contractType ?? '');
+  // PERPETUAL, TRADIFI_PERPETUAL (gold, stocks…) are perpetuals; quarters are delivery contracts.
+  if (type.endsWith('PERPETUAL')) return 'perpetual';
+  if (type === 'CURRENT_QUARTER' || type === 'NEXT_QUARTER') return 'delivery';
+  return null;
+}
+
+/** Parses `/fapi/v1/exchangeInfo` into perpetual (`BTCUSDT.P`) and delivery (`BTCUSDT_261225`) instruments. */
+export function parseBinanceFuturesContracts(raw: unknown): Instrument[] {
+  const symbols = (raw as { symbols?: unknown } | null)?.symbols;
+  if (!Array.isArray(symbols)) return [];
+  const perpetuals: Instrument[] = [];
+  const deliveries: Instrument[] = [];
+  for (const entry of symbols) {
+    if (!entry || typeof entry !== 'object') continue;
+    const s = entry as {
+      symbol?: string;
+      status?: string;
+      contractType?: string;
+      baseAsset?: string;
+      quoteAsset?: string;
+      filters?: Array<{ filterType?: string; tickSize?: string; stepSize?: string }>;
+    };
+    if (s.status !== 'TRADING' || !s.symbol) continue;
+    const quote = String(s.quoteAsset ?? '').toUpperCase();
+    if (!SUPPORTED_CONTRACT_QUOTES.has(quote)) continue;
+    const kind = contractKindOf(s.contractType);
+    if (!kind) continue;
+    const symbol = toCryptoContractSymbol(s.symbol, kind);
+    if (cryptoContractKind(symbol) !== kind) continue;
+    const base = String(s.baseAsset ?? '').toUpperCase() || cryptoPairSymbol(symbol);
+    const { pricePrecision, volumePrecision } = inferPricePrecisionFromFilter(s);
+    const delivery = kind === 'delivery' ? symbol.slice(-6, -2) : '';
+    const item: Instrument = {
+      id: symbol,
+      symbol,
+      name: kind === 'perpetual' ? `${base} / ${quote} 永续` : `${base} / ${quote} 交割 ${delivery}`,
+      market: 'CRYPTO',
+      source: 'binance',
+      exchange: 'Binance',
+      pricePrecision,
+      volumePrecision,
+    };
+    (kind === 'perpetual' ? perpetuals : deliveries).push(item);
+  }
+  return [...perpetuals, ...deliveries];
+}
+
+async function fetchBinanceFuturesContracts(timeoutMs = 8000): Promise<Instrument[]> {
+  try {
+    const res = await fetch(`${BINANCE_FUTURES_REST_URL}/fapi/v1/exchangeInfo`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const items = parseBinanceFuturesContracts(await res.json());
+    binanceFuturesBlockedAt = 0;
+    return items;
+  } catch (err) {
+    binanceFuturesBlockedAt = Date.now();
+    throw err;
+  }
+}
+
+/**
+ * fapi.binance.com is reset by many networks (mainland China) while Gate's futures
+ * API is not. After a failed call, contracts go to Gate for a while.
+ */
+let binanceFuturesBlockedAt = 0;
+const BINANCE_FUTURES_RETRY_MS = 10 * 60 * 1000;
+
+export function isBinanceFuturesReachable(): boolean {
+  return !binanceFuturesBlockedAt || Date.now() - binanceFuturesBlockedAt > BINANCE_FUTURES_RETRY_MS;
+}
+
+export function markBinanceFuturesUnreachable(): void {
+  binanceFuturesBlockedAt = Date.now();
+}
+
+/** Background load of the futures contract list (Binance, else Gate); search never waits for it. */
+export function warmupCryptoContracts(options?: Pick<CryptoSearchOptions, 'gateRestUrl' | 'cryptoProvider'>): void {
+  if (cachedContracts && Date.now() - cachedContracts.ts < PAIR_CACHE_TTL_MS) return;
+  if (inFlightContractsLoad) return;
+  if (contractsFailedAt && Date.now() - contractsFailedAt < PAIR_FAIL_COOLDOWN_MS) return;
+  const gateRestUrl = (options?.gateRestUrl || 'https://api.gateio.ws').trim();
+  const loaders = [
+    ...(options?.cryptoProvider !== 'gate' && isBinanceFuturesReachable()
+      ? [() => fetchBinanceFuturesContracts()]
+      : []),
+    // The full Gate list is ~700 KB; on a slow link it can take most of a minute.
+    () => fetchGateFuturesContracts(gateRestUrl, 90_000),
+  ];
+  inFlightContractsLoad = (async () => {
+    for (const load of loaders) {
+      try {
+        const items = await load();
+        if (items.length > 0) {
+          cachedContracts = { ts: Date.now(), items };
+          contractsFailedAt = 0;
+          return items;
+        }
+      } catch {
+        // try the next source
+      }
+    }
+    contractsFailedAt = Date.now();
+    return cachedContracts?.items ?? [];
+  })().finally(() => {
+    inFlightContractsLoad = null;
+  });
+}
+
+/** Single-contract lookups while the full list is still loading: base coin → perpetual or null. */
+const probedContracts = new Map<string, { ts: number; item: Instrument | null }>();
+
+/** Coin a query names, if it looks like one: "btc", "BTCUSDT", "btcusdt.p" → BTC. */
+export function contractProbeBase(query: string): string | null {
+  const pair = cryptoPairSymbol(query).replace(/[^A-Z0-9]/g, '');
+  const base = pair.endsWith('USDT') && pair.length > 4 ? pair.slice(0, -4) : pair;
+  return /^[A-Z0-9]{2,15}$/.test(base) ? base : null;
+}
+
+async function probeContract(query: string, gateRestUrl: string): Promise<Instrument | null> {
+  const base = contractProbeBase(query);
+  if (!base) return null;
+  const hit = probedContracts.get(base);
+  if (hit && Date.now() - hit.ts < PAIR_CACHE_TTL_MS) return hit.item;
+  try {
+    const item = await fetchGateFuturesContract(`${base}_USDT`, gateRestUrl, 3000);
+    probedContracts.set(base, { ts: Date.now(), item });
+    return item;
+  } catch {
+    return null;
+  }
 }
 
 export function parseGateCurrencyPairs(rows: unknown): Instrument[] {
@@ -198,12 +363,13 @@ export function warmupCryptoPairs(options?: CryptoSearchOptions): void {
     const loaders =
       cryptoProvider === 'gate'
         ? [
-            () => fetchGateExchangePairs(gateRestUrl, 5000),
-            () => fetchBinanceExchangePairs(binanceRestUrl, 4000),
+            () => fetchGateExchangePairs(gateRestUrl, 30_000),
+            () => fetchBinanceExchangePairs(binanceRestUrl, 15_000),
           ]
         : [
-            () => fetchBinanceExchangePairs(binanceRestUrl, 3500),
-            () => fetchGateExchangePairs(gateRestUrl, 5000),
+            // Background only: generous timeouts so a slow link still gets the full list.
+            () => fetchBinanceExchangePairs(binanceRestUrl, 15_000),
+            () => fetchGateExchangePairs(gateRestUrl, 30_000),
           ];
 
     for (const load of loaders) {
@@ -259,17 +425,42 @@ export async function searchBinance(
     cryptoProvider: options?.cryptoProvider,
   });
 
+  warmupCryptoContracts(options);
+
   const q = trimmed.toUpperCase();
   const pairs = cachedPairs?.items ?? POPULAR_CRYPTO;
   if (!q) return pairs.slice(0, 20);
 
+  let contractItems = cachedContracts?.items ?? [];
+  if (contractItems.length === 0) {
+    const probed = await probeContract(q, (options?.gateRestUrl || 'https://api.gateio.ws').trim());
+    if (probed) contractItems = [probed];
+  }
+  const spot = matchCryptoInstruments(pairs, q);
+  const contracts = matchCryptoInstruments(contractItems, q);
+  // Spot first within each match class, so "btc" reads BTCUSDT, BTCUSDT.P, …
+  return [
+    ...spot.exact,
+    ...contracts.exact,
+    ...spot.startsWith,
+    ...contracts.startsWith,
+    ...spot.contains,
+    ...contracts.contains,
+  ].slice(0, 30);
+}
+
+function matchCryptoInstruments(
+  items: Instrument[],
+  q: string,
+): { exact: Instrument[]; startsWith: Instrument[]; contains: Instrument[] } {
   const exact: Instrument[] = [];
   const startsWith: Instrument[] = [];
   const contains: Instrument[] = [];
-
-  for (const item of pairs) {
+  for (const item of items) {
     const sym = item.symbol.toUpperCase();
-    if (sym === q || sym === `${q}USDT`) {
+    // Contracts match on their pair too: "BTCUSDT" finds BTCUSDT.P.
+    const pair = isCryptoContract(sym) ? cryptoPairSymbol(sym) : sym;
+    if (sym === q || pair === q || pair === `${q}USDT`) {
       exact.push(item);
     } else if (sym.startsWith(q)) {
       startsWith.push(item);
@@ -277,7 +468,59 @@ export async function searchBinance(
       contains.push(item);
     }
   }
-  return [...exact, ...startsWith, ...contains].slice(0, 25);
+  return { exact, startsWith, contains };
+}
+
+/**
+ * Where a symbol's REST calls go: contracts (`BTCUSDT.P`, `BTCUSDT_261225`) use the
+ * USDⓈ-M futures API, everything else the configured spot endpoint.
+ */
+export function binanceRestRoute(
+  symbol: string,
+  spotRestUrl: string,
+): { base: string; prefix: string; apiSymbol: string; futures: boolean } {
+  if (isCryptoContract(symbol)) {
+    return {
+      base: BINANCE_FUTURES_REST_URL,
+      prefix: '/fapi/v1',
+      apiSymbol: binanceFuturesApiSymbol(symbol),
+      futures: true,
+    };
+  }
+  return {
+    base: spotRestUrl.replace(/\/$/, ''),
+    prefix: '/api/v3',
+    apiSymbol: symbol.toUpperCase(),
+    futures: false,
+  };
+}
+
+/**
+ * Stream base for a symbol: USDⓈ-M futures split streams across `/market/ws`
+ * (kline, aggTrade) and `/public/ws` (depth); spot uses the configured endpoint.
+ */
+export function binanceWsRoute(
+  symbol: string,
+  spotWsUrl: string,
+  channel: BinanceFuturesWsChannel = 'market',
+): { base: string; stream: string } {
+  if (isCryptoContract(symbol)) {
+    return {
+      base: channel === 'public' ? BINANCE_FUTURES_PUBLIC_WS_URL : BINANCE_FUTURES_MARKET_WS_URL,
+      stream: binanceFuturesApiSymbol(symbol).toLowerCase(),
+    };
+  }
+  return { base: spotWsUrl.replace(/\/$/, ''), stream: symbol.toLowerCase() };
+}
+
+/** fetch() that flags fapi as unreachable when a futures request fails at the network level. */
+async function fetchMarkingFutures(futures: boolean, url: string, timeoutMs: number): Promise<Response> {
+  try {
+    return await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  } catch (err) {
+    if (futures) markBinanceFuturesUnreachable();
+    throw err;
+  }
 }
 
 export function parseBinanceKlineRow(row: unknown[]): Candle | null {
@@ -318,11 +561,11 @@ export async function fetchBinanceKlines(
   endTime?: number,
   restBaseUrl = 'https://data-api.binance.vision',
 ): Promise<Candle[]> {
-  const base = restBaseUrl.replace(/\/$/, '');
+  const route = binanceRestRoute(symbol, restBaseUrl);
   const interval = BINANCE_INTERVAL_MAP[timeframe] ?? '1d';
   const clampedLimit = Math.min(Math.max(1, limit), 1000);
   const params = new URLSearchParams({
-    symbol: symbol.toUpperCase(),
+    symbol: route.apiSymbol,
     interval,
     limit: String(clampedLimit),
   });
@@ -330,9 +573,7 @@ export async function fetchBinanceKlines(
     params.set('endTime', String(Math.floor(endTime) - 1));
   }
 
-  const res = await fetch(`${base}/api/v3/klines?${params.toString()}`, {
-    signal: AbortSignal.timeout(10000),
-  });
+  const res = await fetchMarkingFutures(route.futures, `${route.base}${route.prefix}/klines?${params.toString()}`, 10000);
   if (!res.ok) throw new Error(`Binance klines HTTP ${res.status}`);
   const rows = (await res.json()) as unknown[][];
   if (!Array.isArray(rows)) return [];
@@ -381,8 +622,13 @@ export async function fetchBinanceQuotes(
 ): Promise<Record<string, Quote>> {
   if (symbols.length === 0) return {};
   const base = restBaseUrl.replace(/\/$/, '');
-  const uniqueSymbols = Array.from(new Set(symbols.map((s) => s.toUpperCase())));
+  const allSymbols = Array.from(new Set(symbols.map((s) => s.toUpperCase())));
+  const uniqueSymbols = allSymbols.filter((s) => !isCryptoContract(s));
   const quotes: Record<string, Quote> = {};
+  const contractSymbols = allSymbols.filter((s) => isCryptoContract(s));
+  if (contractSymbols.length > 0) {
+    Object.assign(quotes, await fetchBinanceFuturesQuotes(contractSymbols, basis));
+  }
   // tradingDay with timeZone=0 measures from today's UTC 0:00 open.
   const endpoint = basis === 'utc0' ? 'ticker/tradingDay' : 'ticker/24hr';
   const tz = basis === 'utc0' ? '&timeZone=0' : '';
@@ -417,6 +663,63 @@ export async function fetchBinanceQuotes(
   return quotes;
 }
 
+/** UTC-day open per contract, so futures quotes can use the same 0:00 UTC basis as spot. */
+const utc0OpenBySymbol = new Map<string, { day: number; open: number }>();
+
+async function fetchFuturesUtc0Open(apiSymbol: string): Promise<number | null> {
+  const day = Math.floor(Date.now() / 86_400_000);
+  const cached = utc0OpenBySymbol.get(apiSymbol);
+  if (cached && cached.day === day) return cached.open;
+  const res = await fetch(
+    `${BINANCE_FUTURES_REST_URL}/fapi/v1/klines?symbol=${encodeURIComponent(apiSymbol)}&interval=1d&limit=1`,
+    { signal: AbortSignal.timeout(5000) },
+  );
+  if (!res.ok) return null;
+  const rows = (await res.json()) as unknown[][];
+  const bar = Array.isArray(rows) && rows.length > 0 ? parseBinanceKlineRow(rows[rows.length - 1]) : null;
+  if (!bar || !(bar.open > 0)) return null;
+  utc0OpenBySymbol.set(apiSymbol, { day: Math.floor(bar.timestamp / 86_400_000), open: bar.open });
+  return bar.open;
+}
+
+/** Futures has no `ticker/tradingDay`; take the 24h ticker and re-base it on the UTC-day open when asked. */
+async function fetchBinanceFuturesQuotes(
+  symbols: string[],
+  basis: CryptoChangeBasis,
+): Promise<Record<string, Quote>> {
+  const quotes: Record<string, Quote> = {};
+  await Promise.allSettled(
+    symbols.map(async (sym) => {
+      const apiSymbol = binanceFuturesApiSymbol(sym);
+      const res = await fetchMarkingFutures(
+        true,
+        `${BINANCE_FUTURES_REST_URL}/fapi/v1/ticker/24hr?symbol=${encodeURIComponent(apiSymbol)}`,
+        6000,
+      );
+      if (!res.ok) return;
+      const quote = parseBinanceTickerRow((await res.json()) as Record<string, string>);
+      if (!quote) return;
+      let reference = quote.prevClose;
+      if (basis === 'utc0') {
+        const open = await fetchFuturesUtc0Open(apiSymbol).catch(() => null);
+        if (open) reference = open;
+      }
+      const change = quote.price - reference;
+      quotes[sym] = {
+        ...quote,
+        id: sym,
+        symbol: sym,
+        name: sym,
+        prevClose: reference,
+        open: reference,
+        change,
+        changePercent: reference > 0 ? (change / reference) * 100 : 0,
+      };
+    }),
+  );
+  return quotes;
+}
+
 export function subscribeBinanceKline(
   symbol: string,
   timeframe: Timeframe,
@@ -424,8 +727,8 @@ export function subscribeBinanceKline(
   onCandle: (candle: Candle) => void,
 ): () => void {
   const interval = BINANCE_INTERVAL_MAP[timeframe] ?? '1d';
-  const cleanWs = wsBaseUrl.replace(/\/$/, '');
-  const streamUrl = `${cleanWs}/${symbol.toLowerCase()}@kline_${interval}`;
+  const wsRoute = binanceWsRoute(symbol, wsBaseUrl, 'market');
+  const streamUrl = `${wsRoute.base}/${wsRoute.stream}@kline_${interval}`;
 
   let stopped = false;
   let ws: WebSocket | null = null;
@@ -569,14 +872,19 @@ export function parseBinanceAggTrade(raw: unknown): TradeTick | null {
 /** Depth fetched for the order book panel; wide enough for coarse price grouping. */
 export const BINANCE_BOOK_DEPTH = 1000;
 
+/** Futures depth only accepts these limits. */
+const FUTURES_DEPTH_LIMITS = [5, 10, 20, 50, 100, 500, 1000];
+
 export async function fetchBinanceOrderBook(
   symbol: string,
   limit = 20,
   restBaseUrl = 'https://data-api.binance.vision',
 ): Promise<{ bids: OrderBookLevel[]; asks: OrderBookLevel[]; lastUpdateId?: number }> {
-  const base = restBaseUrl.replace(/\/$/, '');
-  const clamped = Math.min(Math.max(5, limit), 5000);
-  const url = `${base}/api/v3/depth?symbol=${encodeURIComponent(symbol.toUpperCase())}&limit=${clamped}`;
+  const route = binanceRestRoute(symbol, restBaseUrl);
+  const clamped = route.futures
+    ? FUTURES_DEPTH_LIMITS.find((n) => n >= limit) ?? 1000
+    : Math.min(Math.max(5, limit), 5000);
+  const url = `${route.base}${route.prefix}/depth?symbol=${encodeURIComponent(route.apiSymbol)}&limit=${clamped}`;
   const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error(`Binance depth HTTP ${res.status}`);
   const json = (await res.json()) as unknown;
@@ -589,6 +897,8 @@ export async function fetchBinanceOrderBook(
 export interface BinanceDepthDiff {
   firstUpdateId: number;
   finalUpdateId: number;
+  /** Futures only (`pu`): final update id of the previous event, used to chain events. */
+  prevFinalUpdateId?: number;
   bids: Array<[number, number]>;
   asks: Array<[number, number]>;
 }
@@ -609,13 +919,15 @@ function parseDiffSide(rows: unknown): Array<[number, number]> {
 /** Parses a `<symbol>@depth` diff event (qty 0 = level removed). */
 export function parseBinanceDepthDiff(raw: unknown): BinanceDepthDiff | null {
   if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as { e?: unknown; U?: unknown; u?: unknown; b?: unknown; a?: unknown };
+  const obj = raw as { e?: unknown; U?: unknown; u?: unknown; pu?: unknown; b?: unknown; a?: unknown };
   const firstUpdateId = Number(obj.U);
   const finalUpdateId = Number(obj.u);
   if (!Number.isFinite(firstUpdateId) || !Number.isFinite(finalUpdateId)) return null;
+  const prevFinalUpdateId = obj.pu === undefined ? undefined : Number(obj.pu);
   return {
     firstUpdateId,
     finalUpdateId,
+    ...(prevFinalUpdateId !== undefined && Number.isFinite(prevFinalUpdateId) ? { prevFinalUpdateId } : {}),
     bids: parseDiffSide(obj.b),
     asks: parseDiffSide(obj.a),
   };
@@ -629,6 +941,8 @@ export class BinanceLocalBook {
   private bids = new Map<number, number>();
   private asks = new Map<number, number>();
   private lastUpdateId = -1;
+  /** Futures: whether an event has been applied since the snapshot (then `pu` must chain). */
+  private chained = false;
 
   get synced(): boolean {
     return this.lastUpdateId >= 0;
@@ -638,6 +952,7 @@ export class BinanceLocalBook {
     this.bids.clear();
     this.asks.clear();
     this.lastUpdateId = -1;
+    this.chained = false;
   }
 
   loadSnapshot(snapshot: {
@@ -648,13 +963,24 @@ export class BinanceLocalBook {
     this.bids = new Map(snapshot.bids.map((l) => [l.price, l.volume]));
     this.asks = new Map(snapshot.asks.map((l) => [l.price, l.volume]));
     this.lastUpdateId = snapshot.lastUpdateId;
+    this.chained = false;
   }
 
   /** 'gap' means updates were missed and a fresh snapshot is required. */
   apply(diff: BinanceDepthDiff): 'applied' | 'stale' | 'gap' {
     if (!this.synced) return 'gap';
-    if (diff.finalUpdateId <= this.lastUpdateId) return 'stale';
-    if (diff.firstUpdateId > this.lastUpdateId + 1) return 'gap';
+    if (diff.prevFinalUpdateId !== undefined) {
+      // Futures: first event must straddle the snapshot id, later ones chain via `pu`.
+      if (diff.finalUpdateId < this.lastUpdateId) return 'stale';
+      const continues = diff.prevFinalUpdateId === this.lastUpdateId;
+      if (this.chained ? !continues : diff.firstUpdateId > this.lastUpdateId && !continues) {
+        return 'gap';
+      }
+      this.chained = true;
+    } else {
+      if (diff.finalUpdateId <= this.lastUpdateId) return 'stale';
+      if (diff.firstUpdateId > this.lastUpdateId + 1) return 'gap';
+    }
     for (const [price, qty] of diff.bids) {
       if (qty === 0) this.bids.delete(price);
       else this.bids.set(price, qty);
@@ -686,9 +1012,9 @@ export async function fetchBinanceRecentTrades(
   limit = 40,
   restBaseUrl = 'https://data-api.binance.vision',
 ): Promise<TradeTick[]> {
-  const base = restBaseUrl.replace(/\/$/, '');
+  const route = binanceRestRoute(symbol, restBaseUrl);
   const clamped = Math.min(Math.max(1, limit), 100);
-  const url = `${base}/api/v3/aggTrades?symbol=${encodeURIComponent(symbol.toUpperCase())}&limit=${clamped}`;
+  const url = `${route.base}${route.prefix}/aggTrades?symbol=${encodeURIComponent(route.apiSymbol)}&limit=${clamped}`;
   const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error(`Binance aggTrades HTTP ${res.status}`);
   const rows = (await res.json()) as unknown;
@@ -710,10 +1036,10 @@ export function subscribeBinanceOrderBook(
   onSnapshot: (snapshot: OrderBookSnapshot) => void,
   onError?: (err: Error) => void,
 ): () => void {
-  const cleanWs = wsBaseUrl.replace(/\/$/, '');
-  const symLower = symbol.toLowerCase();
-  const depthUrl = `${cleanWs}/${symLower}@depth@100ms`;
-  const tradeUrl = `${cleanWs}/${symLower}@aggTrade`;
+  const depthRoute = binanceWsRoute(symbol, wsBaseUrl, 'public');
+  const tradeRoute = binanceWsRoute(symbol, wsBaseUrl, 'market');
+  const depthUrl = `${depthRoute.base}/${depthRoute.stream}@depth@100ms`;
+  const tradeUrl = `${tradeRoute.base}/${tradeRoute.stream}@aggTrade`;
 
   let stopped = false;
   let depthWs: WebSocket | null = null;

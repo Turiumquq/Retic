@@ -23,7 +23,6 @@ export const QuickTimeframeModal: React.FC<QuickTimeframeModalProps> = ({
     settings,
     addCustomTimeframe,
     setSlotTimeframe,
-    showToast,
   } = useAppStore(
     useShallow((s) => ({
       slots: s.slots,
@@ -31,7 +30,6 @@ export const QuickTimeframeModal: React.FC<QuickTimeframeModalProps> = ({
       settings: s.settings,
       addCustomTimeframe: s.addCustomTimeframe,
       setSlotTimeframe: s.setSlotTimeframe,
-      showToast: s.showToast,
     })),
   );
 
@@ -72,13 +70,7 @@ export const QuickTimeframeModal: React.FC<QuickTimeframeModalProps> = ({
   const commit = () => {
     if (!parsed) return;
     if (!isBuiltin) {
-      const added = addCustomTimeframe(parsed.value);
-      if (added) {
-        showToast(
-          `已添加并切换至 ${parsed.fullLabel} (${parsed.label})`,
-          'success',
-        );
-      }
+      addCustomTimeframe(parsed.value);
     }
     setSlotTimeframe(activeSlot.slotId, parsed.value);
     onClose();

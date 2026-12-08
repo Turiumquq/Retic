@@ -57,6 +57,27 @@ export const ChartAreaIcon = makeIcon(24, (
   </>
 ));
 
+// ---- 16px · 24 格：分时时段 ----
+// 同一个 24 小时表盘（0 点在正上方，顺时针），实心扇区画出该时段的美东时间；四段拼起来正好一整圈，全天即实心圆。
+
+const SESSION_DIAL = <circle cx="12" cy="12" r="9" />;
+const sessionIcon = (fill: React.ReactNode) =>
+  makeIcon(24, (
+    <>
+      {SESSION_DIAL}
+      {fill}
+    </>
+  ));
+const sector = (d: string) => <path d={d} fill="currentColor" stroke="none" />;
+
+export const SessionPreIcon = sessionIcon(sector('M12 12L16.76 9.25A5.5 5.5 0 0 1 15.35 16.36Z'));
+export const SessionRegularIcon = sessionIcon(sector('M12 12L15.35 16.36A5.5 5.5 0 0 1 7.24 14.75Z'));
+export const SessionPostIcon = sessionIcon(sector('M12 12L7.24 14.75A5.5 5.5 0 0 1 7.24 9.25Z'));
+export const SessionOvernightIcon = sessionIcon(sector('M12 12L7.24 9.25A5.5 5.5 0 0 1 16.76 9.25Z'));
+export const SessionAllIcon = sessionIcon(
+  <circle cx="12" cy="12" r="5.5" fill="currentColor" stroke="none" />,
+);
+
 export const LayoutSingleIcon = makeIcon(24, LAYOUT_FRAME);
 
 export const LayoutColumnsIcon = makeIcon(24, (

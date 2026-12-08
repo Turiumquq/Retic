@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { formatCssColor, parseCssColor } from '../utils/themeLab.js';
 import { useDismiss } from '../utils/useDismiss.js';
 
 /** Grays on top, then hue columns from light (top) to dark (bottom). */
@@ -14,22 +15,34 @@ export const COLOR_PICKER_PALETTE: string[][] = [
 ];
 
 const HEX_RE = /^#[0-9a-fA-F]{6}$/;
+const HEX_INPUT_RE = /^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const POPOVER_WIDTH = 236;
 
 interface ColorPickerButtonProps {
+  /** Any CSS color (hex / hex8 / rgb / rgba). */
   value: string;
-  onChange: (hex: string) => void;
+  onChange: (color: string) => void;
+  /** Keep the current opacity when a new hue is picked; output becomes rgba when alpha < 1. */
+  supportsAlpha?: boolean;
   className?: string;
-  title?: string;
+  ariaLabel?: string;
   fallback?: string;
+  /** Custom trigger content; without it the button itself is filled with the color. */
+  children?: ReactNode;
 }
 
+/**
+ * Preset-first color picker: a palette grid, plus a hex field and the system
+ * picker for anything outside the palette.
+ */
 export function ColorPickerButton({
   value,
   onChange,
+  supportsAlpha = false,
   className = 'ind-color-swatch-btn',
-  title = '选择颜色',
+  ariaLabel = '颜色',
   fallback = '#2962ff',
+  children,
 }: ColorPickerButtonProps) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -37,7 +50,14 @@ export function ColorPickerButton({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const nativeRef = useRef<HTMLInputElement>(null);
-  const current = HEX_RE.test(value) ? value : fallback;
+
+  const parsed = parseCssColor(value || '');
+  const hex = HEX_RE.test(parsed.hex) ? parsed.hex.toLowerCase() : fallback.toLowerCase();
+  const alpha = supportsAlpha ? parsed.alpha : 1;
+  const emit = (nextHex: string) => onChange(formatCssColor(nextHex.toLowerCase(), alpha));
+
+  const [draft, setDraft] = useState(hex.toUpperCase());
+  useEffect(() => setDraft(hex.toUpperCase()), [hex, open]);
 
   // The popover is portaled to <body> so modals with overflow:hidden can't clip it;
   // treat both the button and the popover as "inside" for outside-click dismissal.
@@ -69,9 +89,21 @@ export function ColorPickerButton({
     };
   }, [open]);
 
-  const pick = (hex: string) => {
-    onChange(hex);
+  const pick = (next: string) => {
+    emit(next);
     setOpen(false);
+  };
+
+  const commitDraft = () => {
+    const m = draft.trim().match(HEX_INPUT_RE);
+    if (!m) {
+      setDraft(hex.toUpperCase());
+      return;
+    }
+    const body = m[1].length === 3 ? m[1].split('').map((c) => c + c).join('') : m[1];
+    const next = `#${body.toLowerCase()}`;
+    if (next !== hex) emit(next);
+    setDraft(next.toUpperCase());
   };
 
   return (
@@ -79,25 +111,31 @@ export function ColorPickerButton({
       <button
         ref={buttonRef}
         type="button"
-        className={className}
-        style={{ backgroundColor: current }}
+        className={`${className}${open ? ' is-open' : ''}`}
+        style={children ? undefined : { backgroundColor: value || hex }}
+        aria-label={ariaLabel}
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-      />
+      >
+        {children}
+      </button>
       {open &&
         createPortal(
           <div
             ref={popoverRef}
             className="color-picker-popover"
+            data-popover-layer=""
             style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999, width: POPOVER_WIDTH }}
           >
             <div className="color-picker-grid">
-              {COLOR_PICKER_PALETTE.flat().map((hex) => (
+              {COLOR_PICKER_PALETTE.flat().map((cell) => (
                 <button
-                  key={hex}
+                  key={cell}
                   type="button"
-                  className={`color-picker-cell ${current.toLowerCase() === hex ? 'active' : ''}`}
-                  style={{ backgroundColor: hex }}
-                  onClick={() => pick(hex)}
+                  aria-label={cell}
+                  className={`color-picker-cell ${hex === cell ? 'active' : ''}`}
+                  style={{ backgroundColor: cell }}
+                  onClick={() => pick(cell)}
                 />
               ))}
             </div>
@@ -107,16 +145,31 @@ export function ColorPickerButton({
                 className="color-picker-custom"
                 onClick={() => nativeRef.current?.click()}
               >
-                <span className="color-picker-plus">+</span>
-                自定义颜色
+                <span className="color-picker-custom-chip" style={{ backgroundColor: hex }} />
+                自定义
               </button>
-              <span className="color-picker-current mono">{current.toUpperCase()}</span>
+              <input
+                type="text"
+                className="color-picker-hex mono"
+                value={draft}
+                maxLength={7}
+                spellCheck={false}
+                aria-label="色值"
+                onChange={(e) => setDraft(e.target.value)}
+                onBlur={commitDraft}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitDraft();
+                  }
+                }}
+              />
               <input
                 ref={nativeRef}
                 type="color"
                 className="color-picker-native"
-                value={current}
-                onChange={(e) => onChange(e.target.value)}
+                value={hex}
+                onChange={(e) => emit(e.target.value)}
                 tabIndex={-1}
               />
             </div>

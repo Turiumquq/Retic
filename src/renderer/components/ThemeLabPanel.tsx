@@ -37,6 +37,7 @@ import {
 } from '../utils/themeInspector.js';
 import { DEFAULT_TICK_TEXT_COLOR, getMarketUpDownColors } from '../engine/klineAdapter.js';
 import { APP_FONT_STACK } from '../../shared/defaults.js';
+import { ColorPickerButton } from './ColorPickerButton.js';
 
 type LabTab = 'ui' | 'chart' | 'axes' | 'components' | 'company' | 'font';
 
@@ -324,16 +325,15 @@ const ColorControlRow: React.FC<ColorControlRowProps> = ({
     >
       <span className={`tl-label ${modified ? 'modified' : ''}`}>{label}</span>
       <div className="tl-controls">
-        <label className="tl-swatch-wrap">
+        <ColorPickerButton
+          value={value}
+          supportsAlpha={supportsAlpha}
+          className="tl-swatch-wrap"
+          ariaLabel={label}
+          onChange={onChange}
+        >
           <span className="tl-swatch-preview" style={{ backgroundColor: value }} />
-          <input
-            type="color"
-            className="tl-color-native"
-            value={hex}
-            aria-label={label}
-            onChange={(e) => onChange(formatCssColor(e.target.value, supportsAlpha ? alpha : 1))}
-          />
-        </label>
+        </ColorPickerButton>
 
         {supportsAlpha && (
           <>
@@ -895,7 +895,6 @@ export const ThemeLabPanel: React.FC = () => {
       [resolvedTheme]: { css: {}, chart: {} },
       fonts: {},
     });
-    showToast('已恢复默认配色与字体', 'info');
   };
 
   const handleCopyConfig = async () => {
@@ -905,7 +904,6 @@ export const ThemeLabPanel: React.FC = () => {
     });
     try {
       await navigator.clipboard.writeText(json);
-      showToast('已复制调色配置 JSON', 'success');
     } catch {
       showToast('复制失败', 'error');
     }
@@ -920,7 +918,6 @@ export const ThemeLabPanel: React.FC = () => {
     commit(parsed);
     setImportOpen(false);
     setImportText('');
-    showToast('已载入调色配置', 'success');
   };
 
   const startDrag = (e: React.MouseEvent<HTMLDivElement>) => {

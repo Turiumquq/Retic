@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { GripVertical, Lock, Trash2, Unlock } from 'lucide-react';
+import { ColorPickerButton } from './ColorPickerButton.js';
 import {
-  DRAWING_COLOR_PRESETS,
   DRAWING_TOOL_META,
   type DrawingConfig,
   type SelectedDrawingSnapshot,
@@ -56,7 +56,7 @@ export const DrawingFloatingBar: React.FC<DrawingFloatingBarProps> = ({
   onOpenSettings,
   onDelete,
 }) => {
-  const [openMenu, setOpenMenu] = useState<'color' | 'width' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'width' | null>(null);
   const [pos, setPos] = useState<BarPos>(loadPos);
   const barRef = useRef<HTMLDivElement | null>(null);
 
@@ -140,44 +140,18 @@ export const DrawingFloatingBar: React.FC<DrawingFloatingBarProps> = ({
       >
         <GripVertical size={13} />
       </span>
-      {/* Color swatch + popover */}
-      <div style={{ position: 'relative' }}>
-        <button
-          className={`dfb-btn ${openMenu === 'color' ? 'active' : ''}`}
-          onClick={() => setOpenMenu(openMenu === 'color' ? null : 'color')}
-        >
-          <span
-            className="dfb-color-dot"
-            style={{ backgroundColor: activeColor }}
-          />
-        </button>
-
-        {openMenu === 'color' && (
-          <div className="dfb-popover">
-            <div className="dfb-swatch-grid">
-              {DRAWING_COLOR_PRESETS.map((hex) => (
-                <button
-                  key={hex}
-                  className={`dfb-swatch ${activeColor.toLowerCase() === hex.toLowerCase() ? 'active' : ''}`}
-                  style={{ backgroundColor: hex }}
-                  onClick={() => {
-                    onPatchConfig({ color: hex });
-                    setOpenMenu(null);
-                  }}
-                />
-              ))}
-            </div>
-            <label className="dfb-custom-color">
-              <span>自定义色</span>
-              <input
-                type="color"
-                value={/^#[0-9a-fA-F]{6}$/.test(activeColor) ? activeColor : '#5e8bff'}
-                onChange={(e) => onPatchConfig({ color: e.target.value })}
-              />
-            </label>
-          </div>
-        )}
-      </div>
+      <ColorPickerButton
+        value={activeColor}
+        fallback="#5e8bff"
+        className="dfb-btn"
+        ariaLabel="颜色"
+        onChange={(hex) => {
+          setOpenMenu(null);
+          onPatchConfig({ color: hex });
+        }}
+      >
+        <span className="dfb-color-dot" style={{ backgroundColor: activeColor }} />
+      </ColorPickerButton>
 
       {/* Line width dropdown */}
       <div style={{ position: 'relative' }}>

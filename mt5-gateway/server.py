@@ -902,7 +902,7 @@ async def lifespan(_app: FastAPI):
         bridge.shutdown()
 
 
-app = FastAPI(title="AntiTrade MT5 Local Gateway", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Retic MT5 Local Gateway", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

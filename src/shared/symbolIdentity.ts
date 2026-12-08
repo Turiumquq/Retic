@@ -1,5 +1,6 @@
 import { MARKET_LABELS } from './defaults.js';
 import type { CompanyFundamentals, Instrument } from './types.js';
+import { cryptoContractKind } from './cryptoContract.js';
 
 export interface SymbolIdentityInfo {
   /** Full company / instrument name (e.g. "Intel Corporation", "贵州茅台酒股份有限公司"). */
@@ -117,8 +118,10 @@ function resolveFallbackCategories(inst: Instrument): string[] {
     return ['基金', 'ETF'];
   }
   switch (inst.market) {
-    case 'CRYPTO':
-      return ['加密货币', '现货'];
+    case 'CRYPTO': {
+      const kind = cryptoContractKind(inst.symbol);
+      return ['加密货币', kind === 'perpetual' ? '永续合约' : kind === 'delivery' ? '交割合约' : '现货'];
+    }
     case 'FOREX':
       return ['外汇', '货币对'];
     case 'FUTURES': {

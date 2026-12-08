@@ -1,5 +1,6 @@
 import React, { useId } from 'react';
 import type { Instrument } from '../../shared/types.js';
+import { cryptoPairSymbol } from '../../shared/cryptoContract.js';
 import { useStockLogo } from '../utils/stockLogos.js';
 
 interface SymbolIconProps {
@@ -27,7 +28,7 @@ function hashCode(str: string): number {
 }
 
 function extractCryptoBase(symbol: string): string {
-  const clean = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const clean = cryptoPairSymbol(symbol).replace(/[^A-Z0-9]/g, '');
   for (const suffix of ['USDT', 'USDC', 'BUSD', 'FDUSD', 'USD']) {
     if (clean.length > suffix.length && clean.endsWith(suffix)) {
       return clean.slice(0, -suffix.length);
@@ -237,7 +238,7 @@ export const SymbolIcon: React.FC<SymbolIconProps> = ({ instrument, size = 18 })
   const sym = instrument.symbol.toUpperCase();
   const logo = useStockLogo(instrument);
 
-  // Real company logo (US / A 股 / 港股), downloaded once and cached locally.
+  // Real logo (US / A 股 / 港股 / crypto), downloaded once and cached locally.
   // Until it arrives, or if none exists, the drawn badge below is used.
   if (logo) {
     return (

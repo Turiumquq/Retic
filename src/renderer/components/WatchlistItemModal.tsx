@@ -41,6 +41,16 @@ export const WatchlistItemModal: React.FC<WatchlistItemModalProps> = ({
     setNote(meta?.note ?? '');
   }, [instrument?.id, meta?.customPrecision, meta?.note]);
 
+  // An open SelectBox handles its own Esc on `document` and stops it there.
+  useEffect(() => {
+    if (!instrument) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [instrument, onClose]);
+
   if (!instrument) return null;
 
   const handleSave = () => {

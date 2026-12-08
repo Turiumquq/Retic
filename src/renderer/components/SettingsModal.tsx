@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -18,6 +19,7 @@ import { DEFAULT_SETTINGS } from '../../shared/defaults.js';
 import { useShallow } from 'zustand/react/shallow';
 import { type SettingsTab, useAppStore } from '../store/useAppStore.js';
 import { useBackdropDismiss } from '../utils/useDismiss.js';
+import { ColorPickerButton } from './ColorPickerButton.js';
 import { SelectBox } from './SelectBox.js';
 import { getMarketUpDownColors } from '../engine/klineAdapter.js';
 import {
@@ -50,8 +52,6 @@ const COLOR_SCHEME_OPTIONS: Array<{ value: ColorScheme; label: string }> = [
   { value: 'intl', label: '绿涨红跌' },
   { value: 'colorblind', label: '蓝涨橙跌' },
 ];
-
-const DRAWING_COLORS = ['#e0a629', '#ececed', '#2962ff', '#e5484d', '#00b578', '#a855f7'];
 
 const NAV_TABS: Array<{ key: SettingsTab; label: string; icon: React.FC }> = [
   { key: 'appearance', label: '外观与主题', icon: SettingsAppearanceIcon },
@@ -98,37 +98,67 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<{ keys: string; desc:
   },
 ];
 
-const UP_CANDLE_KEYS: SettingsChartColorKey[] = ['upColor', 'upBorderColor', 'upWickColor'];
-const DOWN_CANDLE_KEYS: SettingsChartColorKey[] = ['downColor', 'downBorderColor', 'downWickColor'];
+/** K-line parts: each row shows / hides the part and holds its up and down colors. */
+const CANDLE_PARTS: ReadonlyArray<{
+  label: string;
+  show: 'candleShowBody' | 'candleShowBorder' | 'candleShowWick';
+  up: SettingsChartColorKey;
+  down: SettingsChartColorKey;
+}> = [
+  { label: '实体', show: 'candleShowBody', up: 'upColor', down: 'downColor' },
+  { label: '边框', show: 'candleShowBorder', up: 'upBorderColor', down: 'downBorderColor' },
+  { label: '影线', show: 'candleShowWick', up: 'upWickColor', down: 'downWickColor' },
+];
 const HIGH_LOW_KEYS: SettingsChartColorKey[] = ['highColor', 'lowColor'];
 
-const ToggleSwitch: React.FC<{
+/** An on/off option: square checkbox before the name, the whole name is clickable. */
+const CheckBox: React.FC<{
   checked: boolean;
   onChange: (next: boolean) => void;
-}> = ({ checked, onChange }) => (
+  children: React.ReactNode;
+}> = ({ checked, onChange, children }) => (
   <button
     type="button"
-    role="switch"
+    role="checkbox"
     aria-checked={checked}
-    className={`toggle-switch ${checked ? 'on' : ''}`}
+    className="set-check"
     onClick={() => onChange(!checked)}
-  />
+  >
+    <span className="set-check-box">
+      <Check size={12} strokeWidth={3.2} />
+    </span>
+    {children}
+  </button>
 );
 
-/** A titled group of rows: small title, hairline rule, optional action on the right. */
+const CheckRow: React.FC<{
+  label: string;
+  sub?: string;
+  nested?: boolean;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}> = ({ label, sub, nested, checked, onChange }) => (
+  <div className={`settings-row is-check${nested ? ' is-nested' : ''}`}>
+    <CheckBox checked={checked} onChange={onChange}>
+      <span className="settings-row-text">
+        <span className="settings-row-label">{label}</span>
+        {sub && <span className="settings-row-sub">{sub}</span>}
+      </span>
+    </CheckBox>
+  </div>
+);
+
+/** A titled group of rows, optional action at the right end of the title. */
 const SettingsSection: React.FC<{
   title: string;
-  desc?: React.ReactNode;
   action?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ title, desc, action, children }) => (
+}> = ({ title, action, children }) => (
   <section className="settings-section">
     <header className="settings-section-head">
       <span className="settings-section-label">{title}</span>
-      <span className="settings-section-rule" aria-hidden="true" />
       {action}
     </header>
-    {desc && <div className="settings-section-desc">{desc}</div>}
     <div className="settings-section-body">{children}</div>
   </section>
 );
@@ -136,9 +166,11 @@ const SettingsSection: React.FC<{
 const SettingRow: React.FC<{
   label: React.ReactNode;
   sub?: React.ReactNode;
+  /** Belongs to the master switch or disclosure row above it. */
+  nested?: boolean;
   children?: React.ReactNode;
-}> = ({ label, sub, children }) => (
-  <div className="settings-row">
+}> = ({ label, sub, nested, children }) => (
+  <div className={`settings-row${nested ? ' is-nested' : ''}`}>
     <div className="settings-row-text">
       <div className="settings-row-label">{label}</div>
       {sub && <div className="settings-row-sub">{sub}</div>}
@@ -147,32 +179,30 @@ const SettingRow: React.FC<{
   </div>
 );
 
-/** Color chip that opens the native picker. Keeps the existing alpha when `supportsAlpha`. */
+/** Color chip (plus optional caption) that opens the preset color picker. */
 const ColorSwatch: React.FC<{
   value: string;
   label: string;
   caption?: string;
   modified?: boolean;
   supportsAlpha?: boolean;
+  /** Large square chip on a white tile (K-line up / down pairs). */
+  tile?: boolean;
   onChange: (next: string) => void;
-}> = ({ value, label, caption, modified, supportsAlpha, onChange }) => {
-  const { hex, alpha } = parseCssColor(value);
-  return (
-    <label className={`set-swatch ${modified ? 'is-modified' : ''}`} data-tip={`${label} · ${value}`}>
-      <span className="set-swatch-chip">
-        <span className="set-swatch-fill" style={{ background: value }} />
-        <input
-          type="color"
-          className="set-swatch-native"
-          value={hex}
-          aria-label={label}
-          onChange={(e) => onChange(formatCssColor(e.target.value, supportsAlpha ? alpha : 1))}
-        />
-      </span>
-      {caption && <span className="set-swatch-caption">{caption}</span>}
-    </label>
-  );
-};
+}> = ({ value, label, caption, modified, supportsAlpha, tile, onChange }) => (
+  <ColorPickerButton
+    value={value}
+    supportsAlpha={supportsAlpha}
+    className={`set-swatch${tile ? ' set-tile' : ''}${modified ? ' is-modified' : ''}`}
+    ariaLabel={label}
+    onChange={onChange}
+  >
+    <span className="set-swatch-chip">
+      <span className="set-swatch-fill" style={{ background: value }} />
+    </span>
+    {caption && <span className="set-swatch-caption">{caption}</span>}
+  </ColorPickerButton>
+);
 
 const ColorResetButton: React.FC<{ visible: boolean; label: string; onClick: () => void }> = ({
   visible,
@@ -219,7 +249,6 @@ const ColorField: React.FC<{
           <span className="set-alpha-pct mono">{pct}%</span>
         </>
       )}
-      <span className="set-color-hex mono">{hex}</span>
       <ColorSwatch
         value={value}
         label={label}
@@ -227,6 +256,7 @@ const ColorField: React.FC<{
         supportsAlpha={supportsAlpha}
         onChange={onChange}
       />
+      <span className="set-color-hex mono">{hex}</span>
       <ColorResetButton visible={modified} label={label} onClick={onReset} />
     </div>
   );
@@ -300,6 +330,7 @@ export const SettingsModal: React.FC = () => {
   const [checking, setChecking] = useState(false);
   const [launchingMt5, setLaunchingMt5] = useState(false);
   const [csvMsg, setCsvMsg] = useState<string | null>(null);
+  const [resetArmed, setResetArmed] = useState(false);
   const [futuPortDraft, setFutuPortDraft] = useState(String(settings.futuPort));
   const customEndpointCount = (['binanceRestUrl', 'binanceWsUrl', 'gateRestUrl'] as const).filter(
     (k) => settings[k] !== DEFAULT_SETTINGS[k],
@@ -310,6 +341,11 @@ export const SettingsModal: React.FC = () => {
   useEffect(() => {
     setFutuPortDraft(String(settings.futuPort));
   }, [settings.futuPort]);
+
+  // A pending reset confirmation never survives leaving the page or the modal.
+  useEffect(() => {
+    setResetArmed(false);
+  }, [settingsOpen, settingsTab]);
 
   // Canvas background default = the theme surface color; read it after the theme has applied.
   useEffect(() => {
@@ -339,7 +375,6 @@ export const SettingsModal: React.FC = () => {
 
   if (!settingsOpen) return null;
 
-  const themeLabel = resolvedTheme === 'dark' ? '深色' : '浅色';
 
   const mutateLab = (fn: (state: ThemeLabState) => ThemeLabState) => {
     commitThemeLabState(fn(loadThemeLabState()), resolvedTheme);
@@ -354,7 +389,6 @@ export const SettingsModal: React.FC = () => {
 
   const handleResetChartColors = () => {
     mutateLab((s) => resetChartColors(s, resolvedTheme));
-    showToast(`已恢复${themeLabel}主题的 K 线默认配色`, 'success');
   };
 
   const handleCheckHealth = async () => {
@@ -375,7 +409,9 @@ export const SettingsModal: React.FC = () => {
         if (!settings.mt5TerminalPath && res.path) {
           updateSettings({ mt5TerminalPath: res.path });
         }
-        showToast(res.detail, res.alreadyRunning ? 'info' : 'success');
+        if (res.alreadyRunning) {
+          showToast(res.detail, 'info');
+        }
       } else {
         showToast(res.detail, 'error');
       }
@@ -408,7 +444,7 @@ export const SettingsModal: React.FC = () => {
   };
 
   const handleExportWorkspace = async () => {
-    const ok = await window.tradingAPI.exportWorkspaceJson({
+    await window.tradingAPI.exportWorkspaceJson({
       watchlist,
       watchlists,
       activeWatchlistId,
@@ -423,7 +459,6 @@ export const SettingsModal: React.FC = () => {
       tabs,
       activeTabId,
     });
-    if (ok) showToast('工作区配置备份已导出', 'success');
   };
 
   const handleImportWorkspace = async () => {
@@ -431,7 +466,6 @@ export const SettingsModal: React.FC = () => {
       const imported = await window.tradingAPI.importWorkspaceJson();
       if (imported) {
         replaceWorkspaceState(imported);
-        showToast('已恢复导入的工作区配置', 'success');
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '导入备份失败', 'error');
@@ -439,9 +473,8 @@ export const SettingsModal: React.FC = () => {
   };
 
   const inputStyle: React.CSSProperties = {
-    width: 300,
-    padding: '5px 8px',
-    fontSize: 'var(--ui-font-sm)',
+    width: '100%',
+    padding: '0 10px',
   };
 
   const anyModified = (keys: SettingsChartColorKey[]) => keys.some((k) => chartColors.modified[k]);
@@ -449,13 +482,13 @@ export const SettingsModal: React.FC = () => {
   return (
     <div className="modal-backdrop" {...backdropDismiss(() => setSettingsOpen(false))}>
       <div
-        className="modal-card"
-        style={{ width: 760, maxWidth: '94vw', height: 580, maxHeight: '92vh' }}
+        className="modal-card settings-card"
+        style={{ width: 700, maxWidth: '94vw', height: 640, maxHeight: '92vh' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
           <span>设置</span>
-          <button className="tb-btn" onClick={() => setSettingsOpen(false)}>
+          <button className="tb-btn" aria-label="关闭" onClick={() => setSettingsOpen(false)}>
             <X size={16} />
           </button>
         </div>
@@ -486,6 +519,7 @@ export const SettingsModal: React.FC = () => {
                 <SettingsSection title="主题与配色">
                   <SettingRow label="界面主题">
                     <SelectBox
+                      fit
                       options={[
                         { value: 'dark' as ThemeMode, label: '深色' },
                         { value: 'light' as ThemeMode, label: '浅色' },
@@ -497,6 +531,7 @@ export const SettingsModal: React.FC = () => {
                   </SettingRow>
                   <SettingRow label="涨跌颜色习惯" sub="K 线单独改过的颜色不随此切换">
                     <SelectBox
+                      fit
                       options={COLOR_SCHEME_OPTIONS}
                       value={settings.colorScheme}
                       onChange={(colorScheme) => updateSettings({ colorScheme })}
@@ -519,6 +554,7 @@ export const SettingsModal: React.FC = () => {
                 <SettingsSection title="字体与缩放">
                   <SettingRow label="界面字号缩放">
                     <SelectBox
+                      fit
                       mono
                       options={[
                         { value: 90, label: '90%' },
@@ -534,6 +570,7 @@ export const SettingsModal: React.FC = () => {
                 <SettingsSection title="界面密度与动效">
                   <SettingRow label="列表行距密度">
                     <SelectBox
+                      fit
                       options={[
                         { value: 'comfortable', label: '标准' },
                         { value: 'compact', label: '紧凑' },
@@ -542,12 +579,12 @@ export const SettingsModal: React.FC = () => {
                       onChange={(density) => updateSettings({ density })}
                     />
                   </SettingRow>
-                  <SettingRow label="界面动效" sub="系统开启“减少动态效果”时自动关闭">
-                    <ToggleSwitch
-                      checked={settings.animationsEnabled !== false}
-                      onChange={(animationsEnabled) => updateSettings({ animationsEnabled })}
-                    />
-                  </SettingRow>
+                  <CheckRow
+                    label="界面动效"
+                    sub="系统开启“减少动态效果”时自动关闭"
+                    checked={settings.animationsEnabled !== false}
+                    onChange={(animationsEnabled) => updateSettings({ animationsEnabled })}
+                  />
                 </SettingsSection>
               </>
             )}
@@ -556,7 +593,6 @@ export const SettingsModal: React.FC = () => {
               <>
                 <SettingsSection
                   title="K 线样式与颜色"
-                  desc={`颜色按${themeLabel}主题单独保存，与实时调色盘同步`}
                   action={
                     <button
                       type="button"
@@ -571,6 +607,7 @@ export const SettingsModal: React.FC = () => {
                 >
                   <SettingRow label="K 线样式">
                     <SelectBox<CandleStyle>
+                      fit
                       options={[
                         { value: 'candle_solid', label: '实心' },
                         { value: 'candle_up_stroke', label: '阳空阴实' },
@@ -580,66 +617,39 @@ export const SettingsModal: React.FC = () => {
                       onChange={(candleStyle) => updateSettings({ candleStyle })}
                     />
                   </SettingRow>
-                  <SettingRow label="上涨 K 线">
-                    <div className="set-color-field">
-                      <ColorSwatch
-                        caption="实体"
-                        label="上涨实体"
-                        value={chartColors.upColor}
-                        modified={chartColors.modified.upColor}
-                        onChange={(v) => setColor('upColor', v)}
-                      />
-                      <ColorSwatch
-                        caption="边框"
-                        label="上涨边框"
-                        value={chartColors.upBorderColor}
-                        modified={chartColors.modified.upBorderColor}
-                        onChange={(v) => setColor('upBorderColor', v)}
-                      />
-                      <ColorSwatch
-                        caption="影线"
-                        label="上涨影线"
-                        value={chartColors.upWickColor}
-                        modified={chartColors.modified.upWickColor}
-                        onChange={(v) => setColor('upWickColor', v)}
-                      />
-                      <ColorResetButton
-                        visible={anyModified(UP_CANDLE_KEYS)}
-                        label="上涨 K 线颜色"
-                        onClick={() => resetColors(UP_CANDLE_KEYS)}
-                      />
+                  {CANDLE_PARTS.map((part) => (
+                    <div key={part.show} className="settings-row">
+                      <CheckBox
+                        checked={settings[part.show] !== false}
+                        onChange={(on) => updateSettings({ [part.show]: on })}
+                      >
+                        <span className="settings-row-label">{part.label}</span>
+                      </CheckBox>
+                      <div className="set-color-field">
+                        <div className="set-color-pair">
+                          <ColorSwatch
+                            tile
+                            label={`上涨${part.label}`}
+                            value={chartColors[part.up]}
+                            modified={chartColors.modified[part.up]}
+                            onChange={(v) => setColor(part.up, v)}
+                          />
+                          <ColorSwatch
+                            tile
+                            label={`下跌${part.label}`}
+                            value={chartColors[part.down]}
+                            modified={chartColors.modified[part.down]}
+                            onChange={(v) => setColor(part.down, v)}
+                          />
+                        </div>
+                        <ColorResetButton
+                          visible={anyModified([part.up, part.down])}
+                          label={`${part.label}颜色`}
+                          onClick={() => resetColors([part.up, part.down])}
+                        />
+                      </div>
                     </div>
-                  </SettingRow>
-                  <SettingRow label="下跌 K 线">
-                    <div className="set-color-field">
-                      <ColorSwatch
-                        caption="实体"
-                        label="下跌实体"
-                        value={chartColors.downColor}
-                        modified={chartColors.modified.downColor}
-                        onChange={(v) => setColor('downColor', v)}
-                      />
-                      <ColorSwatch
-                        caption="边框"
-                        label="下跌边框"
-                        value={chartColors.downBorderColor}
-                        modified={chartColors.modified.downBorderColor}
-                        onChange={(v) => setColor('downBorderColor', v)}
-                      />
-                      <ColorSwatch
-                        caption="影线"
-                        label="下跌影线"
-                        value={chartColors.downWickColor}
-                        modified={chartColors.modified.downWickColor}
-                        onChange={(v) => setColor('downWickColor', v)}
-                      />
-                      <ColorResetButton
-                        visible={anyModified(DOWN_CANDLE_KEYS)}
-                        label="下跌 K 线颜色"
-                        onClick={() => resetColors(DOWN_CANDLE_KEYS)}
-                      />
-                    </div>
-                  </SettingRow>
+                  ))}
                   <SettingRow label="画布背景">
                     <ColorField
                       label="画布背景"
@@ -652,20 +662,19 @@ export const SettingsModal: React.FC = () => {
                 </SettingsSection>
 
                 <SettingsSection title="网格与坐标轴">
-                  <SettingRow label="水平网格线">
-                    <ToggleSwitch
-                      checked={settings.showGridHorizontal}
-                      onChange={(showGridHorizontal) => updateSettings({ showGridHorizontal })}
-                    />
-                  </SettingRow>
-                  <SettingRow label="垂直网格线">
-                    <ToggleSwitch
-                      checked={settings.showGridVertical}
-                      onChange={(showGridVertical) => updateSettings({ showGridVertical })}
-                    />
-                  </SettingRow>
+                  <CheckRow
+                    label="水平网格线"
+                    checked={settings.showGridHorizontal}
+                    onChange={(showGridHorizontal) => updateSettings({ showGridHorizontal })}
+                  />
+                  <CheckRow
+                    label="垂直网格线"
+                    checked={settings.showGridVertical}
+                    onChange={(showGridVertical) => updateSettings({ showGridVertical })}
+                  />
                   <SettingRow label="网格线型">
                     <SelectBox
+                      fit
                       options={[
                         { value: 'solid', label: '实线' },
                         { value: 'dashed', label: '虚线' },
@@ -686,6 +695,7 @@ export const SettingsModal: React.FC = () => {
                   </SettingRow>
                   <SettingRow label="十字光标线型">
                     <SelectBox
+                      fit
                       options={[
                         { value: 'dashed', label: '虚线' },
                         { value: 'solid', label: '实线' },
@@ -696,6 +706,7 @@ export const SettingsModal: React.FC = () => {
                   </SettingRow>
                   <SettingRow label="价格坐标轴位置">
                     <SelectBox
+                      fit
                       options={[
                         { value: 'right', label: '右侧' },
                         { value: 'left', label: '左侧' },
@@ -706,6 +717,7 @@ export const SettingsModal: React.FC = () => {
                   </SettingRow>
                   <SettingRow label="右侧未来空间留白">
                     <SelectBox
+                      fit
                       mono
                       options={[
                         { value: 24, label: '24px' },
@@ -719,17 +731,17 @@ export const SettingsModal: React.FC = () => {
                 </SettingsSection>
 
                 <SettingsSection title="标注与辅助线">
-                  <SettingRow label="最新价水平参考线">
-                    <ToggleSwitch
-                      checked={settings.showLastPriceLine}
-                      onChange={(showLastPriceLine) => updateSettings({ showLastPriceLine })}
-                    />
-                  </SettingRow>
+                  <CheckRow
+                    label="最新价水平参考线"
+                    checked={settings.showLastPriceLine}
+                    onChange={(showLastPriceLine) => updateSettings({ showLastPriceLine })}
+                  />
                   {settings.showLastPriceLine && (
                     <>
-                      <SettingRow label="最新价线颜色">
+                      <SettingRow nested label="最新价线颜色">
                         <div className="set-color-field">
                           <SelectBox
+                            fit
                             options={[
                               { value: 'follow' as const, label: '跟随涨跌' },
                               { value: 'custom' as const, label: '自定义' },
@@ -751,22 +763,21 @@ export const SettingsModal: React.FC = () => {
                           )}
                         </div>
                       </SettingRow>
-                      <SettingRow label="K 线倒计时">
-                        <ToggleSwitch
-                          checked={settings.showBarCountdown !== false}
-                          onChange={(showBarCountdown) => updateSettings({ showBarCountdown })}
-                        />
-                      </SettingRow>
+                      <CheckRow
+                        nested
+                        label="K 线倒计时"
+                        checked={settings.showBarCountdown !== false}
+                        onChange={(showBarCountdown) => updateSettings({ showBarCountdown })}
+                      />
                     </>
                   )}
-                  <SettingRow label="图内高低点标注">
-                    <ToggleSwitch
-                      checked={settings.showHighLowMark}
-                      onChange={(showHighLowMark) => updateSettings({ showHighLowMark })}
-                    />
-                  </SettingRow>
+                  <CheckRow
+                    label="图内高低点标注"
+                    checked={settings.showHighLowMark}
+                    onChange={(showHighLowMark) => updateSettings({ showHighLowMark })}
+                  />
                   {settings.showHighLowMark && (
-                    <SettingRow label="高低点标注颜色">
+                    <SettingRow nested label="高低点标注颜色">
                       <div className="set-color-field">
                         <ColorSwatch
                           caption="最高"
@@ -790,46 +801,43 @@ export const SettingsModal: React.FC = () => {
                       </div>
                     </SettingRow>
                   )}
-                  <SettingRow label="公司事件">
-                    <ToggleSwitch
-                      checked={settings.eventMarks !== false}
-                      onChange={(eventMarks) => updateSettings({ eventMarks })}
-                    />
-                  </SettingRow>
+                  <CheckRow
+                    label="公司事件"
+                    checked={settings.eventMarks !== false}
+                    onChange={(eventMarks) => updateSettings({ eventMarks })}
+                  />
                   {settings.eventMarks !== false && (
                     <>
-                      <SettingRow label="财报">
-                        <ToggleSwitch
-                          checked={settings.eventEarnings !== false}
-                          onChange={(eventEarnings) => updateSettings({ eventEarnings })}
-                        />
-                      </SettingRow>
-                      <SettingRow label="拆股 / 送转 / 合股">
-                        <ToggleSwitch
-                          checked={settings.eventSplits !== false}
-                          onChange={(eventSplits) => updateSettings({ eventSplits })}
-                        />
-                      </SettingRow>
-                      <SettingRow label="下次财报">
-                        <ToggleSwitch
-                          checked={settings.eventNextEarnings !== false}
-                          onChange={(eventNextEarnings) => updateSettings({ eventNextEarnings })}
-                        />
-                      </SettingRow>
+                      <CheckRow
+                        nested
+                        label="财报"
+                        checked={settings.eventEarnings !== false}
+                        onChange={(eventEarnings) => updateSettings({ eventEarnings })}
+                      />
+                      <CheckRow
+                        nested
+                        label="拆股 / 送转 / 合股"
+                        checked={settings.eventSplits !== false}
+                        onChange={(eventSplits) => updateSettings({ eventSplits })}
+                      />
+                      <CheckRow
+                        nested
+                        label="下次财报"
+                        checked={settings.eventNextEarnings !== false}
+                        onChange={(eventNextEarnings) => updateSettings({ eventNextEarnings })}
+                      />
                     </>
                   )}
-                  <SettingRow label="画布居中水印">
-                    <ToggleSwitch
-                      checked={settings.showWatermark}
-                      onChange={(showWatermark) => updateSettings({ showWatermark })}
-                    />
-                  </SettingRow>
-                  <SettingRow label="悬停详情卡">
-                    <ToggleSwitch
-                      checked={Boolean(settings.showHoverCard)}
-                      onChange={(showHoverCard) => updateSettings({ showHoverCard })}
-                    />
-                  </SettingRow>
+                  <CheckRow
+                    label="画布居中水印"
+                    checked={settings.showWatermark}
+                    onChange={(showWatermark) => updateSettings({ showWatermark })}
+                  />
+                  <CheckRow
+                    label="悬停详情卡"
+                    checked={Boolean(settings.showHoverCard)}
+                    onChange={(showHoverCard) => updateSettings({ showHoverCard })}
+                  />
                 </SettingsSection>
               </>
             )}
@@ -838,21 +846,15 @@ export const SettingsModal: React.FC = () => {
               <>
                 <SettingsSection title="画线默认样式">
                   <SettingRow label="颜色">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                      {DRAWING_COLORS.map((hex) => (
-                        <button
-                          key={hex}
-                          type="button"
-                          className={`flag-dot-btn ${settings.drawingColor === hex ? 'active' : ''}`}
-                          style={{ width: 18, height: 18, backgroundColor: hex }}
-                          aria-label={`画线颜色 ${hex}`}
-                          onClick={() => updateSettings({ drawingColor: hex })}
-                        />
-                      ))}
-                    </div>
+                    <ColorSwatch
+                      label="画线颜色"
+                      value={settings.drawingColor}
+                      onChange={(drawingColor) => updateSettings({ drawingColor })}
+                    />
                   </SettingRow>
                   <SettingRow label="线宽">
                     <SelectBox
+                      fit
                       mono
                       options={[
                         { value: 1, label: '1px' },
@@ -869,6 +871,7 @@ export const SettingsModal: React.FC = () => {
                 <SettingsSection title="时区与交易时段">
                   <SettingRow label="图表与底栏时区">
                     <SelectBox
+                      fit
                       options={[
                         { value: 'Asia/Shanghai' as TimezoneId, label: '北京 UTC+8' },
                         { value: 'America/New_York' as TimezoneId, label: '美东' },
@@ -878,17 +881,17 @@ export const SettingsModal: React.FC = () => {
                       onChange={(timezone) => updateSettings({ timezone })}
                     />
                   </SettingRow>
-                  <SettingRow label="美股盘前/盘后背景提示">
-                    <ToggleSwitch
-                      checked={settings.showUsExtendedHoursBg !== false}
-                      onChange={(showUsExtendedHoursBg) => updateSettings({ showUsExtendedHoursBg })}
-                    />
-                  </SettingRow>
+                  <CheckRow
+                    label="美股盘前/盘后背景提示"
+                    checked={settings.showUsExtendedHoursBg !== false}
+                    onChange={(showUsExtendedHoursBg) => updateSettings({ showUsExtendedHoursBg })}
+                  />
                 </SettingsSection>
 
                 <SettingsSection title="行情刷新">
                   <SettingRow label="自选行情刷新间隔">
                     <SelectBox
+                      fit
                       options={[
                         { value: 2000, label: '2s' },
                         { value: 5000, label: '5s' },
@@ -900,12 +903,11 @@ export const SettingsModal: React.FC = () => {
                       onChange={(quoteRefreshMs) => updateSettings({ quoteRefreshMs })}
                     />
                   </SettingRow>
-                  <SettingRow label="价格跳动高亮闪烁">
-                    <ToggleSwitch
-                      checked={settings.priceFlashEnabled}
-                      onChange={(priceFlashEnabled) => updateSettings({ priceFlashEnabled })}
-                    />
-                  </SettingRow>
+                  <CheckRow
+                    label="价格跳动高亮闪烁"
+                    checked={settings.priceFlashEnabled}
+                    onChange={(priceFlashEnabled) => updateSettings({ priceFlashEnabled })}
+                  />
                 </SettingsSection>
               </>
             )}
@@ -915,6 +917,7 @@ export const SettingsModal: React.FC = () => {
                 <SettingsSection title="行情通道">
                   <SettingRow label="加密货币主数据源" sub="不可用时自动切换备源">
                     <SelectBox
+                      fit
                       options={[
                         { value: 'binance', label: 'Binance Vision' },
                         { value: 'gate', label: 'Gate.io' },
@@ -971,7 +974,7 @@ export const SettingsModal: React.FC = () => {
                   </button>
                   {endpointsOpen && (
                     <>
-                      <SettingRow label="Binance REST">
+                      <SettingRow nested label="Binance REST">
                         <input
                           value={settings.binanceRestUrl}
                           onChange={(e) => updateSettings({ binanceRestUrl: e.target.value })}
@@ -979,7 +982,7 @@ export const SettingsModal: React.FC = () => {
                           style={inputStyle}
                         />
                       </SettingRow>
-                      <SettingRow label="Binance WS">
+                      <SettingRow nested label="Binance WS">
                         <input
                           value={settings.binanceWsUrl}
                           onChange={(e) => updateSettings({ binanceWsUrl: e.target.value })}
@@ -987,7 +990,7 @@ export const SettingsModal: React.FC = () => {
                           style={inputStyle}
                         />
                       </SettingRow>
-                      <SettingRow label="Gate.io REST">
+                      <SettingRow nested label="Gate.io REST">
                         <input
                           value={settings.gateRestUrl}
                           onChange={(e) => updateSettings({ gateRestUrl: e.target.value })}
@@ -1000,21 +1003,22 @@ export const SettingsModal: React.FC = () => {
                 </SettingsSection>
 
                 <SettingsSection title="MT5 本地网关">
-                  <SettingRow label="启用 MT5 本地网关" sub="未连接时回退免费源">
-                    <ToggleSwitch
-                      checked={settings.mt5Enabled}
-                      onChange={(mt5Enabled) => updateSettings({ mt5Enabled })}
-                    />
-                  </SettingRow>
+                  <CheckRow
+                    label="启用 MT5 本地网关"
+                    sub="未连接时回退免费源"
+                    checked={settings.mt5Enabled}
+                    onChange={(mt5Enabled) => updateSettings({ mt5Enabled })}
+                  />
                   {settings.mt5Enabled && (
                     <>
-                      <SettingRow label="随终端自动启动网关" sub="退出时一并关闭">
-                        <ToggleSwitch
-                          checked={settings.mt5AutoStart}
-                          onChange={(mt5AutoStart) => updateSettings({ mt5AutoStart })}
-                        />
-                      </SettingRow>
-                      <SettingRow label="网关地址">
+                      <CheckRow
+                        nested
+                        label="随终端自动启动网关"
+                        sub="退出时一并关闭"
+                        checked={settings.mt5AutoStart}
+                        onChange={(mt5AutoStart) => updateSettings({ mt5AutoStart })}
+                      />
+                      <SettingRow nested label="网关地址">
                         <input
                           value={settings.mt5GatewayUrl}
                           onChange={(e) => updateSettings({ mt5GatewayUrl: e.target.value })}
@@ -1023,20 +1027,20 @@ export const SettingsModal: React.FC = () => {
                           style={inputStyle}
                         />
                       </SettingRow>
-                      <SettingRow label="随终端自动打开 MT5">
-                        <ToggleSwitch
-                          checked={settings.mt5AutoLaunchTerminal}
-                          onChange={(mt5AutoLaunchTerminal) => updateSettings({ mt5AutoLaunchTerminal })}
-                        />
-                      </SettingRow>
-                      <SettingRow label="MT5 客户端">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <CheckRow
+                        nested
+                        label="随终端自动打开 MT5"
+                        checked={settings.mt5AutoLaunchTerminal}
+                        onChange={(mt5AutoLaunchTerminal) => updateSettings({ mt5AutoLaunchTerminal })}
+                      />
+                      <SettingRow nested label="MT5 客户端">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%' }}>
                           <input
                             value={settings.mt5TerminalPath}
                             onChange={(e) => updateSettings({ mt5TerminalPath: e.target.value })}
                             placeholder="留空自动检测 terminal64.exe"
                             className="mono"
-                            style={{ ...inputStyle, width: 200 }}
+                            style={{ ...inputStyle, flex: 1, minWidth: 0 }}
                           />
                           <button
                             type="button"
@@ -1060,15 +1064,15 @@ export const SettingsModal: React.FC = () => {
                 </SettingsSection>
 
                 <SettingsSection title="富途 OpenD">
-                  <SettingRow label="启用富途 OpenD" sub="未连接时回退免费源">
-                    <ToggleSwitch
-                      checked={settings.futuEnabled}
-                      onChange={(futuEnabled) => updateSettings({ futuEnabled })}
-                    />
-                  </SettingRow>
+                  <CheckRow
+                    label="启用富途 OpenD"
+                    sub="未连接时回退免费源"
+                    checked={settings.futuEnabled}
+                    onChange={(futuEnabled) => updateSettings({ futuEnabled })}
+                  />
                   {settings.futuEnabled && (
                     <>
-                      <SettingRow label="OpenD 地址">
+                      <SettingRow nested label="OpenD 地址">
                         <input
                           value={settings.futuHost}
                           onChange={(e) => updateSettings({ futuHost: e.target.value })}
@@ -1077,7 +1081,7 @@ export const SettingsModal: React.FC = () => {
                           style={inputStyle}
                         />
                       </SettingRow>
-                      <SettingRow label="WebSocket 端口">
+                      <SettingRow nested label="WebSocket 端口">
                         <input
                           type="text"
                           inputMode="numeric"
@@ -1097,7 +1101,7 @@ export const SettingsModal: React.FC = () => {
                           style={inputStyle}
                         />
                       </SettingRow>
-                      <SettingRow label="WebSocket 密钥">
+                      <SettingRow nested label="WebSocket 密钥">
                         <input
                           type="password"
                           value={settings.futuWsKey}
@@ -1107,15 +1111,13 @@ export const SettingsModal: React.FC = () => {
                           style={inputStyle}
                         />
                       </SettingRow>
-                      <SettingRow
+                      <CheckRow
+                        nested
                         label="启用 WSS 加密"
                         sub="需在 FutuOpenD 开启 WebSocket 端口"
-                      >
-                        <ToggleSwitch
-                          checked={settings.futuUseSsl}
-                          onChange={(futuUseSsl) => updateSettings({ futuUseSsl })}
-                        />
-                      </SettingRow>
+                        checked={settings.futuUseSsl}
+                        onChange={(futuUseSsl) => updateSettings({ futuUseSsl })}
+                      />
                     </>
                   )}
                 </SettingsSection>
@@ -1123,6 +1125,7 @@ export const SettingsModal: React.FC = () => {
                 <SettingsSection title="复权与涨跌口径">
                   <SettingRow label="股票默认复权">
                     <SelectBox
+                      fit
                       options={[
                         { value: 1 as const, label: '前复权' },
                         { value: 0 as const, label: '不复权' },
@@ -1134,6 +1137,7 @@ export const SettingsModal: React.FC = () => {
                   </SettingRow>
                   <SettingRow label="加密货币涨跌幅起算">
                     <SelectBox
+                      fit
                       options={[
                         { value: 'utc0', label: 'UTC 0 点' },
                         { value: 'rolling24h', label: '24 小时滚动' },
@@ -1165,14 +1169,34 @@ export const SettingsModal: React.FC = () => {
                       </button>
                     </div>
                   </SettingRow>
-                  <SettingRow label="重置所有设置" sub="不影响自选、画线与调色盘配色">
-                    <button
-                      type="button"
-                      className="pill-btn danger-hover"
-                      onClick={resetSettingsToDefault}
-                    >
-                      <span>重置</span>
-                    </button>
+                  <SettingRow label="重置所有设置" sub="收藏指标、自定义周期和网关配置也会恢复默认">
+                    {resetArmed ? (
+                      <div className="settings-inline-actions">
+                        <button type="button" className="pill-btn" onClick={() => setResetArmed(false)}>
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          className="pill-btn pill-btn-danger"
+                          autoFocus
+                          onClick={() => {
+                            setResetArmed(false);
+                            resetSettingsToDefault();
+                            showToast('已恢复默认设置');
+                          }}
+                        >
+                          确认重置
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="pill-btn danger-hover"
+                        onClick={() => setResetArmed(true)}
+                      >
+                        <span>重置</span>
+                      </button>
+                    )}
                   </SettingRow>
                 </SettingsSection>
               </>
@@ -1192,11 +1216,6 @@ export const SettingsModal: React.FC = () => {
           </div>
         </div>
 
-        <div className="modal-footer" style={{ justifyContent: 'flex-end' }}>
-          <button type="button" className="tb-btn tb-btn-primary" onClick={() => setSettingsOpen(false)}>
-            完成
-          </button>
-        </div>
       </div>
     </div>
   );

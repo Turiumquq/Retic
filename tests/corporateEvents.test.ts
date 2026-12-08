@@ -35,6 +35,26 @@ test('detects splits and reverse splits from the adjustment factor, ignoring div
   assert.equal(s[1].text, '10 股合为 1 股');
 });
 
+test('detects splits identically from raw vs qfq closes (Tencent US fallback)', () => {
+  const raw = [
+    { date: '2024-06-06', close: 1210 },
+    { date: '2024-06-07', close: 1208.88 },
+    { date: '2024-06-10', close: 121.79 },
+    { date: '2024-06-11', close: 120.91 },
+  ];
+  const qfq = [
+    { date: '2024-06-06', close: 120.43 },
+    { date: '2024-06-07', close: 120.32 },
+    { date: '2024-06-10', close: 121.22 },
+    { date: '2024-06-11', close: 120.34 },
+  ];
+  const s = detectSplitsFromCloses(raw, qfq);
+  assert.equal(s.length, 1);
+  assert.equal(s[0].date, '2024-06-10');
+  assert.equal(s[0].kind, 'split');
+  assert.equal(s[0].text, '1 股拆为 10 股');
+});
+
 test('split ratios simplify to small fractions', () => {
   assert.equal(describeSplit(1.5).text, '2 股拆为 3 股');
   assert.equal(describeSplit(10.02).text, '1 股拆为 10 股');

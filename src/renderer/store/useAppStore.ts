@@ -27,6 +27,12 @@ import type {
 } from '../../shared/types.js';
 import { mergeLiveQuote } from '../../shared/quoteUtils.js';
 import {
+  MAIN_WINDOW_ID,
+  SHARED_STATE_KEYS,
+  type SharedStateKey,
+  type SharedStatePatch,
+} from '../../shared/multiWindow.js';
+import {
   closedBarsOf,
   closePollIntervalMs,
   createAlert,
@@ -125,7 +131,7 @@ const DRAWING_HISTORY_LIMIT = 100;
 export interface ToastMessage {
   id: number;
   text: string;
-  tone: 'info' | 'success' | 'error';
+  tone: 'info' | 'error';
 }
 
 export interface FundamentalsEntry {
@@ -183,7 +189,7 @@ interface AppStore extends PersistedState {
 
   // Drawing undo / redo, per drawing key (session only)
   drawingHistory: Record<string, DrawingHistory>;
-  drawingRestoreCommand: { seq: number; key: string } | null;
+  drawingRestoreCommand: { seq: number; keys: string[] } | null;
 
   // Actions
   initApp: () => Promise<void>;
@@ -212,6 +218,18 @@ interface AppStore extends PersistedState {
   ) => void;
   switchAdjacentTab: (delta: 1 | -1) => void;
   switchTabByIndex: (index: number) => void;
+  /** Opens a tab in a new window and drops it here; `atCursor` places the window under the pointer. */
+  moveTabToNewWindow: (tabId: string, options?: { atCursor?: boolean }) => Promise<void>;
+  /** Adds a tab dragged in from another window. */
+  receiveTransferredTab: (
+    tab: WorkspaceTab,
+    targetId?: string,
+    position?: 'before' | 'after',
+  ) => void;
+  /** Drops a tab another window took; closes this window if it was the last one. */
+  removeTransferredTab: (tabId: string) => void;
+  /** Applies shared fields another window changed. */
+  applyRemoteShared: (patch: SharedStatePatch) => void;
 
   setLayout: (layout: LayoutMode) => void;
   setActiveSlot: (slotId: string) => void;
@@ -225,6 +243,8 @@ interface AppStore extends PersistedState {
   toggleFavoriteChartKind: (kind: ChartKind) => void;
   setSlotChartType: (slotId: string, chartType: CandleChartType) => void;
   setSlotAreaSessionFilter: (slotId: string, filter: UsSessionFilter) => void;
+  /** Enter 分时; a session filter (US) is applied in the same step. */
+  setSlotIntraday: (slotId: string, intraday: boolean, filter?: UsSessionFilter) => void;
   setSlotYAxisMode: (slotId: string, mode: YAxisScaleMode) => void;
 
   addBuiltinIndicator: (slotId: string, name: string) => void;
@@ -344,24 +364,41 @@ const defaults = createDefaultState();
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let toastSeq = 0;
 
-function extractPersistedState(s: AppStore): PersistedState {
-  return {
-    watchlist: s.watchlist,
-    watchlists: s.watchlists,
-    activeWatchlistId: s.activeWatchlistId,
-    watchlistMeta: s.watchlistMeta,
-    watchlistGroups: s.watchlistGroups,
+export function currentWindowId(): string {
+  return window.tradingAPI?.windowId ?? MAIN_WINDOW_ID;
+}
+
+export function isMainWindow(): boolean {
+  return currentWindowId() === MAIN_WINDOW_ID;
+}
+
+/**
+ * Shared values as last saved or received from another window. A save carries
+ * only the shared fields that changed since, so one window never writes back
+ * another window's newer data with its own stale copy.
+ */
+const lastSyncedShared: Partial<Record<SharedStateKey, unknown>> = {};
+
+function markSharedSynced(s: Pick<AppStore, SharedStateKey>): void {
+  for (const key of SHARED_STATE_KEYS) lastSyncedShared[key] = s[key];
+}
+
+function buildSavePayload(s: AppStore): Partial<PersistedState> {
+  const payload: Partial<PersistedState> = {
     uiState: s.uiState,
-    scripts: s.scripts,
-    drawings: s.drawings,
-    settings: s.settings,
     layout: s.layout,
     slots: s.slots,
     tabs: s.tabs,
     activeTabId: s.activeTabId,
-    sharedIndicators: s.sharedIndicators,
-    alerts: s.alerts,
   };
+  const out = payload as Record<string, unknown>;
+  for (const key of SHARED_STATE_KEYS) {
+    if (s[key] !== lastSyncedShared[key]) {
+      out[key] = s[key];
+      lastSyncedShared[key] = s[key];
+    }
+  }
+  return payload;
 }
 
 export interface AlertEditorRequest {
@@ -581,7 +618,7 @@ function flushPersist(getState: () => AppStore): void {
     clearTimeout(saveTimer);
     saveTimer = null;
   }
-  const persisted = extractPersistedState(getState());
+  const persisted = buildSavePayload(getState());
   void window.tradingAPI?.saveState(persisted);
 }
 
@@ -589,7 +626,7 @@ function schedulePersist(getState: () => AppStore): void {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = null;
-    const persisted = extractPersistedState(getState());
+    const persisted = buildSavePayload(getState());
     void window.tradingAPI?.saveState(persisted);
   }, 220);
 }
@@ -683,6 +720,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         maximizedSlotId: null,
         initialized: true,
       });
+      markSharedSynced(get());
       void get().refreshQuotes();
     } catch {
       set({ initialized: true });
@@ -905,6 +943,100 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
+  moveTabToNewWindow: async (tabId, options) => {
+    const api = window.tradingAPI;
+    const tab = get().tabs.find((t) => t.id === tabId);
+    if (!api?.detachTab || !tab || get().tabs.length <= 1) return;
+    const opened = await api.detachTab(tab, { atCursor: options?.atCursor });
+    if (opened) get().removeTransferredTab(tabId);
+  },
+
+  receiveTransferredTab: (tab, targetId, position = 'after') => {
+    const state = get();
+    if (state.tabs.some((t) => t.id === tab.id)) return;
+    const incoming = syncIndicatorsToTabs([tab], state.sharedIndicators ?? [])[0];
+    const nextTabs = [...state.tabs];
+    const targetIdx = targetId ? nextTabs.findIndex((t) => t.id === targetId) : -1;
+    const pinnedCount = nextTabs.filter((t) => Boolean(t.pinned)).length;
+    let insertAt =
+      targetIdx === -1 ? nextTabs.length : position === 'before' ? targetIdx : targetIdx + 1;
+    insertAt = incoming.pinned ? Math.min(insertAt, pinnedCount) : Math.max(insertAt, pinnedCount);
+    nextTabs.splice(insertAt, 0, incoming);
+    set({
+      ...syncActiveTabState(nextTabs, incoming.id),
+      maximizedSlotId: null,
+      editingIndicator: null,
+    });
+    schedulePersist(get);
+  },
+
+  removeTransferredTab: (tabId) => {
+    const state = get();
+    const idx = state.tabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+    if (state.tabs.length <= 1) {
+      // A torn-off window whose last tab left closes, as in a browser.
+      if (!isMainWindow()) void window.tradingAPI?.closeWindow();
+      return;
+    }
+    const nextTabs = state.tabs.filter((t) => t.id !== tabId);
+    const nextActive =
+      state.activeTabId === tabId
+        ? nextTabs[Math.min(idx, nextTabs.length - 1)].id
+        : state.activeTabId;
+    set({
+      ...syncActiveTabState(nextTabs, nextActive),
+      maximizedSlotId: null,
+      editingIndicator: null,
+    });
+    schedulePersist(get);
+  },
+
+  applyRemoteShared: (patch) => {
+    const state = get();
+    const next: Partial<AppStore> = {};
+    if (patch.watchlists) next.watchlists = patch.watchlists;
+    if (patch.activeWatchlistId) next.activeWatchlistId = patch.activeWatchlistId;
+    if (patch.watchlist) next.watchlist = patch.watchlist;
+    if (patch.watchlistMeta) next.watchlistMeta = patch.watchlistMeta;
+    if (patch.watchlistGroups) next.watchlistGroups = patch.watchlistGroups;
+    if (patch.settings) next.settings = mergeSettings(patch.settings);
+    if (patch.alerts) next.alerts = normalizeAlerts(patch.alerts);
+    if (patch.scripts) {
+      next.scripts = patch.scripts;
+      next.scriptRevision = state.scriptRevision + 1;
+    }
+    if (patch.sharedIndicators) {
+      const tabs = syncIndicatorsToTabs(state.tabs, patch.sharedIndicators);
+      Object.assign(next, syncActiveTabState(tabs, state.activeTabId), {
+        sharedIndicators: patch.sharedIndicators,
+      });
+    }
+    if (patch.drawings) {
+      const prev = state.drawings;
+      const incoming = patch.drawings;
+      const changed = Array.from(new Set([...Object.keys(prev), ...Object.keys(incoming)])).filter(
+        (key) => JSON.stringify(prev[key] ?? []) !== JSON.stringify(incoming[key] ?? []),
+      );
+      next.drawings = incoming;
+      if (changed.length > 0) {
+        // Local undo history no longer matches what the other window saved.
+        const history = { ...state.drawingHistory };
+        for (const key of changed) delete history[key];
+        next.drawingHistory = history;
+        next.drawingRestoreCommand = {
+          seq: (state.drawingRestoreCommand?.seq ?? 0) + 1,
+          keys: changed,
+        };
+      }
+    }
+    set(next);
+    const applied = get();
+    for (const key of SHARED_STATE_KEYS) {
+      if (patch[key] !== undefined) lastSyncedShared[key] = applied[key];
+    }
+  },
+
   setLayout: (layout) => {
     set((state) => ({
       ...updateActiveTab(state, (tab) => ({
@@ -969,7 +1101,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   setSlotTimeframe: (slotId, timeframe) => {
     set((state) =>
-      updateActiveTabSlot(state, slotId, (slot) => ({ ...slot, timeframe })),
+      updateActiveTabSlot(state, slotId, (slot) => ({ ...slot, timeframe, intraday: false })),
     );
     schedulePersist(get);
   },
@@ -1048,7 +1180,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   setSlotChartType: (slotId, chartType) => {
     set((state) =>
-      updateActiveTabSlot(state, slotId, (slot) => ({ ...slot, chartType })),
+      updateActiveTabSlot(state, slotId, (slot) => ({ ...slot, chartType, intraday: false })),
     );
     schedulePersist(get);
   },
@@ -1058,6 +1190,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
       updateActiveTabSlot(state, slotId, (slot) => ({
         ...slot,
         areaSessionFilter: filter,
+      })),
+    );
+    schedulePersist(get);
+  },
+
+  setSlotIntraday: (slotId, intraday, filter) => {
+    set((state) =>
+      updateActiveTabSlot(state, slotId, (slot) => ({
+        ...slot,
+        intraday,
+        ...(filter ? { areaSessionFilter: filter } : {}),
       })),
     );
     schedulePersist(get);
@@ -1729,7 +1872,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   checkAlerts: () => {
     const state = get();
-    if (state.alerts.length === 0) return;
+    // Only the main window evaluates alerts, so each fires once.
+    if (state.alerts.length === 0 || !isMainWindow()) return;
     const now = Date.now();
     const fired: PriceAlert[] = [];
     let changed = false;
@@ -1754,7 +1898,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   pollAlerts: async (quotes) => {
     const api = window.tradingAPI;
-    if (!api) return;
+    if (!api || !isMainWindow()) return;
     const live = get().alerts.filter(isAlertLive);
     if (quotes) {
       const insts = new Map<string, Instrument>();
@@ -1855,7 +1999,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         ...state.drawingHistory,
         [key]: { past: hist.past.slice(0, -1), future: [...hist.future, cur] },
       },
-      drawingRestoreCommand: { seq: (state.drawingRestoreCommand?.seq ?? 0) + 1, key },
+      drawingRestoreCommand: { seq: (state.drawingRestoreCommand?.seq ?? 0) + 1, keys: [key] },
     });
     schedulePersist(get);
   },
@@ -1872,7 +2016,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         ...state.drawingHistory,
         [key]: { past: [...hist.past, cur], future: hist.future.slice(0, -1) },
       },
-      drawingRestoreCommand: { seq: (state.drawingRestoreCommand?.seq ?? 0) + 1, key },
+      drawingRestoreCommand: { seq: (state.drawingRestoreCommand?.seq ?? 0) + 1, keys: [key] },
     });
     schedulePersist(get);
   },
@@ -1940,7 +2084,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
       },
     });
     flushPersist(get);
-    get().showToast('已恢复默认设置', 'success');
   },
 
   updateUiState: (patch) => {
@@ -2225,7 +2368,7 @@ export function flushPendingPersist(): void {
   clearTimeout(saveTimer);
   saveTimer = null;
   if (!useAppStore.getState().initialized) return;
-  const persisted = extractPersistedState(useAppStore.getState());
+  const persisted = buildSavePayload(useAppStore.getState());
   if (window.tradingAPI?.saveStateSync) {
     window.tradingAPI.saveStateSync(persisted);
   } else {

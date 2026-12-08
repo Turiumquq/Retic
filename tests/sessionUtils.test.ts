@@ -11,6 +11,8 @@ import {
   computeIntradayVwapSeries,
   filterCandlesByUsSession,
   filterUsRegularCandles,
+  getAreaTradingDayKey,
+  isFxSessionInstrument,
   isIntradayTimeframe,
   isUsSessionInstrument,
   resolveAreaBaseline,
@@ -424,6 +426,77 @@ describe('US Session Utilities & Line Chart Styles', () => {
       dayKey: '2026-11-30',
     });
     assert.equal(cryptoTl.totalSlots, 1440);
+  });
+
+  it('buckets area timelines by the chosen timeframe and still lands close-stamped bars', () => {
+    const usInst = { market: 'US' as const, symbol: 'NVDA', secid: '105.NVDA' };
+    const us5 = buildIntradaySessionTimeline({
+      instrument: usInst,
+      dayKey: '2026-07-15',
+      sessionFilter: 'all',
+      hasExtendedBars: true,
+      stepMinutes: 5,
+    });
+    assert.equal(us5.totalSlots, 192); // 04:00–20:00
+    const openBar = (iso: string, close: number): Candle => ({
+      timestamp: etEdt(iso),
+      open: close,
+      high: close,
+      low: close,
+      close,
+      volume: 10,
+    });
+    const startStamped = alignBarsToSessionTimeline(
+      [openBar('2026-07-15T04:00:00', 1), openBar('2026-07-15T04:05:00', 2), openBar('2026-07-15T04:15:00', 3)],
+      us5,
+    );
+    assert.equal(startStamped.firstSlot, 0);
+    assert.equal(startStamped.lastSlot, 3);
+    assert.deepEqual(startStamped.bars.map((b) => b.close), [1, 2, 2, 3]);
+
+    // CN_A 60m bars are stamped at their close: 10:30, 11:30, 14:00, 15:00.
+    const cn60 = buildIntradaySessionTimeline({
+      instrument: { market: 'CN_A', symbol: '600519', secid: '1.600519' },
+      dayKey: '2026-11-30',
+      stepMinutes: 60,
+    });
+    assert.equal(cn60.totalSlots, 4);
+    const cst = (hhmm: string) => Date.parse(`2026-11-30T${hhmm}:00+08:00`);
+    const cnBars: Candle[] = ['10:30', '11:30', '14:00', '15:00'].map((t, i) => ({
+      timestamp: cst(t),
+      open: i,
+      high: i,
+      low: i,
+      close: i,
+      volume: 10,
+    }));
+    const cnAligned = alignBarsToSessionTimeline(cnBars, cn60);
+    assert.equal(cnAligned.closeStamped, true);
+    assert.deepEqual(cnAligned.bars.map((b) => b.close), [0, 1, 2, 3]);
+  });
+
+  it('runs spot gold / FX area days from 18:00 ET to 17:00 ET', () => {
+    const xau = { market: 'FUTURES' as const, symbol: 'XAUUSD', secid: 'XAUUSD' };
+    // Sunday 18:00 ET (Monday 07:00 Beijing) opens Monday's session.
+    assert.equal(getAreaTradingDayKey(etEst('2026-12-06T18:00:00'), xau, 'Asia/Shanghai'), '2026-12-07');
+    assert.equal(getAreaTradingDayKey(etEst('2026-12-07T16:59:00'), xau, 'Asia/Shanghai'), '2026-12-07');
+    assert.equal(getAreaTradingDayKey(etEst('2026-12-07T18:00:00'), xau, 'Asia/Shanghai'), '2026-12-08');
+    // Shanghai gold futures keep calendar days.
+    assert.equal(isFxSessionInstrument({ market: 'FUTURES', symbol: 'aum' }), false);
+    assert.equal(isFxSessionInstrument({ market: 'FOREX', symbol: 'EURUSD' }), true);
+
+    const tl = buildIntradaySessionTimeline({ instrument: xau, dayKey: '2026-12-07', fallbackTimezone: 'Asia/Shanghai' });
+    assert.equal(tl.totalSlots, 23 * 60);
+    assert.equal(tl.slotTimestamps[0], etEst('2026-12-06T18:00:00'));
+    const firstBar: Candle = {
+      timestamp: etEst('2026-12-06T18:00:00'),
+      open: 1,
+      high: 1,
+      low: 1,
+      close: 1,
+      volume: 1,
+    };
+    assert.equal(alignBarsToSessionTimeline([firstBar], tl).firstSlot, 0);
   });
 
   it('aligns partial, delayed, sparse, and close-stamped sessions onto fixed timelines without stretching', () => {

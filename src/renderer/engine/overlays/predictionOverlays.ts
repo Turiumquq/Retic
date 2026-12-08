@@ -46,7 +46,7 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
       const stopVal =
         overlay.points[2]?.value ?? entryVal - (targetVal - entryVal) * 0.5;
 
-      const defaultColor = isLong ? '#00b578' : '#e5484d';
+      const defaultColor = isLong ? '#12b886' : '#f23645';
       const cfg = normalizeDrawingConfig(name, overlay.extendData, defaultColor);
       const fillOpacity = cfg.fillOpacity ?? 0.18;
       const precision = chart.getSymbol()?.pricePrecision ?? 2;
@@ -61,8 +61,8 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
       const targetY = yAxis ? yAxis.convertToPixel(targetVal) : c1.y;
       const stopY = yAxis ? yAxis.convertToPixel(stopVal) : c2.y;
 
-      const profitColor = '#00b578';
-      const lossColor = '#e5484d';
+      const profitColor = '#12b886';
+      const lossColor = '#f23645';
       const metrics = computePositionMetrics(
         isLong ? 'long' : 'short',
         entryVal,
@@ -223,7 +223,7 @@ export function registerPredictionOverlays(): void {
       const diff = v1 - v0;
       const pct = Math.abs(v0) > 1e-12 ? (diff / v0) * 100 : 0;
       const isUp = diff >= 0;
-      const defaultColor = isUp ? '#00b578' : '#e5484d';
+      const defaultColor = isUp ? '#12b886' : '#f23645';
       const cfg = normalizeDrawingConfig('forecast', overlay.extendData, defaultColor);
       const accent = cfg.color || defaultColor;
       const fillOpacity = cfg.fillOpacity ?? 0.14;
@@ -345,8 +345,8 @@ export function registerPredictionOverlays(): void {
       const targetPrice0 = overlay.points[2]?.value ?? baseOpen;
       const barSpace = chart.getBarSpace();
       const bodyW = Math.max(2, Math.min(12, barSpace.bar * 0.62));
-      const upColor = hexToRgba('#00b578', 0.65);
-      const downColor = hexToRgba('#e5484d', 0.65);
+      const upColor = hexToRgba('#12b886', 0.65);
+      const downColor = hexToRgba('#f23645', 0.65);
 
       for (let i = 0; i < slice.length && i < 120; i++) {
         const src = slice[i];
@@ -418,8 +418,8 @@ export function registerPredictionOverlays(): void {
 
       const spanX = c1.x - c0.x;
       const barW = Math.max(2, Math.min(10, Math.abs(spanX) / Math.max(1, ghostBars.length) * 0.62));
-      const upColor = hexToRgba('#00b578', 0.65);
-      const downColor = hexToRgba('#e5484d', 0.65);
+      const upColor = hexToRgba('#12b886', 0.65);
+      const downColor = hexToRgba('#f23645', 0.65);
 
       for (let i = 0; i < ghostBars.length; i++) {
         const b = ghostBars[i];
@@ -710,8 +710,8 @@ export function registerPredictionOverlays(): void {
     ];
 
     const barAlpha = Math.max(0.18, Math.min(0.65, fillOpacity + 0.1));
-    const upFill = hexToRgba('#00b578', barAlpha);
-    const downFill = hexToRgba('#e5484d', barAlpha);
+    const upFill = hexToRgba('#12b886', barAlpha);
+    const downFill = hexToRgba('#f23645', barAlpha);
 
     for (let i = 0; i < vp.bins.length; i++) {
       const bin = vp.bins[i];
@@ -752,7 +752,7 @@ export function registerPredictionOverlays(): void {
           { x: rightX, y: pocY },
         ],
       },
-      styles: { style: 'solid', color: '#e5484d', size: 1.5 },
+      styles: { style: 'solid', color: '#f23645', size: 1.5 },
     });
     figures.push({
       type: 'text',
@@ -767,7 +767,7 @@ export function registerPredictionOverlays(): void {
       styles: {
         style: 'fill',
         color: '#ffffff',
-        backgroundColor: hexToRgba('#e5484d', 0.9),
+        backgroundColor: hexToRgba('#f23645', 0.9),
         borderRadius: 4,
         size: 10,
         paddingLeft: 5,
@@ -870,7 +870,7 @@ export function registerPredictionOverlays(): void {
       const isUp = diff >= 0;
       const barColors = chart.getStyles()?.candle?.bar;
       const barObj = typeof barColors === 'object' && barColors !== null ? barColors : undefined;
-      const accent = isUp ? barObj?.upColor || '#00b578' : barObj?.downColor || '#e5484d';
+      const accent = isUp ? barObj?.upColor || '#12b886' : barObj?.downColor || '#f23645';
       const cfg = normalizeDrawingConfig('priceRange', overlay.extendData, accent);
       const fill = hexToRgba(accent, cfg.fillOpacity ?? 0.14);
       const precision = chart.getSymbol()?.pricePrecision ?? 2;
@@ -1044,7 +1044,7 @@ export function registerPredictionOverlays(): void {
       const barStyles = chart.getStyles()?.candle?.bar;
       const barColors =
         typeof barStyles === 'object' && barStyles !== null ? barStyles : undefined;
-      const accent = isUp ? barColors?.upColor || '#00b578' : barColors?.downColor || '#e5484d';
+      const accent = isUp ? barColors?.upColor || '#12b886' : barColors?.downColor || '#f23645';
       const cfg = normalizeDrawingConfig('measureRange', overlay.extendData, accent);
 
       const left = Math.min(c0.x, c1.x);
@@ -1079,6 +1079,14 @@ export function registerPredictionOverlays(): void {
       };
       pushArrow({ x: midX, y: c0.y }, { x: midX, y: c1.y }, height);
       pushArrow({ x: c0.x, y: midY }, { x: c1.x, y: midY }, width);
+
+      // The card is clamped into the pane below so it stays readable near an
+      // edge. Once the box itself has left the pane (scrolled or dragged past
+      // the axis), clamping would leave an orphan card pinned to the edge, so
+      // draw no card at all.
+      const offPane =
+        left + width < 0 || left > bounding.width || top + height < 0 || top > bounding.height;
+      if (offPane) return figures;
 
       const sign = isUp ? '+' : '';
       const lines = [

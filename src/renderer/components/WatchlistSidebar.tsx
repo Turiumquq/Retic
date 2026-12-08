@@ -168,7 +168,6 @@ export const WatchlistSidebar: React.FC = () => {
     refreshQuotes,
     setSearchOpen,
     updateUiState,
-    showToast,
     sidebarTab,
     setSidebarTab,
     themeLabRev,
@@ -208,7 +207,6 @@ export const WatchlistSidebar: React.FC = () => {
       refreshQuotes: s.refreshQuotes,
       setSearchOpen: s.setSearchOpen,
       updateUiState: s.updateUiState,
-      showToast: s.showToast,
       sidebarTab: s.sidebarTab,
       setSidebarTab: s.setSidebarTab,
       themeLabRev: s.themeLabRev,
@@ -596,9 +594,8 @@ export const WatchlistSidebar: React.FC = () => {
     }
   };
 
-  const copyText = (text: string, msg: string) => {
+  const copyText = (text: string) => {
     void navigator.clipboard?.writeText(text);
-    showToast(msg, 'success');
   };
 
   const buildSymbolMenuNodes = (item: Instrument): ContextMenuNode[] => {
@@ -694,7 +691,6 @@ export const WatchlistSidebar: React.FC = () => {
           active: wl.instruments.some((x) => x.id === item.id),
           onClick: () => {
             addInstrumentToOtherWatchlist(wl.id, item);
-            showToast(`已添加到「${wl.name}」`, 'success');
           },
         })),
       });
@@ -715,7 +711,7 @@ export const WatchlistSidebar: React.FC = () => {
         label: '复制品种代码',
         icon: <Copy size={13} />,
         rightHint: item.symbol,
-        onClick: () => copyText(item.symbol, `已复制代码 ${item.symbol}`),
+        onClick: () => copyText(item.symbol),
       },
       {
         type: 'item',
@@ -726,7 +722,7 @@ export const WatchlistSidebar: React.FC = () => {
           const line = q
             ? `${item.name} (${item.symbol}) ${q.price.toFixed(prec)} (${q.changePercent >= 0 ? '+' : ''}${q.changePercent.toFixed(2)}%)`
             : `${item.name} (${item.symbol})`;
-          copyText(line, '已复制报价信息');
+          copyText(line);
         },
       },
       {

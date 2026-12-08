@@ -100,15 +100,21 @@ export function useDismiss(
       if (e.target instanceof Element && e.target.closest('[data-popover-layer]')) return;
       onCloseRef.current();
     };
+    // Escape closes this popover only. Listening on `document` (bubble) runs
+    // after the focused element's own handlers but before the app-wide
+    // listener on `window`, so stopping here keeps one Esc from also closing
+    // the modal or cancelling the drawing tool underneath.
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseRef.current();
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      onCloseRef.current();
     };
 
     document.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown);
     };
   }, [open, anchorRef]);
 }

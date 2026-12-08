@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const LOG_MAX_BYTES = 5 * 1024 * 1024;
+const UNAVAILABLE_COOLDOWN_MS = 30_000;
+const SPAWN_WAIT_TIMEOUT_MS = 4_000;
 
 /**
  * Runs mt5-gateway/supervisor.py as a hidden background process.
@@ -17,6 +19,7 @@ export class Mt5GatewayProcessManager {
   private activePort: string | null = null;
   private inFlight: Promise<boolean> | null = null;
   private lastSpawnAttemptAt = 0;
+  private unavailableUntil = 0;
 
   constructor(gatewayDir: string) {
     this.gatewayDir = gatewayDir;
@@ -26,9 +29,24 @@ export class Mt5GatewayProcessManager {
     return path.join(this.gatewayDir, 'logs', 'gateway.log');
   }
 
-  async ensureRunning(gatewayUrl: string, enabled: boolean, autoStart: boolean): Promise<boolean> {
+  clearCooldown(): void {
+    this.unavailableUntil = 0;
+    this.lastSpawnAttemptAt = 0;
+  }
+
+  async ensureRunning(
+    gatewayUrl: string,
+    enabled: boolean,
+    autoStart: boolean,
+    force = false,
+  ): Promise<boolean> {
     if (!enabled || !autoStart) {
+      this.unavailableUntil = 0;
       this.stop();
+      return false;
+    }
+
+    if (!force && Date.now() < this.unavailableUntil) {
       return false;
     }
 
@@ -36,13 +54,13 @@ export class Mt5GatewayProcessManager {
       return this.inFlight;
     }
 
-    this.inFlight = this._ensureRunningInternal(gatewayUrl).finally(() => {
+    this.inFlight = this._ensureRunningInternal(gatewayUrl, force).finally(() => {
       this.inFlight = null;
     });
     return this.inFlight;
   }
 
-  private async _ensureRunningInternal(gatewayUrl: string): Promise<boolean> {
+  private async _ensureRunningInternal(gatewayUrl: string, force: boolean): Promise<boolean> {
     let parsed: URL;
     try {
       parsed = new URL(gatewayUrl.trim());
@@ -59,16 +77,20 @@ export class Mt5GatewayProcessManager {
     const baseUrl = parsed.origin;
 
     if (await this.isAlive(baseUrl)) {
+      this.unavailableUntil = 0;
       return true;
     }
 
-    // Our supervisor is running: it handles restarts of a frozen gateway itself.
+    // Our supervisor is already running: avoid blocking every caller for seconds
+    // while uvicorn is restarting or crashing; back off so free sources take over.
     if (this.isChildRunning() && this.activePort === port) {
-      return await this.waitUntilAlive(baseUrl, 2500);
+      this.unavailableUntil = Date.now() + UNAVAILABLE_COOLDOWN_MS;
+      return false;
     }
 
     const now = Date.now();
-    if (now - this.lastSpawnAttemptAt < 10_000) {
+    if (!force && now - this.lastSpawnAttemptAt < UNAVAILABLE_COOLDOWN_MS) {
+      this.unavailableUntil = now + UNAVAILABLE_COOLDOWN_MS;
       return false;
     }
     this.lastSpawnAttemptAt = now;
@@ -78,6 +100,7 @@ export class Mt5GatewayProcessManager {
     const supervisorPath = path.join(this.gatewayDir, 'supervisor.py');
     const serverPath = path.join(this.gatewayDir, 'server.py');
     if (!fs.existsSync(serverPath)) {
+      this.unavailableUntil = Date.now() + UNAVAILABLE_COOLDOWN_MS;
       return false;
     }
     const args = fs.existsSync(supervisorPath)
@@ -112,9 +135,16 @@ export class Mt5GatewayProcessManager {
       proc.on('exit', clear);
       proc.on('error', clear);
 
-      return await this.waitUntilAlive(baseUrl, 8000);
+      const alive = await this.waitUntilAlive(baseUrl, SPAWN_WAIT_TIMEOUT_MS);
+      if (alive) {
+        this.unavailableUntil = 0;
+      } else {
+        this.unavailableUntil = Date.now() + UNAVAILABLE_COOLDOWN_MS;
+      }
+      return alive;
     } catch {
       // Fail quietly; caller seamlessly falls back to no-login sources
+      this.unavailableUntil = Date.now() + UNAVAILABLE_COOLDOWN_MS;
       return false;
     } finally {
       if (logFd !== null) {

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   dispose,
   init,
@@ -15,6 +16,7 @@ import {
   Minimize2,
   Pause,
   Play,
+  SkipBack,
   SkipForward,
   X,
 } from 'lucide-react';
@@ -52,16 +54,14 @@ import {
   isIndicatorVisibleOnTimeframe,
   isOverlayVolumeIndicator,
 } from '../../shared/indicatorLayoutUtils.js';
-import { formatTimeframeLabel } from '../../shared/timeframeUtils.js';
+import { formatTimeframeLabel, parseTimeframe } from '../../shared/timeframeUtils.js';
 import { alertLinePrice, isAlertLive, withAlertPrice } from '../../shared/alertEngine.js';
 import {
   formatBarCountdown,
   isMarketTradingAt,
   shouldShowBarCountdown,
 } from '../../shared/marketHours.js';
-import type { Candle, ChartSlotState, IndicatorInstance, Timeframe } from '../../shared/types.js';
-
-const AREA_CHART_TIMEFRAME: Timeframe = '1m';
+import type { Candle, ChartSlotState, IndicatorInstance } from '../../shared/types.js';
 
 import {
   applyChartViewportSettings,
@@ -135,6 +135,19 @@ import { FeedStatusDot } from './FeedStatusDot.js';
 import { ChartLoadingBar, useLoadingBarPhase } from './ChartLoadingBar.js';
 import { ContextMenu, type ContextMenuNode } from './ContextMenu.js';
 import { ChartEventMarks } from './ChartEventMarks.js';
+import { SelectBox } from './SelectBox.js';
+import { ReplaySummaryModal, type ReplaySummary } from './ReplaySummaryModal.js';
+import {
+  EMPTY_SIM,
+  barCloseTime,
+  replayIndexAtAnchor,
+  replayIndexAtOrAfter,
+  simFlatten,
+  simOrder,
+  simStats,
+  simUnrealized,
+  type SimState,
+} from '../utils/replay.js';
 import { DrawingSettingsModal } from './DrawingSettingsModal.js';
 
 interface ChartPaneProps {
@@ -172,14 +185,15 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   canMaximize,
   isMaximized,
 }) => {
-  // Intraday area mode is fixed at 1m and hides main-pane overlay indicators
-  // (keeping its own prev-close baseline, VWAP line, and sub-pane indicators).
-  // The stored timeframe and indicators are left untouched when returning to candles/line.
+  // 分时 plots one trading day at 1m as an area, whatever chart kind is picked, and hides
+  // main-pane overlay indicators (keeping its own prev-close baseline, VWAP line, and
+  // sub-pane indicators). The stored timeframe, chart kind and indicators are left untouched.
   const slot = useMemo(() => {
-    if (storedSlot.chartType !== 'area') return storedSlot;
+    if (storedSlot.intraday !== true) return storedSlot;
     return {
       ...storedSlot,
-      timeframe: AREA_CHART_TIMEFRAME,
+      chartType: 'area' as const,
+      timeframe: '1m' as const,
       indicators: storedSlot.indicators.filter((ind) => ind.paneType === 'sub'),
     };
   }, [storedSlot]);
@@ -257,6 +271,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const saveDrawingsForKey = useAppStore((s) => s.saveDrawingsForKey);
   const setSlotYAxisAuto = useAppStore((s) => s.setSlotYAxisAuto);
   const setSlotAreaSessionFilter = useAppStore((s) => s.setSlotAreaSessionFilter);
+  const setSlotTimeframe = useAppStore((s) => s.setSlotTimeframe);
+  const openSettingsAt = useAppStore((s) => s.openSettingsAt);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const showToast = useAppStore((s) => s.showToast);
   const slotQuote = useAppStore((s) => s.quotes[slot.instrument.id]);
@@ -270,6 +286,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   loadingRef.current = loading;
   const loadingPhase = useLoadingBarPhase(loading);
   const [emptySessionNotice, setEmptySessionNotice] = useState<UsSessionFilter | null>(null);
+  const [emptyDataNotice, setEmptyDataNotice] = useState<
+    'mt5_disabled' | 'timeframe_empty' | 'empty' | null
+  >(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [dataRev, setDataRev] = useState(0);
   const [areaDayOffset, setAreaDayOffset] = useState(0);
@@ -310,6 +329,18 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const [replayHoverX, setReplayHoverX] = useState<number | null>(null);
   /** While set, the data loader serves these bars (up to `index`) instead of the feed. */
   const replayDataRef = useRef<{ bars: KLineData[]; index: number } | null>(null);
+  /** Close time to resume at after a timeframe switch mid-replay. */
+  const pendingReplayAnchorRef = useRef<number | null>(null);
+  /** Anchor of the last timeframe switch; reused while no bar has been stepped since. */
+  const lastReplayAnchorRef = useRef<{ anchor: number; index: number } | null>(null);
+  const [replayDate, setReplayDate] = useState('');
+  const [sim, setSim] = useState<SimState>(EMPTY_SIM);
+  const simRef = useRef(sim);
+  simRef.current = sim;
+  const [simQtyText, setSimQtyText] = useState('1');
+  /** Realized + unrealized P&L after each replayed bar, for max drawdown. */
+  const simEquityRef = useRef<number[]>([]);
+  const [replaySummary, setReplaySummary] = useState<ReplaySummary | null>(null);
   const replayPressRef = useRef<{ x: number; y: number } | null>(null);
 
   const isActiveRef = useRef(isActive);
@@ -333,7 +364,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const effectivePrecisionRef = useRef(effectivePrecision);
   effectivePrecisionRef.current = effectivePrecision;
 
-  const isAreaChart = slot.chartType === 'area';
+  const isAreaChart = slot.intraday === true;
   const isUsSession = isUsSessionInstrument(slot.instrument);
   const isIntraday = isIntradayTimeframe(slot.timeframe);
   const isUsIntraday = isUsSession && isIntraday;
@@ -349,6 +380,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   effectiveSessionFilterRef.current = effectiveSessionFilter;
   const isAreaChartRef = useRef(isAreaChart);
   isAreaChartRef.current = isAreaChart;
+  // Prev close the area axis measures its % labels against (set once the baseline resolves).
   const areaEndInsetRef = useRef(AREA_SINGLE_DAY_RIGHT_OFFSET_PX);
   const areaDayOffsetRef = useRef(areaDayOffset);
   areaDayOffsetRef.current = areaDayOffset;
@@ -790,6 +822,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           });
           setLoading(false);
           setEmptySessionNotice(null);
+          setEmptyDataNotice(null);
           syncLastBarHud(chart);
           setDataRev((n) => n + 1);
           restoreChartDrawings(
@@ -806,6 +839,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         if (type === 'init') {
           setLoading(true);
           setEmptySessionNotice(null);
+          setEmptyDataNotice(null);
         }
 
         try {
@@ -867,6 +901,11 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               } else {
                 clearEmptyRetry();
                 setLoading(false);
+                if (curSlot.instrument.source === 'mt5' && !curSettings.mt5Enabled) {
+                  setEmptyDataNotice('mt5_disabled');
+                } else {
+                  setEmptyDataNotice(isIntradayTimeframe(curSlot.timeframe) ? 'timeframe_empty' : 'empty');
+                }
               }
               syncLastBarHud(chart);
               setDataRev((n) => n + 1);
@@ -948,6 +987,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               hasOvernightBars: sliced.hasOvernightBars,
               hasExtendedBars: sliced.hasExtendedBars,
               fallbackTimezone: curSettings.timezone,
+              stepMinutes: parseTimeframe(curSlot.timeframe)?.approxMinutes ?? 1,
             });
             const aligned = alignBarsToSessionTimeline(sliced.bars, timeline);
             areaTimelineStateRef.current = {
@@ -965,6 +1005,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             callback(aligned.bars, { forward: false, backward: false });
             setLoading(false);
             setEmptySessionNotice(null);
+            setEmptyDataNotice(null);
             syncLastBarHud(chart);
             setDataRev((n) => n + 1);
 
@@ -1044,6 +1085,35 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             if (snapshotKey) saveKlineSnapshot(snapshotKey, bars);
           }
 
+          const anchor = pendingReplayAnchorRef.current;
+          if (type === 'init' && anchor !== null) {
+            // Timeframe switched mid-replay: resume at the same moment.
+            pendingReplayAnchorRef.current = null;
+            const full = await loadOlderBars(bars as KLineData[], anchor - 1);
+            if (seq !== loadSeqRef.current) return;
+            const idx = replayIndexAtAnchor(full, anchor, curSlot.timeframe);
+            if (idx >= 0 && idx < full.length - 1) {
+              replayDataRef.current = { bars: full, index: idx };
+              lastReplayAnchorRef.current = { anchor, index: idx };
+              setReplay({ phase: 'run', index: idx, total: full.length, playing: false });
+              setChartIndicatorWarmupBars(chart, []);
+              callback(full.slice(0, idx + 1), { forward: false, backward: false });
+              setLoading(false);
+              syncLastBarHud(chart);
+              setDataRev((n) => n + 1);
+              restoreChartDrawings(
+                chart,
+                drawingsRef.current[getDrawingKey(curSlot)] ?? [],
+                stableDrawingCallbacks,
+                { lock: drawingsLockedRef.current, visible: drawingsVisibleRef.current },
+              );
+              return;
+            }
+            showToast('该周期没有这一时刻之前的数据，已退出回放', 'info');
+            setReplay(null);
+            if (useAppStore.getState().replaySlotId === curSlot.slotId) setReplaySlotId(null);
+          }
+
           const hasMoreOlder =
             type === 'init'
               ? bars.length >= 20
@@ -1061,19 +1131,24 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               emptyRetryRef.current.count = 0;
               setLoading(false);
               setEmptySessionNotice(null);
+              setEmptyDataNotice(null);
             } else {
               const attempt =
                 emptyRetryRef.current.key === retryKey ? emptyRetryRef.current.count : 0;
-              const retryDelay = resolveEmptyInitRetryDelayMs(attempt, {
-                isLocal: curSlot.instrument.source === 'local',
-                hasSessionFilter: filter !== 'all',
-              });
+              const isMt5Disabled = curSlot.instrument.source === 'mt5' && !curSettings.mt5Enabled;
+              const retryDelay = isMt5Disabled
+                ? null
+                : resolveEmptyInitRetryDelayMs(attempt, {
+                    isLocal: curSlot.instrument.source === 'local',
+                    hasSessionFilter: filter !== 'all',
+                  });
               if (retryDelay !== null) {
                 clearEmptyRetry();
                 emptyRetryRef.current.key = retryKey;
                 emptyRetryRef.current.count = attempt + 1;
                 setLoading(true);
                 setEmptySessionNotice(null);
+                setEmptyDataNotice(null);
                 emptyRetryRef.current.timer = setTimeout(() => {
                   emptyRetryRef.current.timer = null;
                   if (seq === loadSeqRef.current && chartRef.current === chart) {
@@ -1085,6 +1160,12 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                 setLoading(false);
                 if (filter !== 'all') {
                   setEmptySessionNotice(filter);
+                } else if (isMt5Disabled) {
+                  setEmptyDataNotice('mt5_disabled');
+                } else if (isIntradayTimeframe(curSlot.timeframe)) {
+                  setEmptyDataNotice('timeframe_empty');
+                } else {
+                  setEmptyDataNotice('empty');
                 }
               }
             }
@@ -1104,7 +1185,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             return;
           }
           if (type === 'init') {
-            // No error UI: keep the loading bar up and retry with backoff until it loads.
             console.warn('[chart] kline load failed, retrying', err);
             const retryKey = `err|${curSlot.instrument.id}|${curSlot.timeframe}|${filter}`;
             const attempt =
@@ -1112,15 +1192,27 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             clearEmptyRetry();
             emptyRetryRef.current.key = retryKey;
             emptyRetryRef.current.count = attempt + 1;
-            const retryDelay =
-              resolveEmptyInitRetryDelayMs(attempt, { isLocal: false, hasSessionFilter: false }) ??
-              15_000;
-            emptyRetryRef.current.timer = setTimeout(() => {
-              emptyRetryRef.current.timer = null;
-              if (seq === loadSeqRef.current && chartRef.current === chart) {
-                chart.resetData();
-              }
-            }, retryDelay);
+            const retryDelay = resolveEmptyInitRetryDelayMs(attempt, {
+              isLocal: false,
+              hasSessionFilter: false,
+            });
+            if (retryDelay !== null) {
+              emptyRetryRef.current.timer = setTimeout(() => {
+                emptyRetryRef.current.timer = null;
+                if (seq === loadSeqRef.current && chartRef.current === chart) {
+                  chart.resetData();
+                }
+              }, retryDelay);
+            } else {
+              setLoading(false);
+              setEmptyDataNotice(
+                curSlot.instrument.source === 'mt5' && !curSettings.mt5Enabled
+                  ? 'mt5_disabled'
+                  : isIntradayTimeframe(curSlot.timeframe)
+                    ? 'timeframe_empty'
+                    : 'empty',
+              );
+            }
           }
           callback([], { forward: false, backward: false });
         }
@@ -1161,6 +1253,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         initialIndicators,
         settingsRef.current.volumeDisplayMode,
       ),
+      slotRef.current.intraday === true,
     );
     syncYAxisAutoState();
 
@@ -1184,7 +1277,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       enabled:
         isUsSessionInstrument(inst) &&
         isIntradayTimeframe(slotRef.current.timeframe) &&
-        slotRef.current.chartType !== 'area' &&
+        slotRef.current.intraday !== true &&
         settingsRef.current.showUsExtendedHoursBg !== false &&
         effectiveSessionFilterRef.current === 'all',
       resolvedTheme: resolvedThemeRef.current,
@@ -1198,7 +1291,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         if (isAreaChartRef.current && areaDayOffsetRef.current > 0) return '';
         const cur = slotRef.current;
         const regularOnly =
-          cur.chartType === 'area'
+          cur.intraday === true
             ? effectiveSessionFilterRef.current === 'regular'
             : Boolean(settingsRef.current.usRegularHoursOnly);
         const now = Date.now();
@@ -1323,6 +1416,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       })
     : null;
 
+
   const areaTrend: 'up' | 'down' | 'neutral' = (() => {
     if (!isAreaChart || chartDataList.length === 0) return 'neutral';
     const latest = chartDataList[chartDataList.length - 1]?.close;
@@ -1346,7 +1440,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     const nowDayKey = getAreaTradingDayKey(clockMs, slot.instrument, settings.timezone);
     if (nowDayKey !== areaDayInfo.dayKey) return false;
     if (isUsSession && effectiveSessionFilter !== 'all') {
-      return doesBarMatchUsSessionFilter(clockMs, AREA_CHART_TIMEFRAME, effectiveSessionFilter);
+      return doesBarMatchUsSessionFilter(clockMs, slot.timeframe, effectiveSessionFilter);
     }
     return isMarketTradingAt(slot.instrument, clockMs, { usRegularOnly: false }) !== false;
   })();
@@ -1476,6 +1570,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       slot.yAxisMode ?? 'normal',
       isAreaChart ? AREA_SINGLE_DAY_RIGHT_OFFSET_PX : undefined,
       hasOverlayVolume,
+      isAreaChart,
     );
     if (isAreaChart && areaTimelineStateRef.current) {
       const tlState = areaTimelineStateRef.current;
@@ -1572,9 +1667,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     const fileName = `${curSlot.instrument.symbol}-${formatTimeframeLabel(curSlot.timeframe)}.png`;
     void window.tradingAPI
       .saveChartScreenshot(dataUrl, fileName)
-      .then((saved) => {
-        if (saved) showToast(`图表截图已保存：${fileName}`, 'success');
-      })
       .catch((err) => {
         showToast(err instanceof Error ? err.message : '截图保存失败', 'error');
       });
@@ -1586,7 +1678,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     if (!chart) return;
     const instChanged = prevInstIdRef.current !== slot.instrument.id;
     const precChanged = prevPrecRef.current !== effectivePrecision;
-    const tfChanged = prevTfRef.current !== slot.timeframe;
+    const prevTf = prevTfRef.current;
+    const tfChanged = prevTf !== slot.timeframe;
     const filterChanged = prevSessionFilterRef.current !== effectiveSessionFilter;
     const areaModeChanged = prevIsAreaChartRef.current !== isAreaChart;
     const dayOffsetChanged = prevAreaDayOffsetRef.current !== areaDayOffset;
@@ -1611,10 +1704,22 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       return;
     }
 
-    if (
+    const replayData = replayDataRef.current;
+    if (tfChanged && !instChanged && !filterChanged && !areaModeChanged && replayData) {
+      // Keep replaying at the same moment on the new timeframe.
+      const last = lastReplayAnchorRef.current;
+      pendingReplayAnchorRef.current =
+        last && last.index === replayData.index
+          ? last.anchor
+          : barCloseTime(replayData.bars[replayData.index].timestamp, prevTf);
+      replayDataRef.current = null;
+      setReplay((cur) => (cur && cur.phase === 'run' ? { ...cur, playing: false } : cur));
+    } else if (
       (instChanged || tfChanged || filterChanged || areaModeChanged) &&
       (replayDataRef.current || replayUiRef.current)
     ) {
+      pendingReplayAnchorRef.current = null;
+      finishSimSession();
       replayDataRef.current = null;
       setReplay(null);
       setReplayHoverX(null);
@@ -1643,6 +1748,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       setEditingOverlayId(null);
       setHoverTooltip(null);
       setEmptySessionNotice(null);
+      setEmptyDataNotice(null);
       // The old bars stay on screen (dimmed) until the new series arrives;
       // never show their OHLC under the new symbol's name.
       if (instChanged || tfChanged) setHudBar(null);
@@ -1809,7 +1915,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     }
   }, [drawingCommand, slot.slotId]);
 
-  // Undo / redo replaced the saved drawings for a key: redraw them if it is ours.
+  // Undo / redo or another window replaced the saved drawings for some keys: redraw ours.
   useEffect(() => {
     const chart = chartRef.current;
     if (
@@ -1821,7 +1927,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     }
     lastRestoreSeqRef.current = drawingRestoreCommand.seq;
     const key = getDrawingKey(slotRef.current);
-    if (drawingRestoreCommand.key !== key) return;
+    if (!drawingRestoreCommand.keys.includes(key)) return;
     restoreChartDrawings(
       chart,
       useAppStore.getState().drawings[key] ?? [],
@@ -1836,24 +1942,67 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   }, [drawingRestoreCommand]);
 
   // ---- Bar replay ----
+  /** Shows the trade summary (if any trades) and clears the simulated account. */
+  function finishSimSession() {
+    const s = simRef.current;
+    if (s.fills.length > 0) {
+      const data = replayDataRef.current;
+      const last = data ? data.bars[data.index].close : s.fills[s.fills.length - 1].price;
+      setReplaySummary({
+        instrument: slotRef.current.instrument,
+        precision: effectivePrecisionRef.current,
+        fills: s.fills,
+        stats: simStats(s, simEquityRef.current, last),
+      });
+    }
+    setSim(EMPTY_SIM);
+    simEquityRef.current = [];
+  }
+
+  /** Prepends older pages until the first bar is at or before `target` (max 20 pages). */
+  async function loadOlderBars(bars: KLineData[], target: number): Promise<KLineData[]> {
+    let out = bars;
+    const cur = slotRef.current;
+    const st = settingsRef.current;
+    for (let page = 0; page < 20 && out.length > 0 && out[0].timestamp > target; page++) {
+      const older = await window.tradingAPI.getKlines({
+        instrument: cur.instrument,
+        timeframe: cur.timeframe,
+        limit: 300,
+        endTime: out[0].timestamp,
+        fqt: st.defaultFqt,
+        sessionFilter: effectiveSessionFilterRef.current,
+      });
+      const fresh = older.filter((b) => b.timestamp < out[0].timestamp) as KLineData[];
+      if (fresh.length === 0) break;
+      out = [...fresh, ...out];
+    }
+    return out;
+  }
+
   const exitReplay = () => {
-    const wasServing = replayDataRef.current !== null;
+    const wasServing = replayDataRef.current !== null || pendingReplayAnchorRef.current !== null;
+    finishSimSession();
     replayDataRef.current = null;
+    pendingReplayAnchorRef.current = null;
+    lastReplayAnchorRef.current = null;
     setReplay(null);
     setReplayHoverX(null);
     if (wasServing) chartRef.current?.resetData();
   };
 
-  const startReplayAt = (index: number) => {
+  const startReplayAt = (index: number, sourceBars?: KLineData[]) => {
     const chart = chartRef.current;
     if (!chart) return;
-    const bars = replayDataRef.current?.bars ?? chart.getDataList().slice();
+    const bars = sourceBars ?? replayDataRef.current?.bars ?? chart.getDataList().slice();
     if (bars.length < 2) return;
     if (index >= bars.length - 1) {
       showToast('请选择更早的 K 线', 'info');
       return;
     }
     const start = Math.max(0, index);
+    finishSimSession();
+    lastReplayAnchorRef.current = null;
     replayDataRef.current = { bars, index: start };
     setReplayHoverX(null);
     setReplay({ phase: 'run', index: start, total: bars.length, playing: false });
@@ -1868,11 +2017,80 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     if (data.index >= data.bars.length - 1) return false;
     data.index += 1;
     liveCbRef.current(data.bars[data.index]);
+    const s = simRef.current;
+    simEquityRef.current.push(s.realized + simUnrealized(s, data.bars[data.index].close));
     syncLastBarHud(chart);
     setDataRev((n) => n + 1);
     const nextIndex = data.index;
     setReplay((cur) => (cur && cur.phase === 'run' ? { ...cur, index: nextIndex } : cur));
     return nextIndex < data.bars.length - 1;
+  };
+
+  /** Goes back one bar (the chart is rebuilt from the replay copy). */
+  const stepBackReplay = () => {
+    const chart = chartRef.current;
+    const data = replayDataRef.current;
+    if (!chart || !data || data.index <= 0) return;
+    data.index -= 1;
+    simEquityRef.current.pop();
+    const prevIndex = data.index;
+    setReplay((cur) => (cur && cur.phase === 'run' ? { ...cur, index: prevIndex, playing: false } : cur));
+    chart.resetData();
+  };
+
+  const startReplayAtDate = async (text: string) => {
+    const chart = chartRef.current;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+    if (!chart || !m) return;
+    const target = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
+    let bars = (replayDataRef.current?.bars ?? chart.getDataList().slice()) as KLineData[];
+    if (bars.length === 0) return;
+    if (bars[0].timestamp > target) {
+      setLoading(true);
+      try {
+        bars = await loadOlderBars(bars, target);
+      } catch {
+        // keep what is loaded
+      } finally {
+        setLoading(false);
+      }
+    }
+    let idx = replayIndexAtOrAfter(bars, target);
+    if (idx < 0) {
+      showToast('请选择更早的日期', 'info');
+      return;
+    }
+    if (idx === 0 && bars[0].timestamp > target) {
+      const d = new Date(bars[0].timestamp);
+      showToast(`该周期最早到 ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, 'info');
+      idx = 0;
+    }
+    startReplayAt(idx, bars);
+  };
+
+  const replayPrice = (): { price: number; time: number } | null => {
+    const data = replayDataRef.current;
+    if (!data) return null;
+    const bar = data.bars[data.index];
+    return { price: bar.close, time: bar.timestamp };
+  };
+
+  const placeSimOrder = (side: 'buy' | 'sell' | 'flat') => {
+    const at = replayPrice();
+    if (!at) return;
+    const qty = Number(simQtyText);
+    if (side !== 'flat' && !(qty > 0)) {
+      showToast('请输入有效数量', 'info');
+      return;
+    }
+    const dateOnly = /[dwM]$/.test(slotRef.current.timeframe);
+    setSim((s) => {
+      const next = side === 'flat' ? simFlatten(s, at.price, at.time) : simOrder(s, side, qty, at.price, at.time);
+      if (next === s || !dateOnly) return next;
+      const fills = next.fills.slice();
+      fills[fills.length - 1] = { ...fills[fills.length - 1], dateOnly: true };
+      return { ...next, fills };
+    });
   };
 
   // The toolbar 回放 button owns the on/off state; this pane follows it.
@@ -1904,18 +2122,42 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     return () => clearInterval(timer);
   }, [replayPlaying, replaySpeed]);
 
-  // Shift+→ steps one bar while replaying on the active pane.
+  const replayStepRef = useRef({ stepReplay, stepBackReplay });
+  replayStepRef.current = { stepReplay, stepBackReplay };
+
+  // Replay keys on the active pane: Space play/pause, ← / → one bar, Esc exit.
+  // Captured before the chart so its own arrow-key scrolling stays out of the way.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'ArrowRight' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (!isActiveRef.current || replayUiRef.current?.phase !== 'run') return;
+      const ui = replayUiRef.current;
+      if (!ui || !isActiveRef.current || e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-      e.preventDefault();
-      stepReplay();
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (document.querySelector('.modal-backdrop')) return;
+      let handled = true;
+      if (e.key === 'Escape') {
+        useAppStore.getState().setReplaySlotId(null);
+      } else if (ui.phase !== 'run') {
+        handled = false;
+      } else if (e.key === ' ') {
+        setReplay((cur) => (cur && cur.phase === 'run' ? { ...cur, playing: !cur.playing } : cur));
+      } else if (e.key === 'ArrowRight') {
+        setReplay((cur) => (cur && cur.phase === 'run' ? { ...cur, playing: false } : cur));
+        replayStepRef.current.stepReplay();
+      } else if (e.key === 'ArrowLeft') {
+        replayStepRef.current.stepBackReplay();
+      } else {
+        handled = false;
+      }
+      if (handled) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
   const pickReplayIndexAt = (x: number) => {
@@ -2447,6 +2689,38 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           />
         )}
 
+        {chartRef.current &&
+          replay?.phase === 'run' &&
+          sim.qty !== 0 &&
+          (() => {
+            void viewRev;
+            void dataRev;
+            const chart = chartRef.current;
+            const pane = chart.getSize('candle_pane', 'main');
+            if (!pane) return null;
+            const c = chart.convertToPixel({ value: sim.avgPrice }, { paneId: 'candle_pane', absolute: true });
+            const y = (Array.isArray(c) ? c[0] : c)?.y;
+            if (typeof y !== 'number' || y < pane.top || y > pane.top + pane.height) return null;
+            const last = replayDataRef.current?.bars[replayDataRef.current.index]?.close ?? sim.avgPrice;
+            const pnl = simUnrealized(sim, last);
+            return (
+              <div
+                className={`replay-position-line ${sim.qty > 0 ? 'long' : 'short'} ${
+                  settings.yAxisPosition === 'left' ? 'axis-left' : ''
+                }`}
+                style={{ top: Math.round(y), left: pane.left, width: pane.width }}
+              >
+                <span className="replay-position-tag mono">
+                  {sim.qty > 0 ? '多' : '空'} {Math.abs(sim.qty)} @ {sim.avgPrice.toFixed(effectivePrecision)}
+                  <span className={pnl > 0 ? 'up' : pnl < 0 ? 'down' : ''}>
+                    {pnl > 0 ? '+' : ''}
+                    {pnl.toFixed(effectivePrecision)}
+                  </span>
+                </span>
+              </div>
+            );
+          })()}
+
         {replay?.phase === 'select' && replayHoverX !== null && (
           <div className="replay-cursor-line" style={{ left: replayHoverX }} />
         )}
@@ -2458,17 +2732,46 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             {replay.phase === 'select' ? (
-              <span className="replay-bar-label">选择回放起点</span>
+              <>
+                <span className="replay-bar-label">选择回放起点</span>
+                <input
+                  type="date"
+                  className="replay-date mono"
+                  aria-label="起点日期"
+                  value={replayDate}
+                  onChange={(e) => setReplayDate(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void startReplayAtDate(replayDate);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="dfb-btn"
+                  disabled={!replayDate}
+                  onClick={() => void startReplayAtDate(replayDate)}
+                >
+                  跳转
+                </button>
+              </>
             ) : (
               <>
                 <button
                   type="button"
                   className="dfb-btn"
+                  aria-label="上一根"
+                  data-tip="上一根 (←)"
+                  disabled={replay.index <= 0}
+                  onClick={() => stepBackReplay()}
+                >
+                  <SkipBack size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="dfb-btn"
                   aria-label={replay.playing ? '暂停' : '播放'}
+                  data-tip={replay.playing ? '暂停 (空格)' : '播放 (空格)'}
                   disabled={replay.index >= replay.total - 1}
-                  onClick={() =>
-                    setReplay({ ...replay, playing: !replay.playing })
-                  }
+                  onClick={() => setReplay({ ...replay, playing: !replay.playing })}
                 >
                   {replay.playing ? <Pause size={14} /> : <Play size={14} />}
                 </button>
@@ -2476,32 +2779,65 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                   type="button"
                   className="dfb-btn"
                   aria-label="下一根"
-                  data-tip="下一根 (Shift+→)"
+                  data-tip="下一根 (→)"
                   disabled={replay.index >= replay.total - 1}
-                  onClick={() => stepReplay()}
+                  onClick={() => {
+                    setReplay({ ...replay, playing: false });
+                    stepReplay();
+                  }}
                 >
                   <SkipForward size={14} />
                 </button>
-                <select
-                  className="replay-speed mono"
+                <SelectBox
+                  variant="inline"
+                  mono
+                  className="replay-speed"
+                  ariaLabel="回放速度"
+                  options={REPLAY_SPEEDS.map((sp) => ({ value: sp, label: `${sp}x` }))}
                   value={replaySpeed}
-                  onChange={(e) => setReplaySpeed(Number(e.target.value))}
-                  aria-label="回放速度"
-                >
-                  {REPLAY_SPEEDS.map((sp) => (
-                    <option key={sp} value={sp}>
-                      {sp}x
-                    </option>
-                  ))}
-                </select>
+                  onChange={setReplaySpeed}
+                />
                 <span className="replay-bar-progress mono">
                   {replay.index + 1}/{replay.total}
                 </span>
                 <div className="dfb-sep" />
+                <input
+                  className="replay-qty mono"
+                  aria-label="数量"
+                  inputMode="decimal"
+                  value={simQtyText}
+                  onChange={(e) => setSimQtyText(e.target.value)}
+                />
+                <button type="button" className="dfb-btn replay-buy" onClick={() => placeSimOrder('buy')}>
+                  买入
+                </button>
+                <button type="button" className="dfb-btn replay-sell" onClick={() => placeSimOrder('sell')}>
+                  卖出
+                </button>
+                {sim.qty !== 0 && (
+                  <button type="button" className="dfb-btn" onClick={() => placeSimOrder('flat')}>
+                    平仓
+                  </button>
+                )}
+                {sim.fills.length > 0 &&
+                  (() => {
+                    const last = replayDataRef.current?.bars[replayDataRef.current.index]?.close ?? 0;
+                    const pnl = sim.realized + simUnrealized(sim, last);
+                    return (
+                      <span className={`replay-pnl mono ${pnl > 0 ? 'up' : pnl < 0 ? 'down' : ''}`}>
+                        {pnl > 0 ? '+' : ''}
+                        {pnl.toFixed(effectivePrecision)}
+                      </span>
+                    );
+                  })()}
+                <div className="dfb-sep" />
                 <button
                   type="button"
                   className="dfb-btn"
-                  onClick={() => setReplay({ phase: 'select' })}
+                  onClick={() => {
+                    finishSimSession();
+                    setReplay({ phase: 'select' });
+                  }}
                 >
                   重选起点
                 </button>
@@ -2518,11 +2854,17 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           </div>
         )}
 
+        {replaySummary &&
+          createPortal(
+            <ReplaySummaryModal summary={replaySummary} onClose={() => setReplaySummary(null)} />,
+            document.body,
+          )}
+
         {settings.showWatermark && (
           <div className="chart-watermark">
             <div className="chart-watermark-symbol mono">{slot.instrument.symbol}</div>
             <div className="chart-watermark-sub">
-              {slot.instrument.name} · {isAreaChart ? '分时' : formatTimeframeLabel(slot.timeframe)}
+              {slot.instrument.name} · {formatTimeframeLabel(slot.timeframe)}
             </div>
           </div>
         )}
@@ -2583,7 +2925,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               {slot.instrument.name}
             </strong>
             <span className="mono" style={{ fontSize: 'var(--axis-font-size)', color: 'var(--text-muted)' }}>
-              {slot.instrument.symbol} · {isAreaChart ? '分时' : formatTimeframeLabel(slot.timeframe)}
+              {slot.instrument.symbol} · {formatTimeframeLabel(slot.timeframe)}
             </span>
             <FeedStatusDot instrument={slot.instrument} />
             {!isAreaChart && effectiveSessionFilter === 'regular' && (
@@ -2655,30 +2997,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               className="area-session-bar"
               onMouseDown={(e) => e.stopPropagation()}
             >
-              {isUsSession && (
-                <div className="area-session-tabs" role="tablist" aria-label="分时图美股时段">
-                  {US_SESSION_FILTER_OPTIONS.map((opt) => {
-                    const active = areaSessionFilter === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        className={`area-session-btn ${opt.value} ${active ? 'active' : ''}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSlotAreaSessionFilter(slot.slotId, opt.value);
-                        }}
-                      >
-                        <span className="area-session-dot" />
-                        <span>{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
               {areaDayInfo.dayKey && (
                 <div className="area-day-nav" aria-label="切换交易日">
                   <button
@@ -3079,6 +3397,45 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             )}
           </div>
         )}
+        {!loading && !emptySessionNotice && emptyDataNotice && (
+          <div className="chart-status-banner session-empty-banner">
+            <span>
+              {emptyDataNotice === 'mt5_disabled'
+                ? 'MT5 未启用'
+                : emptyDataNotice === 'timeframe_empty'
+                  ? '当前数据源暂无该周期数据'
+                  : '暂无行情数据'}
+            </span>
+            {emptyDataNotice === 'mt5_disabled' ? (
+              <button
+                type="button"
+                className="tb-btn tb-btn-primary"
+                style={{ height: 22, padding: '0 8px' }}
+                onClick={() => openSettingsAt('data')}
+              >
+                数据源设置
+              </button>
+            ) : emptyDataNotice === 'timeframe_empty' ? (
+              <button
+                type="button"
+                className="tb-btn tb-btn-primary"
+                style={{ height: 22, padding: '0 8px' }}
+                onClick={() => setSlotTimeframe(slot.slotId, '1d')}
+              >
+                切到日线
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="tb-btn tb-btn-primary"
+                style={{ height: 22, padding: '0 8px' }}
+                onClick={() => setReloadNonce((n) => n + 1)}
+              >
+                重试
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {canvasMenu && (
@@ -3107,7 +3464,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           onPreview={handlePreviewModal}
           onConfirm={handleConfirmModal}
           onCancel={handleCancelModal}
-          onSaveFibTemplate={() => showToast('已保存为斐波那契默认模板', 'success')}
         />
       )}
     </div>

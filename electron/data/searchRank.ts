@@ -1,4 +1,5 @@
 import type { Instrument } from '../../src/shared/types.js';
+import { cryptoPairSymbol } from '../../src/shared/cryptoContract.js';
 
 const CRYPTO_QUOTES = ['FDUSD', 'USDT', 'USDC', 'BTC'];
 
@@ -10,9 +11,10 @@ function isCrypto(item: Instrument): boolean {
   return item.market === 'CRYPTO' || item.source === 'binance' || item.source === 'gate';
 }
 
-/** Base asset of a crypto pair: AMD3LUSDT → AMD3L. */
+/** Base asset of a crypto pair or contract: AMD3LUSDT → AMD3L, BTCUSDT.P → BTC. */
 export function cryptoBaseAsset(symbol: string): string {
-  const upper = symbol.toUpperCase();
+  // Futures quote small coins per 1000 (1000PEPEUSDT.P); match them on the coin itself.
+  const upper = cryptoPairSymbol(symbol).replace(/^(1000000|1000|1M)(?=[A-Z])/, '');
   for (const quote of CRYPTO_QUOTES) {
     if (upper.length > quote.length && upper.endsWith(quote)) {
       return upper.slice(0, -quote.length);
@@ -38,7 +40,7 @@ export function searchMatchTier(item: Instrument, query: string): number {
   if (isCrypto(item)) {
     const base = cryptoBaseAsset(item.symbol);
     if (isCryptoDerivative(item, base, q)) return 6;
-    if (base === q) return 1;
+    if (base === q || item.symbol.toUpperCase() === q) return 1;
     if (base.startsWith(q)) return 3;
     return 5;
   }

@@ -1,4 +1,5 @@
 import type { Candle, Instrument } from './types.js';
+import { cryptoPairSymbol } from './cryptoContract.js';
 
 export type PerformancePeriodKey = '1W' | '1M' | '3M' | '6M' | 'YTD' | '1Y';
 
@@ -119,7 +120,7 @@ export function getInstrumentCurrency(
     case 'LOCAL':
       return null;
     case 'CRYPTO': {
-      const clean = instrument.symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const clean = cryptoPairSymbol(instrument.symbol).replace(/[^A-Z0-9]/g, '');
       for (const quote of CRYPTO_QUOTES) {
         if (clean.length > quote.length && clean.endsWith(quote)) {
           return quote;

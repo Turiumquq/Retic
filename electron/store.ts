@@ -14,6 +14,7 @@ import {
 } from '../src/shared/defaults.js';
 import { resolveTabsFromLoaded } from '../src/shared/tabUtils.js';
 import { normalizeAlerts } from '../src/shared/alertEngine.js';
+import { sanitizeDetachedWindows } from '../src/shared/multiWindow.js';
 import { resolveSharedIndicatorsFromLoaded } from '../src/shared/indicatorLayoutUtils.js';
 import {
   sanitizeCustomTimeframes,
@@ -176,6 +177,10 @@ export class LocalStore {
         activeTabId: resolvedTabs.activeTabId,
         sharedIndicators: resolvedInd.sharedIndicators,
         alerts: normalizeAlerts(parsed.alerts),
+        detachedWindows: sanitizeDetachedWindows(parsed.detachedWindows, {
+          layout: defaults.layout,
+          slots: defaults.slots,
+        }),
       };
     } catch {
       return defaults;

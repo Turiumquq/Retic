@@ -136,6 +136,14 @@ describe('Symbol Identity & Classification Subheader', () => {
       exchange: 'Binance',
     };
     assert.deepEqual(resolveSymbolIdentity(btc).categories, ['加密货币', '现货']);
+    assert.deepEqual(
+      resolveSymbolIdentity({ ...btc, id: 'BTCUSDT.P', symbol: 'BTCUSDT.P' }).categories,
+      ['加密货币', '永续合约'],
+    );
+    assert.deepEqual(
+      resolveSymbolIdentity({ ...btc, id: 'BTCUSDT_261225', symbol: 'BTCUSDT_261225' }).categories,
+      ['加密货币', '交割合约'],
+    );
 
     const xau: Instrument = {
       id: 'mt5:XAUUSD',

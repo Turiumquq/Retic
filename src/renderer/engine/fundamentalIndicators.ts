@@ -66,7 +66,7 @@ export const FUNDAMENTAL_INDICATORS: FundamentalIndicatorMeta[] = [
     supportsPeriodMode: true,
     defaultPeriodMode: 'FQ',
     defaultDisplayStyle: 'step',
-    defaultColor: '#00b578',
+    defaultColor: '#12b886',
   },
   {
     name: 'FUND_GROSS_PROFIT',
@@ -229,6 +229,22 @@ export interface FundamentalSeriesResult {
 }
 
 const DAY_MS = 86_400_000;
+
+/**
+ * When a report became public (end of that day). Some sources stamp a period
+ * with the filing a year later that repeats it as a comparative, so a date
+ * more than 125 days after the period end is moved back by whole years.
+ */
+export function disclosureMs(p: Pick<FinancialPeriod, 'reportDate' | 'noticeDate'>): number | null {
+  if (!p.noticeDate) return null;
+  const end = parseIsoDateEndMs(p.reportDate);
+  const notice = parseIsoDateEndMs(p.noticeDate);
+  if (end === null || notice === null) return null;
+  const limit = end + 125 * DAY_MS;
+  const d = new Date(notice);
+  while (d.getTime() > limit) d.setUTCFullYear(d.getUTCFullYear() - 1);
+  return d.getTime() > end ? d.getTime() : limit;
+}
 
 function parseIsoDateEndMs(isoDate: string): number | null {
   const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -679,7 +695,13 @@ export function computeFundamentalSeries(
   }
 
   const { list, effectiveMode } = pickPeriodList(data, requestedPeriodMode, metricName);
+  // Leave out reports disclosed after the last bar (matters in bar replay).
+  const lastBarMs = n > 0 ? candles[n - 1].timestamp : Infinity;
   const parsedPeriods = list
+    .filter((p) => {
+      const disclosed = disclosureMs(p);
+      return disclosed === null || disclosed - DAY_MS < lastBarMs;
+    })
     .map((p) => {
       const val = extractPeriodMetric(p, metricName);
       const endMs = parseIsoDateEndMs(p.reportDate);

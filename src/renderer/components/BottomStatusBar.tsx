@@ -78,6 +78,7 @@ export const BottomStatusBar: React.FC = () => {
 
   const activeSlot = slots.find((s) => s.slotId === activeSlotId) ?? slots[0];
   const yMode = activeSlot.yAxisMode ?? 'normal';
+  const isAreaMode = activeSlot.intraday === true;
   const yAxisAuto = yAxisAutoBySlot[activeSlot.slotId] ?? true;
 
   const cycleTimezone = () => {
@@ -162,6 +163,8 @@ export const BottomStatusBar: React.FC = () => {
         >
           %
         </button>
+        {/* 分时 spans one day: a log scale would not change it. */}
+        {!isAreaMode && (
         <button
           className={`status-pill-btn mono ${yMode === 'logarithm' ? 'active' : ''}`}
           onClick={() =>
@@ -173,6 +176,7 @@ export const BottomStatusBar: React.FC = () => {
         >
           log
         </button>
+        )}
         <button
           className={`status-pill-btn ${yAxisAuto ? 'active' : ''}`}
           onClick={() => dispatchResetYAxis(activeSlot.slotId)}

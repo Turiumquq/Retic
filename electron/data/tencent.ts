@@ -288,10 +288,10 @@ export async function fetchTencentKlines(
   const adj = fqt === 1 ? 'qfq' : fqt === 2 ? 'hfq' : '';
   const clampedLimit = Math.min(endTime ? 640 : limit, 640);
 
-  let sorted = await fetchTencentFqBars(code, period, adj, clampedLimit);
+  let sorted = await fetchTencentFqBars(code, period, adj, clampedLimit, secid);
   if (fqt === 2 && isTencentCnCode(code) && sorted.length >= 2) {
     try {
-      const raw = await fetchTencentFqBars(code, period, '', 3);
+      const raw = await fetchTencentFqBars(code, period, '', 3, secid);
       sorted = repairTencentHfqTail(sorted, raw);
     } catch {
       // keep Tencent's own tail if the unadjusted probe fails
@@ -305,25 +305,66 @@ function isTencentCnCode(code: string): boolean {
   return code.startsWith('sh') || code.startsWith('sz');
 }
 
-type TencentAdj = '' | 'qfq' | 'hfq';
+export type TencentAdj = '' | 'qfq' | 'hfq';
+
+export interface TencentDateRange {
+  start?: string;
+  end?: string;
+}
+
+/**
+ * Resolves Tencent `usfqkline` / `kline` candidate symbols for a US code,
+ * putting the exchange implied by Eastmoney's market prefix (`105` NASDAQ → `.OQ`,
+ * `106` NYSE → `.N`, `107` AMEX → `.AM`) first so wrong-exchange 1-bar stubs
+ * are never preferred over the real listing.
+ */
+export function tencentUsSymbolCandidates(code: string, secid?: string): string[] {
+  if (!code.startsWith('us') || code.includes('.')) return [code];
+  const raw = (secid ?? '').trim();
+  const dot = raw.indexOf('.');
+  const mkt = dot > 0 ? raw.slice(0, dot) : '';
+  let preferred: '.OQ' | '.N' | '.AM' | null = null;
+  if (mkt === '105' || /\.NAS$/i.test(raw)) preferred = '.OQ';
+  else if (mkt === '106' || /\.NYS$/i.test(raw)) preferred = '.N';
+  else if (mkt === '107' || /\.(AMX|ARC|BAT)$/i.test(raw)) preferred = '.AM';
+
+  const suffixes: Array<'.OQ' | '.N' | '.AM'> = ['.OQ', '.N', '.AM'];
+  const ordered = preferred
+    ? [preferred, ...suffixes.filter((s) => s !== preferred)]
+    : suffixes;
+  return [...ordered.map((s) => `${code}${s}`), code];
+}
 
 async function fetchTencentFqBars(
   code: string,
   period: 'day' | 'week' | 'month',
   adj: TencentAdj,
   limit: number,
+  secid?: string,
+  dateRange?: TencentDateRange,
 ): Promise<Candle[]> {
-  const endpoint = code.startsWith('hk')
-    ? 'https://web.ifzq.gtimg.cn/appstock/app/hkfqkline/get'
-    : code.startsWith('us')
-      ? 'https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get'
-      : 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get';
+  const isHkOrUs = code.startsWith('hk') || code.startsWith('us');
+  // Tencent's `usfqkline/get` and `hkfqkline/get` return empty payloads when adj is
+  // blank (不复权); unadjusted HK/US bars live on `kline/kline`.
+  const useRawKlineEndpoint = adj === '' && isHkOrUs;
+  const endpoint = useRawKlineEndpoint
+    ? 'https://web.ifzq.gtimg.cn/appstock/app/kline/kline'
+    : code.startsWith('hk')
+      ? 'https://web.ifzq.gtimg.cn/appstock/app/hkfqkline/get'
+      : code.startsWith('us')
+        ? 'https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get'
+        : 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get';
 
-  const candidates =
-    code.startsWith('us') && !code.includes('.') ? [`${code}.OQ`, `${code}.N`, code] : [code];
+  const candidates = tencentUsSymbolCandidates(code, secid);
+  const start = dateRange?.start ?? '';
+  const end = dateRange?.end ?? '';
+  let best: Candle[] = [];
 
   for (const sym of candidates) {
-    const url = `${endpoint}?param=${encodeURIComponent(sym)},${period},,,${limit},${adj}`;
+    const param = useRawKlineEndpoint
+      ? `${encodeURIComponent(sym)},${period},${start},${end},${limit}`
+      : `${encodeURIComponent(sym)},${period},${start},${end},${limit},${adj}`;
+    const url = `${endpoint}?param=${param}`;
     const res = await fetch(url, { headers: QQ_HEADERS, signal: AbortSignal.timeout(8000) });
     if (!res.ok) continue;
     const json = (await res.json()) as { data?: Record<string, Record<string, unknown>> };
@@ -332,17 +373,44 @@ async function fetchTencentFqBars(
       period,
       `qfq${period}`,
     ]);
-    if (rows.length > 0) {
-      const dedup = new Map<number, Candle>();
-      for (const row of rows) {
-        const c = parseTencentKlineRow(row);
-        if (c) dedup.set(c.timestamp, c);
-      }
-      return Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
+    if (rows.length === 0) continue;
+
+    const dedup = new Map<number, Candle>();
+    for (const row of rows) {
+      const c = parseTencentKlineRow(row);
+      if (c) dedup.set(c.timestamp, c);
+    }
+    const parsed = Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
+    if (parsed.length > best.length) {
+      best = parsed;
+    }
+    // Tencent returns a 1-bar stub for wrong US exchange suffixes (e.g. usTSM.OQ);
+    // keep probing remaining suffixes unless we got a real multi-bar series.
+    if (parsed.length > 1 || limit <= 1 || candidates.length === 1) {
+      return parsed;
     }
   }
 
-  return [];
+  return best;
+}
+
+/**
+ * Fetches daily closes (`YYYY-MM-DD`, close) from Tencent for split detection
+ * when Eastmoney's `push2his` endpoint is unreachable.
+ */
+export async function fetchTencentDailyCloses(
+  secid: string,
+  market: MarketCategory,
+  adj: TencentAdj,
+  dateRange?: TencentDateRange,
+): Promise<Array<{ date: string; close: number }>> {
+  const code = secidToTencentCode(secid, market);
+  if (!code) return [];
+  const candles = await fetchTencentFqBars(code, 'day', adj, 640, secid, dateRange);
+  return candles.map((c) => ({
+    date: new Date(c.timestamp + 8 * 60 * 60 * 1000).toISOString().slice(0, 10),
+    close: c.close,
+  }));
 }
 
 /** Deviation above which Tencent's own 后复权 tail bar is treated as broken. */

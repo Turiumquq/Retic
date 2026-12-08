@@ -79,7 +79,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!activeSlot) return;
     const { instrument, timeframe } = activeSlot;
-    document.title = `${instrument.name} (${instrument.symbol}) · ${formatTimeframeLabel(timeframe)} — AntiTrade`;
+    document.title = `${instrument.name} (${instrument.symbol}) · ${formatTimeframeLabel(timeframe)} — Retic`;
   }, [
     activeSlot?.instrument.id,
     activeSlot?.instrument.name,
@@ -120,6 +120,19 @@ export const App: React.FC = () => {
     settings.colorScheme,
     settings.animationsEnabled,
   ]);
+
+  // Other windows: shared data they changed, and tabs they took from this window.
+  useEffect(() => {
+    const api = window.tradingAPI;
+    const offShared = api?.onSharedStateChanged?.((patch) => {
+      if (useAppStore.getState().initialized) useAppStore.getState().applyRemoteShared(patch);
+    });
+    const offTab = api?.onTabRemoved?.((tabId) => useAppStore.getState().removeTransferredTab(tabId));
+    return () => {
+      offShared?.();
+      offTab?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!window.tradingAPI?.onQuoteUpdate) return;
@@ -170,7 +183,7 @@ export const App: React.FC = () => {
         setSettingsOpen(true);
       } else if (mod && (key === 'z' || key === 'y')) {
         // Inputs and the script editor keep their own text undo.
-        const targetEl = e.target as HTMLElement | null;
+        const targetEl = e.target instanceof HTMLElement ? e.target : null;
         const isEditable = Boolean(
           targetEl &&
             (targetEl.tagName === 'INPUT' ||
@@ -196,7 +209,7 @@ export const App: React.FC = () => {
         e.preventDefault();
         updateSettings({ theme: resolvedTheme === 'dark' ? 'light' : 'dark' });
       } else if (e.altKey && !mod) {
-        const targetEl = e.target as HTMLElement | null;
+        const targetEl = e.target instanceof HTMLElement ? e.target : null;
         const isEditable =
           targetEl &&
           (targetEl.tagName === 'INPUT' ||
@@ -227,7 +240,7 @@ export const App: React.FC = () => {
         !e.shiftKey &&
         /^[1-9]$/.test(e.key)
       ) {
-        const targetEl = e.target as HTMLElement | null;
+        const targetEl = e.target instanceof HTMLElement ? e.target : null;
         const isEditable = Boolean(
           targetEl &&
             (targetEl.tagName === 'INPUT' ||
@@ -301,7 +314,7 @@ export const App: React.FC = () => {
         className="app-shell"
         style={{ alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}
       >
-        正在加载 AntiTrade 看盘终端...
+        正在加载 Retic...
       </div>
     );
   }

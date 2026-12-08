@@ -809,11 +809,18 @@ export const LeftDrawingBar: React.FC = () => {
     }
     const slotEl = triggerEl.closest('.rail-slot') ?? triggerEl;
     const rect = slotEl.getBoundingClientRect();
-    const maxHeight = Math.max(240, window.innerHeight - 68);
+    // Keep the flyout below the tab bar + toolbar (where the rail starts) and
+    // above the status bar, whatever their current heights.
+    const band = (triggerEl.closest('.left-rail') ?? slotEl).getBoundingClientRect();
+    const statusTop =
+      document.querySelector('.bottom-statusbar')?.getBoundingClientRect().top ?? band.bottom;
+    const bandTop = band.top + 4;
+    const bandBottom = Math.min(band.bottom, statusTop) - 4;
+    const maxHeight = Math.max(160, bandBottom - bandTop);
     const estHeight = Math.min(maxHeight, estItems * 36 + 52);
     const clampedTop = Math.max(
-      48,
-      Math.min(rect.top - 4, window.innerHeight - estHeight - 16),
+      bandTop,
+      Math.min(rect.top - 4, bandBottom - estHeight),
     );
     setOpenFlyout({
       key,

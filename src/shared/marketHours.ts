@@ -1,4 +1,4 @@
-import { classifyUsSession, isUsSessionInstrument } from './sessionUtils.js';
+import { classifyUsSession, isFxSessionInstrument, isUsSessionInstrument } from './sessionUtils.js';
 import { parseTimeframe } from './timeframeUtils.js';
 import type { Instrument, Timeframe } from './types.js';
 
@@ -88,13 +88,6 @@ function localWeekdayMinute(ts: number, tz: string): { weekday: number; minute: 
   return { weekday, minute: hour * 60 + minute };
 }
 
-const SPOT_METAL_OR_FX_RE = /^(XAU|XAG|XPT|XPD)(USD|EUR|CNH|AUD|GBP)?$|^(EUR|GBP|AUD|NZD|USD|CAD|CHF|JPY){2}$/;
-
-function isSpotMetalOrFxSymbol(symbol: string): boolean {
-  const clean = symbol.toUpperCase().replace(/[^A-Z]/g, '');
-  return SPOT_METAL_OR_FX_RE.test(clean);
-}
-
 /**
  * true / false when the market's hours are known, null when they aren't (futures,
  * non-US indices, local data) so callers can fall back to always showing the clock.
@@ -110,7 +103,7 @@ export function isMarketTradingAt(
     ? options?.usRegularOnly
       ? US_REGULAR
       : US_EXTENDED
-    : instrument.market === 'FUTURES' && isSpotMetalOrFxSymbol(instrument.symbol)
+    : isFxSessionInstrument(instrument)
       ? SCHEDULES.FOREX
       : SCHEDULES[instrument.market];
   if (!schedule) return null;

@@ -3,6 +3,7 @@ import type {
   AppSettings,
   BuiltinTimeframe,
   Candle,
+  CryptoChangeBasis,
   DataSourceHealth,
   ExtendedHoursQuote,
   Instrument,
@@ -83,15 +84,19 @@ import {
 import {
   fetchSinaForexKlines,
   fetchSinaFuturesKlines,
+  fetchSinaGlobalIndexKlines,
   fetchSinaOrderBook,
   fetchSinaQuotes,
   fetchSinaUsKlines,
   instrumentToSinaQuoteCode,
+  secidToSinaGlobalIndexCode,
 } from './sina.js';
 import { FutuOpenDClient, instrumentToFutuSecurity } from './futu.js';
-import { isMt5NativeTimeframe, Mt5GatewayClient } from './mt5.js';
+import { isMt5NativeTimeframe, Mt5GatewayClient, resolveMt5InstrumentToFallback } from './mt5.js';
 import { Mt5GatewayProcessManager } from './mt5GatewayProcess.js';
 import { rankSearchResults } from './searchRank.js';
+import { isCryptoContract } from '../../src/shared/cryptoContract.js';
+import { isBinanceFuturesReachable } from './binance.js';
 
 interface CacheEntry {
   expiresAt: number;
@@ -105,6 +110,7 @@ type KlineSourceId =
   | 'eastmoney'
   | 'tencent'
   | 'sina-us'
+  | 'sina-index'
   | 'sina-fx'
   | 'sina-futures';
 
@@ -200,12 +206,13 @@ export class MarketDataManager {
     }
   }
 
-  private async ensureMt5Ready(): Promise<void> {
+  private async ensureMt5Ready(force = false): Promise<void> {
     if (!this.settings.mt5Enabled || !this.settings.mt5AutoStart) return;
     const alive = await this.mt5Process.ensureRunning(
       this.settings.mt5GatewayUrl,
       this.settings.mt5Enabled,
       this.settings.mt5AutoStart,
+      force,
     );
     if (alive) {
       this.mt5.clearCooldown();
@@ -218,6 +225,10 @@ export class MarketDataManager {
     if (prevCryptoBasis !== nextCryptoBasis) {
       this.quoteBasis.clearSources(['binance', 'gate']);
     }
+    const mt5SettingsChanged =
+      settings.mt5Enabled !== this.settings.mt5Enabled ||
+      settings.mt5AutoStart !== this.settings.mt5AutoStart ||
+      settings.mt5GatewayUrl !== this.settings.mt5GatewayUrl;
     this.settings = settings;
     this.futu.updateConfig({
       enabled: settings.futuEnabled,
@@ -236,10 +247,14 @@ export class MarketDataManager {
       gateRestUrl: settings.gateRestUrl,
       cryptoProvider: settings.cryptoProvider,
     });
+    if (mt5SettingsChanged) {
+      this.mt5Process.clearCooldown();
+    }
     const mt5StartPromise = this.mt5Process.ensureRunning(
       settings.mt5GatewayUrl,
       settings.mt5Enabled,
       settings.mt5AutoStart,
+      mt5SettingsChanged,
     );
     if (settings.mt5Enabled) {
       void mt5StartPromise.then((alive) => {
@@ -455,6 +470,12 @@ export class MarketDataManager {
     }
 
     return bars;
+  }
+
+  /** Contracts also go to Gate while fapi.binance.com is unreachable (common without a proxy). */
+  private prefersGate(instrument: Instrument): boolean {
+    if (this.settings.cryptoProvider === 'gate' || instrument.source === 'gate') return true;
+    return isCryptoContract(instrument.symbol) && !isBinanceFuturesReachable();
   }
 
   private isCryptoInstrument(instrument: Instrument): boolean {
@@ -736,11 +757,13 @@ export class MarketDataManager {
         this.pinKlineSource(instrument, timeframe, 'mt5');
         return mt5Bars;
       }
-      if (instrument.source === 'mt5') return mt5Bars;
+      if (instrument.source === 'mt5' && !resolveMt5InstrumentToFallback(instrument)) {
+        return mt5Bars;
+      }
     }
 
     const preferGate =
-      this.settings.cryptoProvider === 'gate' || instrument.source === 'gate';
+      this.prefersGate(instrument);
 
     if (isCrypto && !preferGate && isBinanceNativeTimeframe(timeframe)) {
       try {
@@ -843,7 +866,7 @@ export class MarketDataManager {
       instrument.source === 'gate'
     ) {
       const preferGate =
-        this.settings.cryptoProvider === 'gate' || instrument.source === 'gate';
+        this.prefersGate(instrument);
       if (preferGate) {
         try {
           return await fetchGateKlines(
@@ -883,30 +906,39 @@ export class MarketDataManager {
       }
     }
 
+    let effectiveInstrument = instrument;
     if (instrument.source === 'mt5') {
-      if (!this.settings.mt5Enabled) return [];
-      await this.ensureMt5Ready();
-      return await this.mt5.getKlines(instrument, timeframe, limit, endTime);
+      if (this.settings.mt5Enabled) {
+        await this.ensureMt5Ready();
+        const mt5Bars = await this.mt5.getKlines(instrument, timeframe, limit, endTime);
+        if (mt5Bars.length > 0) {
+          this.pinKlineSource(instrument, timeframe, 'mt5');
+          return mt5Bars;
+        }
+      }
+      const fallback = resolveMt5InstrumentToFallback(instrument);
+      if (!fallback) return [];
+      effectiveInstrument = fallback;
     }
 
-    const secid = instrument.secid || instrument.id;
+    const secid = effectiveInstrument.secid || effectiveInstrument.id;
     const candidates: KlineSourceCandidate[] = [];
 
     // Optional Priority: Futu OpenD for HK / US / CN_A equities & indices
-    if (this.settings.futuEnabled && instrumentToFutuSecurity(instrument)) {
+    if (this.settings.futuEnabled && instrumentToFutuSecurity(effectiveInstrument)) {
       candidates.push({
         id: 'futu',
-        run: () => this.futu.getKlines(instrument, timeframe, limit, endTime, effectiveFqt),
+        run: () => this.futu.getKlines(effectiveInstrument, timeframe, limit, endTime, effectiveFqt),
       });
     }
 
     // Optional Priority: Local MT5 Gateway for Forex / Commodities / Global Indices / US & HK CFDs
-    if (this.settings.mt5Enabled && instrument.market !== 'CN_A') {
+    if (instrument.source !== 'mt5' && this.settings.mt5Enabled && effectiveInstrument.market !== 'CN_A') {
       candidates.push({
         id: 'mt5',
         run: async () => {
           await this.ensureMt5Ready();
-          return await this.mt5.getKlines(instrument, timeframe, limit, endTime);
+          return await this.mt5.getKlines(effectiveInstrument, timeframe, limit, endTime);
         },
       });
     }
@@ -915,16 +947,16 @@ export class MarketDataManager {
     candidates.push({
       id: 'eastmoney',
       run: () =>
-        fetchEastmoneyKlines(secid, timeframe, limit, endTime, effectiveFqt, instrument.market),
+        fetchEastmoneyKlines(secid, timeframe, limit, endTime, effectiveFqt, effectiveInstrument.market),
     });
 
     // Failover 1: Tencent Finance for A-shares, HK, US, Indices, and Forex
     if (
-      instrument.market === 'CN_A' ||
-      instrument.market === 'HK' ||
-      instrument.market === 'US' ||
-      instrument.market === 'INDEX' ||
-      instrument.market === 'FOREX'
+      effectiveInstrument.market === 'CN_A' ||
+      effectiveInstrument.market === 'HK' ||
+      effectiveInstrument.market === 'US' ||
+      effectiveInstrument.market === 'INDEX' ||
+      effectiveInstrument.market === 'FOREX'
     ) {
       candidates.push({
         id: 'tencent',
@@ -935,23 +967,33 @@ export class MarketDataManager {
             timeframe,
             Math.min(limit, 640),
             effectiveFqt,
-            instrument.market,
+            effectiveInstrument.market,
             endTime,
           ),
       });
     }
 
     // Failover 2: Sina US Stocks & Indices (intraday + daily/weekly/monthly)
-    if (instrument.market === 'US' || instrument.market === 'INDEX') {
+    if (effectiveInstrument.market === 'US' || effectiveInstrument.market === 'INDEX') {
       candidates.push({
         id: 'sina-us',
         authoritativeEmpty: true,
-        run: () => fetchSinaUsKlines(secid, timeframe, limit, instrument.market, endTime),
+        run: () => fetchSinaUsKlines(secid, timeframe, limit, effectiveInstrument.market, endTime),
+      });
+    }
+
+    // Failover 2b: Sina global indices Tencent / Sina US don't carry (e.g. 美元指数),
+    // daily and above only
+    if (effectiveInstrument.market === 'INDEX' && secidToSinaGlobalIndexCode(secid)) {
+      candidates.push({
+        id: 'sina-index',
+        authoritativeEmpty: true,
+        run: () => fetchSinaGlobalIndexKlines(secid, timeframe, limit, endTime),
       });
     }
 
     // Failover 3: Sina Forex intraday
-    if (instrument.market === 'FOREX' || secid.startsWith('119.')) {
+    if (effectiveInstrument.market === 'FOREX' || secid.startsWith('119.')) {
       candidates.push({
         id: 'sina-fx',
         authoritativeEmpty: true,
@@ -960,7 +1002,7 @@ export class MarketDataManager {
     }
 
     // Failover 4: Sina Futures for Domestic & Global Futures (all timeframes)
-    if (instrument.market === 'FUTURES') {
+    if (effectiveInstrument.market === 'FUTURES') {
       candidates.push({
         id: 'sina-futures',
         authoritativeEmpty: true,
@@ -992,13 +1034,28 @@ export class MarketDataManager {
       }
     }
 
-    if (endTime !== undefined && fallbackSucceeded) {
+    if (fallbackSucceeded) {
       return [];
     }
     if (lastError) {
       throw lastError instanceof Error ? lastError : new Error(String(lastError));
     }
     return [];
+  }
+
+  private async fetchContractQuotes(
+    symbols: string[],
+    basis: CryptoChangeBasis,
+  ): Promise<Record<string, Quote>> {
+    const quotes: Record<string, Quote> =
+      this.settings.cryptoProvider !== 'gate' && isBinanceFuturesReachable()
+        ? await fetchBinanceQuotes(symbols, this.settings.binanceRestUrl, basis).catch(() => ({}))
+        : {};
+    const missing = symbols.filter((sym) => !quotes[sym]);
+    if (missing.length > 0) {
+      Object.assign(quotes, await fetchGateQuotes(missing, this.settings.gateRestUrl, basis).catch(() => ({})));
+    }
+    return quotes;
   }
 
   async getQuotes(instruments: Instrument[]): Promise<Record<string, Quote>> {
@@ -1108,57 +1165,85 @@ export class MarketDataManager {
       }
     }
 
-    const remainingForEm = eastmoneyItems.filter((inst) => !result[inst.id]);
-    const eastmoneyIds = remainingForEm.map((i) => i.secid || i.id);
+    const mt5FallbackItems: Instrument[] = [];
+    for (const inst of mt5DirectItems) {
+      if (result[inst.id]) continue;
+      const fb = resolveMt5InstrumentToFallback(inst);
+      if (fb) mt5FallbackItems.push(fb);
+    }
+
+    const freeQuotePool = [...eastmoneyItems, ...mt5FallbackItems];
+    const remainingForEm = freeQuotePool.filter((inst) => !result[inst.id]);
+    const eastmoneyIds = Array.from(new Set(remainingForEm.map((i) => i.secid || i.id)));
 
     const changeBasis = this.settings.cryptoChangeBasis ?? 'utc0';
+    // Contracts: Binance futures when reachable, Gate futures for whatever is still missing.
+    const contractSymbols = cryptoSymbols.filter((sym) => isCryptoContract(sym));
+    const spotSymbols = cryptoSymbols.filter((sym) => !isCryptoContract(sym));
     const fetchCryptoWithSource = async (): Promise<{
       quotes: Record<string, Quote>;
       source: 'binance' | 'gate';
     }> => {
-      if (cryptoSymbols.length === 0) {
+      if (spotSymbols.length === 0) {
         return { quotes: {}, source: 'binance' };
       }
       if (this.settings.cryptoProvider === 'gate') {
         try {
           return {
-            quotes: await fetchGateQuotes(cryptoSymbols, this.settings.gateRestUrl, changeBasis),
+            quotes: await fetchGateQuotes(spotSymbols, this.settings.gateRestUrl, changeBasis),
             source: 'gate',
           };
         } catch {
           return {
-            quotes: await fetchBinanceQuotes(cryptoSymbols, this.settings.binanceRestUrl, changeBasis),
+            quotes: await fetchBinanceQuotes(spotSymbols, this.settings.binanceRestUrl, changeBasis),
             source: 'binance',
           };
         }
       }
       try {
         return {
-          quotes: await fetchBinanceQuotes(cryptoSymbols, this.settings.binanceRestUrl, changeBasis),
+          quotes: await fetchBinanceQuotes(spotSymbols, this.settings.binanceRestUrl, changeBasis),
           source: 'binance',
         };
       } catch {
         return {
-          quotes: await fetchGateQuotes(cryptoSymbols, this.settings.gateRestUrl, changeBasis),
+          quotes: await fetchGateQuotes(spotSymbols, this.settings.gateRestUrl, changeBasis),
           source: 'gate',
         };
       }
     };
 
-    const [emRes, cryptoRes] = await Promise.allSettled([
-      eastmoneyIds.length > 0 ? fetchEastmoneyQuotes(eastmoneyIds) : Promise.resolve({}),
+    const [emRes, cryptoRes, contractRes] = await Promise.allSettled([
+      eastmoneyIds.length > 0
+        ? fetchEastmoneyQuotes(eastmoneyIds)
+        : Promise.resolve<Record<string, Quote>>({}),
       fetchCryptoWithSource(),
+      contractSymbols.length > 0
+        ? this.fetchContractQuotes(contractSymbols, changeBasis)
+        : Promise.resolve<Record<string, Quote>>({}),
     ]);
 
     if (emRes.status === 'fulfilled') {
-      assignWithBasis(emRes.value, 'eastmoney');
+      const mappedEm: Record<string, Quote> = {};
+      for (const inst of remainingForEm) {
+        const q = emRes.value[inst.secid || inst.id];
+        if (!q) continue;
+        mappedEm[inst.id] =
+          inst.id === q.id
+            ? q
+            : { ...q, id: inst.id, symbol: inst.symbol, name: inst.name };
+      }
+      assignWithBasis(mappedEm, 'eastmoney');
     }
     if (cryptoRes.status === 'fulfilled') {
       assignWithBasis(cryptoRes.value.quotes, cryptoRes.value.source);
     }
+    if (contractRes.status === 'fulfilled') {
+      assignWithBasis(contractRes.value, 'binance');
+    }
 
     // Fill any missing/failed quotes from Tencent Finance & Sina Finance in parallel
-    const missingItems = eastmoneyItems.filter((inst) => !result[inst.id]);
+    const missingItems = freeQuotePool.filter((inst) => !result[inst.id]);
     if (missingItems.length > 0) {
       const [qqRes, sinaRes] = await Promise.allSettled([
         fetchTencentQuotes(missingItems),
@@ -1618,7 +1703,7 @@ export class MarketDataManager {
 
     if (
       (instrument.market === 'CRYPTO' || instrument.source === 'binance') &&
-      this.settings.cryptoProvider === 'binance'
+      !this.prefersGate(instrument)
     ) {
       if (isBinanceNativeTimeframe(timeframe)) {
         const unsub = subscribeBinanceKline(
@@ -1902,7 +1987,7 @@ export class MarketDataManager {
         if (cancelled) return;
 
         if (!mt5Sym) {
-          if (instrument.source !== 'mt5') {
+          if (instrument.source !== 'mt5' || resolveMt5InstrumentToFallback(instrument)) {
             fallbackUnsub = this.startFallbackKlineSubscription(
               instrument,
               timeframe,
@@ -1932,7 +2017,7 @@ export class MarketDataManager {
             }
             mt5Unsub = unsub;
           } catch {
-            if (!cancelled && instrument.source !== 'mt5') {
+            if (!cancelled && (instrument.source !== 'mt5' || resolveMt5InstrumentToFallback(instrument))) {
               fallbackUnsub = this.startFallbackKlineSubscription(
                 instrument,
                 timeframe,
@@ -2033,7 +2118,7 @@ export class MarketDataManager {
           }
           mt5Unsub = unsub;
         } catch {
-          if (!cancelled && instrument.source !== 'mt5') {
+          if (!cancelled && (instrument.source !== 'mt5' || resolveMt5InstrumentToFallback(instrument))) {
             fallbackUnsub = this.startFallbackKlineSubscription(
               instrument,
               timeframe,
@@ -2047,6 +2132,10 @@ export class MarketDataManager {
       };
 
       void startMt5Sub();
+      return;
+    }
+
+    if (instrument.source === 'mt5' && !resolveMt5InstrumentToFallback(instrument)) {
       return;
     }
 
@@ -2179,10 +2268,12 @@ export class MarketDataManager {
     // Seed current anchor bar right away
     void reconcileLatestBar();
 
-    // True real-time SSE stream for Eastmoney-backed markets
+    // True real-time SSE stream for Eastmoney-backed markets (including mapped MT5 fallbacks)
     let stopSse: (() => void) | null = null;
-    if (instrument.source === 'eastmoney') {
-      const secid = instrument.secid || instrument.id;
+    const sseInstrument =
+      instrument.source === 'mt5' ? resolveMt5InstrumentToFallback(instrument) : instrument;
+    if (sseInstrument?.source === 'eastmoney') {
+      const secid = sseInstrument.secid || sseInstrument.id;
       stopSse = subscribeEastmoneySSE(secid, (tick) => {
         if (!active) return;
         if (onQuote) {
@@ -2402,7 +2493,7 @@ export class MarketDataManager {
       };
 
       const preferGate =
-        this.settings.cryptoProvider === 'gate' || instrument.source === 'gate';
+        this.prefersGate(instrument);
       if (preferGate) {
         registerCleanup(startGatePoller(true));
         return;
@@ -2473,11 +2564,31 @@ export class MarketDataManager {
     };
 
     if (instrument.source === 'mt5') {
+      const fallbackInst = resolveMt5InstrumentToFallback(instrument);
       if (!this.settings.mt5Enabled) {
+        if (fallbackInst) {
+          this.subscribeOrderBook(subId, fallbackInst, onUpdate);
+          return;
+        }
         emitUnsupported('MT5 本地网关未启用');
         return;
       }
-      registerCleanup(startMt5Poller());
+      if (!fallbackInst) {
+        registerCleanup(startMt5Poller());
+        return;
+      }
+      void (async () => {
+        await this.ensureMt5Ready();
+        if (cancelled) return;
+        const snap = await this.mt5.getOrderBook(instrument).catch(() => null);
+        if (cancelled) return;
+        if (snap) {
+          emitReady(snap);
+          registerCleanup(startMt5Poller());
+        } else {
+          this.subscribeOrderBook(subId, fallbackInst, onUpdate);
+        }
+      })();
       return;
     }
 
@@ -2764,7 +2875,7 @@ export class MarketDataManager {
         `${this.settings.gateRestUrl.replace(/\/$/, '')}/api/v4/spot/time`,
       ),
       (async () => {
-        await this.ensureMt5Ready();
+        await this.ensureMt5Ready(true);
         return this.mt5.checkHealth();
       })(),
       this.futu.checkHealth(),

@@ -14,13 +14,16 @@ import { parseBinanceKlineRow } from '../electron/data/binance.js';
 import { parseGateKlineRow, toGatePair } from '../electron/data/gate.js';
 import { parseCsvKlines } from '../electron/data/localCsv.js';
 import {
+  fetchTencentKlines,
   parseTencent5DayMinutePayload,
   parseTencentKlineRow,
   parseTencentQuotePayload,
   secidToTencentCode,
+  tencentUsSymbolCandidates,
 } from '../electron/data/tencent.js';
 import {
   instrumentToSinaQuoteCode,
+  isSinaIntradaySeriesStale,
   parseSinaFuturesRow,
   parseSinaJsonpArray,
   parseSinaQuotePayload,
@@ -44,6 +47,7 @@ import {
   mapMt5SymbolToInstrument,
   parseMt5Bar,
   resolveInstrumentToMt5Symbol,
+  resolveMt5InstrumentToFallback,
 } from '../electron/data/mt5.js';
 import { resolveMt5TerminalPath } from '../electron/data/mt5Terminal.js';
 
@@ -678,6 +682,10 @@ describe('Multi-market Data Adapters', () => {
       ),
       'EURUSD',
     );
+    const dxy = { id: '100.UDI', symbol: 'UDI', name: '美元指数', market: 'INDEX', source: 'eastmoney', secid: '100.UDI' } as const;
+    assert.equal(resolveInstrumentToMt5Symbol(dxy, new Set(['EURUSD', 'USIDX'])), 'USIDX');
+    assert.equal(resolveInstrumentToMt5Symbol(dxy, new Set(['DXY'])), 'DXY');
+    assert.equal(resolveInstrumentToMt5Symbol(dxy, catalog), null);
     assert.equal(
       resolveInstrumentToMt5Symbol(
         { id: '100.NDX', symbol: 'NDX', name: '纳斯达克100', market: 'INDEX', source: 'eastmoney', secid: '100.NDX' },
@@ -792,5 +800,167 @@ describe('Multi-market Data Adapters', () => {
     const futuNight = parseFutuSnapshot(futuSnap, nvda, nightTimeUtc);
     assert.equal(futuNight?.extendedQuote?.session, 'overnight');
     assert.equal(futuNight?.extendedQuote?.price, 154.0);
+  });
+
+  it('orders Tencent US exchange suffixes by secid prefix, skips 1-bar stubs, and uses kline/kline for unadjusted US/HK', async () => {
+    assert.deepEqual(tencentUsSymbolCandidates('usNVDA', '105.NVDA'), [
+      'usNVDA.OQ',
+      'usNVDA.N',
+      'usNVDA.AM',
+      'usNVDA',
+    ]);
+    assert.deepEqual(tencentUsSymbolCandidates('usTSM', '106.TSM'), [
+      'usTSM.N',
+      'usTSM.OQ',
+      'usTSM.AM',
+      'usTSM',
+    ]);
+    assert.deepEqual(tencentUsSymbolCandidates('usSOXL', '107.SOXL'), [
+      'usSOXL.AM',
+      'usSOXL.OQ',
+      'usSOXL.N',
+      'usSOXL',
+    ]);
+    assert.deepEqual(tencentUsSymbolCandidates('us.NDX', '100.NDX'), ['us.NDX']);
+
+    const origFetch = globalThis.fetch;
+    const calledUrls: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes('usFOO.OQ')) {
+        // Simulate Tencent returning a 1-bar stub for wrong exchange suffix
+        return new Response(
+          JSON.stringify({ data: { 'usFOO.OQ': { day: [['2026-12-07', '10', '11', '12', '9', '100']] } } }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('usFOO.AM')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              'usFOO.AM': {
+                qfqday: [
+                  ['2026-12-04', '10', '11', '12', '9', '100'],
+                  ['2026-12-07', '11', '12', '13', '10', '200'],
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('kline/kline') && url.includes('usTSM.N')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              'usTSM.N': {
+                day: [
+                  ['2026-12-04', '330', '335', '338', '328', '1000'],
+                  ['2026-12-07', '335', '340', '342', '333', '1200'],
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ data: {} }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      // Unknown exchange hint tries .OQ (1-bar stub), .N (empty), then finds full series on .AM
+      const bars = await fetchTencentKlines('FOO', '1d', 50, 1, 'US');
+      assert.equal(bars.length, 2);
+      assert.equal(bars[1].close, 12);
+
+      // fqt=0 (不复权) on US stock routes to kline/kline with .N prioritized from 106.*
+      calledUrls.length = 0;
+      const rawBars = await fetchTencentKlines('106.TSM', '1d', 50, 0, 'US');
+      assert.equal(rawBars.length, 2);
+      assert.ok(calledUrls[0].includes('/kline/kline?param=usTSM.N'));
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('detects stale frozen Sina intraday series and maps MT5 instruments to free fallbacks', () => {
+    const nowMs = Date.parse('2026-12-08T12:00:00Z');
+    assert.equal(
+      isSinaIntradaySeriesStale(
+        [{ timestamp: Date.parse('2020-06-10T20:00:00Z'), open: 3189, high: 3190, low: 3188, close: 3189, volume: 0 }],
+        nowMs,
+      ),
+      true,
+    );
+    assert.equal(
+      isSinaIntradaySeriesStale(
+        [{ timestamp: Date.parse('2026-12-07T21:00:00Z'), open: 7220, high: 7225, low: 7218, close: 7222, volume: 0 }],
+        nowMs,
+      ),
+      false,
+    );
+
+    const fbXau = resolveMt5InstrumentToFallback({
+      id: 'mt5:XAUUSD',
+      symbol: 'XAUUSD',
+      name: 'Gold',
+      market: 'FUTURES',
+      source: 'mt5',
+      secid: 'XAUUSD',
+    });
+    assert.equal(fbXau?.id, 'mt5:XAUUSD');
+    assert.equal(fbXau?.secid, '122.XAU');
+    assert.equal(fbXau?.source, 'eastmoney');
+
+    const fbFx = resolveMt5InstrumentToFallback({
+      id: 'mt5:USDJPY',
+      symbol: 'USDJPY',
+      name: 'USDJPY',
+      market: 'FOREX',
+      source: 'mt5',
+      secid: 'USDJPY',
+    });
+    assert.equal(fbFx?.secid, '119.USDJPY');
+
+    const fbIdx = resolveMt5InstrumentToFallback({
+      id: 'mt5:NAS100',
+      symbol: 'NAS100',
+      name: 'NAS100',
+      market: 'INDEX',
+      source: 'mt5',
+      secid: 'NAS100',
+    });
+    assert.equal(fbIdx?.secid, '100.NDX');
+
+    const fbNyse = resolveMt5InstrumentToFallback({
+      id: 'mt5:TSM.NYS',
+      symbol: 'TSM.NYS',
+      name: 'TSM',
+      market: 'US',
+      source: 'mt5',
+      secid: 'TSM.NYS',
+    });
+    assert.equal(fbNyse?.secid, '106.TSM');
+
+    const fbHk = resolveMt5InstrumentToFallback({
+      id: 'mt5:0700.HKG',
+      symbol: '0700.HKG',
+      name: 'Tencent',
+      market: 'HK',
+      source: 'mt5',
+      secid: '0700.HKG',
+    });
+    assert.equal(fbHk?.secid, '116.00700');
+
+    const fbNone = resolveMt5InstrumentToFallback({
+      id: 'mt5:GER40',
+      symbol: 'GER40',
+      name: 'DAX',
+      market: 'INDEX',
+      source: 'mt5',
+      secid: 'GER40',
+    });
+    assert.equal(fbNone, null);
   });
 });

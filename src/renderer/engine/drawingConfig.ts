@@ -51,19 +51,6 @@ export interface DrawingToolMeta {
   pointLabels: string[];
 }
 
-export const DRAWING_COLOR_PRESETS: string[] = [
-  '#2962ff',
-  '#5e8bff',
-  '#e0a629',
-  '#00b578',
-  '#e5484d',
-  '#a855f7',
-  '#06b6d4',
-  '#f97316',
-  '#ec4899',
-  '#d4d4d8',
-];
-
 export const DEFAULT_FIB_LEVELS: FibLevelItem[] = [
   { value: 0, color: '#787b86', enabled: true },
   { value: 0.236, color: '#f44336', enabled: true },
@@ -490,7 +477,7 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     label: '多头仓位',
     supportsFill: true,
     supportsText: true,
-    defaultColor: '#00b578',
+    defaultColor: '#12b886',
     defaultFillOpacity: 0.16,
     pointLabels: ['开仓入场价', '止盈目标价', '止损价', '右边界'],
   },
@@ -498,7 +485,7 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     label: '空头仓位',
     supportsFill: true,
     supportsText: true,
-    defaultColor: '#e5484d',
+    defaultColor: '#f23645',
     defaultFillOpacity: 0.16,
     pointLabels: ['开仓入场价', '止盈目标价', '止损价', '右边界'],
   },
@@ -599,13 +586,13 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
   arrowMarkUp: {
     label: '向上箭头标记',
     supportsText: true,
-    defaultColor: '#00b578',
+    defaultColor: '#12b886',
     pointLabels: ['标记点'],
   },
   arrowMarkDown: {
     label: '向下箭头标记',
     supportsText: true,
-    defaultColor: '#e5484d',
+    defaultColor: '#f23645',
     pointLabels: ['标记点'],
   },
   arrowMarkLeft: {
@@ -737,7 +724,7 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     label: '旗形标记',
     supportsFill: true,
     supportsText: true,
-    defaultColor: '#e5484d',
+    defaultColor: '#f23645',
     defaultFillOpacity: 0.25,
     pointLabels: ['旗杆锚点'],
   },

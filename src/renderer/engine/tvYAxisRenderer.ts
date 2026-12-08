@@ -1464,7 +1464,8 @@ export function attachTradingViewYAxis(
             patchYAxisWidget(yw);
           }
           origMainUpdate(ctx);
-          drawTvCandleLeftTags(ctx, mainWidget, pane, hostEl, getConfig());
+          const config = getConfig();
+          drawTvCandleLeftTags(ctx, mainWidget, pane, hostEl, config);
         };
         restorers.push(() => {
           mainWidget.updateMain = origMainUpdate;

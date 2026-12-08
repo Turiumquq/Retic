@@ -27,12 +27,16 @@ import {
   AlertIcon,
   IndicatorIcon,
   ReplayIcon,
+  SessionAllIcon,
+  SessionOvernightIcon,
+  SessionPostIcon,
+  SessionPreIcon,
+  SessionRegularIcon,
 } from './ToolbarIcons.js';
 import { AlertsMenu } from './AlertsMenu.js';
 import {
   canonicalizeTimeframe,
   compareTimeframes,
-  formatTimeframeFullLabel,
   formatTimeframeLabel,
   groupTimeframesForMenu,
   isBuiltinTimeframe,
@@ -41,9 +45,15 @@ import {
 import type {
   ChartKind,
   LayoutMode,
+  Timeframe,
   TimeframeUnit,
+  UsSessionFilter,
 } from '../../shared/types.js';
 import { chartKindOf } from '../../shared/types.js';
+import {
+  isUsSessionInstrument,
+  US_SESSION_FILTER_OPTIONS,
+} from '../../shared/sessionUtils.js';
 import { getDrawingKey, useAppStore } from '../store/useAppStore.js';
 import { getEffectivePrecision } from '../utils/watchlistUtils.js';
 import { SymbolIcon } from './SymbolIcon.js';
@@ -55,6 +65,20 @@ const CHART_KINDS: Array<{ kind: ChartKind; label: string; icon: React.ReactNode
   { kind: 'line', label: '折线', icon: <ChartLineIcon /> },
   { kind: 'area', label: '面积', icon: <ChartAreaIcon /> },
 ];
+
+const SESSION_ICONS: Record<UsSessionFilter, React.ReactNode> = {
+  all: <SessionAllIcon />,
+  pre: <SessionPreIcon />,
+  regular: <SessionRegularIcon />,
+  post: <SessionPostIcon />,
+  overnight: <SessionOvernightIcon />,
+};
+
+/** 分时 menu order: single sessions first, 全天 last. */
+const INTRADAY_SESSIONS = [
+  ...US_SESSION_FILTER_OPTIONS.filter((o) => o.value !== 'all'),
+  ...US_SESSION_FILTER_OPTIONS.filter((o) => o.value === 'all'),
+].map((o) => ({ value: o.value, label: o.label, icon: SESSION_ICONS[o.value] }));
 
 const LAYOUTS: Array<{ value: LayoutMode; label: string; icon: React.ReactNode }> = [
   { value: '1', label: '单图模式', icon: <LayoutSingleIcon /> },
@@ -78,6 +102,7 @@ export const TopToolbar: React.FC = () => {
     setSettingsOpen,
     setWatchlistOpen,
     setSlotTimeframe,
+    setSlotIntraday,
     addCustomTimeframe,
     removeCustomTimeframe,
     toggleFavoriteTimeframe,
@@ -87,7 +112,6 @@ export const TopToolbar: React.FC = () => {
     updateSettings,
     toggleFocusMode,
     dispatchScreenshot,
-    showToast,
     replaySlotId,
     setReplaySlotId,
     drawingHistory,
@@ -113,6 +137,7 @@ export const TopToolbar: React.FC = () => {
       setSettingsOpen: s.setSettingsOpen,
       setWatchlistOpen: s.setWatchlistOpen,
       setSlotTimeframe: s.setSlotTimeframe,
+      setSlotIntraday: s.setSlotIntraday,
       addCustomTimeframe: s.addCustomTimeframe,
       removeCustomTimeframe: s.removeCustomTimeframe,
       toggleFavoriteTimeframe: s.toggleFavoriteTimeframe,
@@ -122,7 +147,6 @@ export const TopToolbar: React.FC = () => {
       updateSettings: s.updateSettings,
       toggleFocusMode: s.toggleFocusMode,
       dispatchScreenshot: s.dispatchScreenshot,
-      showToast: s.showToast,
       replaySlotId: s.replaySlotId,
       setReplaySlotId: s.setReplaySlotId,
       drawingHistory: s.drawingHistory,
@@ -133,6 +157,9 @@ export const TopToolbar: React.FC = () => {
 
   const [tfMenuOpen, setTfMenuOpen] = useState(false);
   const [chartMenuOpen, setChartMenuOpen] = useState(false);
+  const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
+  const sessionAnchorRef = useRef<HTMLDivElement | null>(null);
+  useDismiss(sessionMenuOpen, sessionAnchorRef, () => setSessionMenuOpen(false));
   const [customSpanDraft, setCustomSpanDraft] = useState('3');
   const [customUnitDraft, setCustomUnitDraft] = useState<TimeframeUnit>('d');
   const [customTfError, setCustomTfError] = useState<string | null>(null);
@@ -156,7 +183,7 @@ export const TopToolbar: React.FC = () => {
   const canUndo = (history?.past.length ?? 0) > 0;
   const canRedo = (history?.future.length ?? 0) > 0;
   const replayActive = replaySlotId === activeSlot.slotId;
-  const isAreaMode = activeSlot.chartType === 'area';
+  const isAreaMode = activeSlot.intraday === true;
   const detailCardVisible =
     !uiState.focusMode && uiState.watchlistOpen && !uiState.watchlistDetailsCollapsed;
   const quote = activeQuote;
@@ -170,9 +197,19 @@ export const TopToolbar: React.FC = () => {
         ? 'var(--down-color)'
         : 'var(--text-secondary)';
 
+  // 分时 sits in front of the timeframes; picking any timeframe or chart kind leaves it.
+  const hasSessions = isUsSessionInstrument(inst);
+  const sessionFilter: UsSessionFilter = activeSlot.areaSessionFilter ?? 'all';
+  // US sessions show as their dial icon; markets without sessions read 分时.
+  const sessionOpt = hasSessions
+    ? INTRADAY_SESSIONS.find((o) => o.value === sessionFilter) ?? null
+    : null;
+  const shownTimeframe: Timeframe | null = isAreaMode ? null : activeSlot.timeframe;
+  const pickTimeframe = (tf: Timeframe) => setSlotTimeframe(activeSlot.slotId, tf);
   const favList = [...settings.favoriteTimeframes].sort(compareTimeframes);
-  const activeIsFavorite = settings.favoriteTimeframes.includes(activeSlot.timeframe);
-  const activeTfLabel = formatTimeframeLabel(activeSlot.timeframe);
+  const activeIsFavorite =
+    shownTimeframe === null || settings.favoriteTimeframes.includes(shownTimeframe);
+  const activeTfLabel = shownTimeframe ? formatTimeframeLabel(shownTimeframe) : '';
   const groupedSections = groupTimeframesForMenu(settings.customTimeframes ?? []);
 
   const handleAddCustomTimeframe = (e: React.FormEvent) => {
@@ -189,15 +226,9 @@ export const TopToolbar: React.FC = () => {
       return;
     }
     setCustomTfError(null);
-    const added = addCustomTimeframe(canonical);
-    setSlotTimeframe(activeSlot.slotId, canonical);
+    addCustomTimeframe(canonical);
+    pickTimeframe(canonical);
     setTfMenuOpen(false);
-    const label = formatTimeframeLabel(canonical);
-    const full = formatTimeframeFullLabel(canonical);
-    showToast(
-      added ? `已添加并切换至 ${full} (${label})` : `已切换至 ${full} (${label})`,
-      added ? 'success' : 'info',
-    );
   };
 
   return (
@@ -209,11 +240,7 @@ export const TopToolbar: React.FC = () => {
         >
           <SymbolIcon instrument={inst} size={16} />
           <span>{inst.name}</span>
-          {inst.name !== inst.symbol && (
-            <span className="mono" style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>
-              {inst.symbol}
-            </span>
-          )}
+          {inst.name !== inst.symbol && <span className="mono symbol-pill-code">{inst.symbol}</span>}
           {/* Price lives in the watchlist detail card; only repeat it here when
               that card is not on screen. */}
           {quote && !detailCardVisible && (
@@ -225,20 +252,66 @@ export const TopToolbar: React.FC = () => {
               </span>
             </span>
           )}
-          <span className="kbd-hint">Ctrl K</span>
         </button>
 
         <div className="toolbar-sep" />
 
-        {/* Favorite Timeframes + Dropdown (intraday area chart is fixed at 1m) */}
-        {!isAreaMode && (
+        {/* 分时: one trading day as an area; US instruments pick the session here. */}
+        <div className="dropdown-anchor" ref={sessionAnchorRef}>
+          <div className="segmented-group">
+            <button
+              className={`tf-btn ${isAreaMode ? 'active' : ''}`}
+              style={sessionOpt ? { display: 'inline-flex', alignItems: 'center', padding: '0 6px' } : undefined}
+              aria-label={sessionOpt ? `分时 ${sessionOpt.label}` : undefined}
+              data-tip={sessionOpt?.label}
+              onClick={() => setSlotIntraday(activeSlot.slotId, true)}
+            >
+              {sessionOpt ? sessionOpt.icon : '分时'}
+            </button>
+            {hasSessions && (
+              <button
+                className={`tf-btn ${sessionMenuOpen ? 'active' : ''}`}
+                style={{ display: 'inline-flex', alignItems: 'center', padding: '0 5px' }}
+                aria-label="分时时段"
+                onClick={() => {
+                  setTfMenuOpen(false);
+                  setChartMenuOpen(false);
+                  setSessionMenuOpen(!sessionMenuOpen);
+                }}
+              >
+                <ChevronDown size={12} />
+              </button>
+            )}
+          </div>
+          {sessionMenuOpen && hasSessions && (
+            <div className="dropdown-menu" style={{ minWidth: 120 }}>
+              {INTRADAY_SESSIONS.map((opt) => (
+                <div
+                  key={opt.value}
+                  className={`dropdown-item tf-menu-row ${isAreaMode && sessionFilter === opt.value ? 'active' : ''}`}
+                  onClick={() => {
+                    setSlotIntraday(activeSlot.slotId, true, opt.value);
+                    setSessionMenuOpen(false);
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                    <span style={{ display: 'inline-flex', width: 16 }}>{opt.icon}</span>
+                    <span>{opt.label}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Favorite Timeframes + Dropdown */}
         <div className="dropdown-anchor" ref={tfAnchorRef}>
           <div className="segmented-group" aria-label="周期切换">
             {favList.map((tf) => (
               <button
                 key={tf}
-                className={`tf-btn mono ${activeSlot.timeframe === tf ? 'active' : ''}`}
-                onClick={() => setSlotTimeframe(activeSlot.slotId, tf)}
+                className={`tf-btn mono ${shownTimeframe === tf ? 'active' : ''}`}
+                onClick={() => pickTimeframe(tf)}
               >
                 {formatTimeframeLabel(tf)}
               </button>
@@ -258,8 +331,10 @@ export const TopToolbar: React.FC = () => {
             <button
               className={`tf-btn ${tfMenuOpen ? 'active' : ''}`}
               style={{ display: 'inline-flex', alignItems: 'center', padding: '0 5px' }}
+              aria-label="更多周期"
               onClick={() => {
                 setChartMenuOpen(false);
+                setSessionMenuOpen(false);
                 setCustomTfError(null);
                 setTfMenuOpen(!tfMenuOpen);
               }}
@@ -276,16 +351,15 @@ export const TopToolbar: React.FC = () => {
                     <div key={group.key} className="tf-menu-section">
                       <div className="tf-menu-section-header">{group.title}</div>
                       {group.items.map((item) => {
-                        const isActive = activeSlot.timeframe === item.value;
+                        const isActive = shownTimeframe === item.value;
                         const isFav = settings.favoriteTimeframes.includes(item.value);
                         const isCustom = !isBuiltinTimeframe(item.value);
                         return (
                           <div
                             key={item.value}
                             className={`dropdown-item tf-menu-row ${isActive ? 'active' : ''}`}
-                            style={{ cursor: 'pointer' }}
                             onClick={() => {
-                              setSlotTimeframe(activeSlot.slotId, item.value);
+                              pickTimeframe(item.value);
                               setTfMenuOpen(false);
                             }}
                           >
@@ -375,16 +449,15 @@ export const TopToolbar: React.FC = () => {
             </>
           )}
         </div>
-        )}
 
-        {!isAreaMode && <div className="toolbar-sep" />}
+        <div className="toolbar-sep" />
 
         {/* Chart kinds: pinned icons + full menu behind the chevron */}
         <div className="dropdown-anchor tb-kind-row" ref={chartAnchorRef}>
           {barKinds.map((ck) => (
             <button
               key={ck.kind}
-              className={`tf-btn tb-kind-btn ${currentKind === ck.kind ? 'active' : ''}`}
+              className={`tf-btn tb-kind-btn ${!isAreaMode && currentKind === ck.kind ? 'active' : ''}`}
               onClick={() => setKind(ck.kind)}
               aria-label={ck.label}
             >
@@ -395,6 +468,7 @@ export const TopToolbar: React.FC = () => {
             className={`tf-btn tb-kind-btn ${chartMenuOpen ? 'active' : ''}`}
             onClick={() => {
               setTfMenuOpen(false);
+              setSessionMenuOpen(false);
               setChartMenuOpen(!chartMenuOpen);
             }}
             aria-label="图表类型"
@@ -409,7 +483,7 @@ export const TopToolbar: React.FC = () => {
                 return (
                   <div
                     key={ck.kind}
-                    className={`dropdown-item tf-menu-row ${currentKind === ck.kind ? 'active' : ''}`}
+                    className={`dropdown-item tf-menu-row ${!isAreaMode && currentKind === ck.kind ? 'active' : ''}`}
                     style={{ cursor: 'pointer' }}
                     onClick={() => {
                       setKind(ck.kind);

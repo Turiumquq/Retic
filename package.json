@@ -1,5 +1,6 @@
 {
-  "name": "antitrade-desktop",
+  "name": "retic",
+  "productName": "Retic",
   "version": "0.1.0",
   "private": true,
   "description": "Personal no-VPN, zero-login, multi-market TradingView-like desktop terminal",

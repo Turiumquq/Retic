@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { logoTickerFor, normalizeLogoTicker } from '../electron/data/logos.js';
+import { cryptoBaseAsset, logoTickerFor, normalizeLogoTicker } from '../electron/data/logos.js';
 
 describe('normalizeLogoTicker', () => {
   it('keeps plain tickers', () => {
@@ -42,8 +42,20 @@ describe('logoTickerFor', () => {
 
   it('keeps US behaviour and rejects other markets or junk', () => {
     assert.equal(logoTickerFor('NVDA.NAS'), 'NVDA');
-    assert.equal(logoTickerFor('BTCUSDT', 'CRYPTO'), null);
+    assert.equal(logoTickerFor('BTCUSDT', 'FOREX'), null);
     assert.equal(logoTickerFor('../x', 'CN_A'), null);
     assert.equal(logoTickerFor('00700.HK', 'HK'), null);
+  });
+});
+
+describe('crypto logos', () => {
+  it('maps pairs to their base asset', () => {
+    assert.equal(cryptoBaseAsset('HYPEUSDT'), 'HYPE');
+    assert.equal(cryptoBaseAsset('HYPE_USDT'), 'HYPE');
+    assert.equal(cryptoBaseAsset('eth/btc'), 'ETH');
+    assert.equal(cryptoBaseAsset('1000PEPEUSDT'), 'PEPE');
+    assert.equal(cryptoBaseAsset('BTCUSDC'), 'BTC');
+    assert.equal(cryptoBaseAsset('../x'), null);
+    assert.equal(logoTickerFor('HYPEUSDT', 'CRYPTO'), 'COIN-HYPE');
   });
 });

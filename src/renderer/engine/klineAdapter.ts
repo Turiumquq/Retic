@@ -3,6 +3,7 @@ import {
   registerIndicator,
   registerYAxis,
   type AxisCreateRangeCallback,
+  type AxisRange,
   type AxisTick,
   type Chart,
   type DeepPartial,
@@ -29,6 +30,10 @@ import {
 import { formatVolumeCompact } from '../utils/chartFormat.js';
 import type { ThemeLabChartOverrides } from '../utils/themeLab.js';
 import {
+  AREA_AXIS_EDGE_PX,
+  areaAxisBandFromRange,
+  areaAxisLineValues,
+  computeAreaAxisBand,
   computePercentageAxisRange,
   formatPercentageAxisText,
   isChartYAxisAutoScale,
@@ -179,8 +184,8 @@ export function getMarketUpDownColors(
 ): { upColor: string; downColor: string } {
   if (scheme === 'intl') {
     return isDark
-      ? { upColor: '#04a970', downColor: '#e5484d' }
-      : { upColor: '#1c9e69', downColor: '#df4447' };
+      ? { upColor: '#12b886', downColor: '#f23645' }
+      : { upColor: '#00a86b', downColor: '#f23645' };
   }
   if (scheme === 'colorblind') {
     return isDark
@@ -188,8 +193,8 @@ export function getMarketUpDownColors(
       : { upColor: '#2563eb', downColor: '#ea580c' };
   }
   return isDark
-    ? { upColor: '#e5484d', downColor: '#04a970' }
-    : { upColor: '#df4447', downColor: '#1c9e69' };
+    ? { upColor: '#f23645', downColor: '#12b886' }
+    : { upColor: '#f23645', downColor: '#00a86b' };
 }
 
 
@@ -210,6 +215,17 @@ export function buildChartStyles(
   const downBorderColor = overrides?.downBorderColor ?? downColor;
   const upWickColor = overrides?.upWickColor ?? upColor;
   const downWickColor = overrides?.downWickColor ?? downColor;
+  // K-line parts switched off in Settings. bar.upColor / downColor stay the real
+  // colors (measure tools and volume read them), so a hidden body is drawn as a
+  // hollow candle and a hidden border takes the body color.
+  const HIDDEN = 'rgba(0, 0, 0, 0)';
+  // Only K-line kinds have these parts; OHLC bars / line / area ignore them.
+  const partsApply = isCandleStyle(chartType);
+  const showBody = !partsApply || settings.candleShowBody !== false;
+  const showBorder = !partsApply || settings.candleShowBorder !== false;
+  const showWick = !partsApply || settings.candleShowWick !== false;
+  const borderOf = (border: string, body: string) =>
+    showBorder ? border : showBody ? body : HIDDEN;
   const accentHex = isDark ? '#d4d4d8' : '#18181b';
   const monoFont = overrides?.fontFamily ?? APP_FONT_STACK.num;
   const sansFont = overrides?.fontFamily ?? APP_FONT_STACK.sans;
@@ -341,18 +357,24 @@ export function buildChartStyles(
     },
     candle: {
       // Any K-line style draws with the style chosen in Settings.
-      type: isLine ? 'area' : isCandleStyle(chartType) ? settings.candleStyle ?? chartType : chartType,
+      type: isLine
+        ? 'area'
+        : isCandleStyle(chartType)
+          ? showBody
+            ? settings.candleStyle ?? chartType
+            : 'candle_stroke'
+          : chartType,
       bar: {
         compareRule: 'current_open',
         upColor,
         downColor,
         noChangeColor,
-        upBorderColor,
-        downBorderColor,
-        noChangeBorderColor: noChangeColor,
-        upWickColor,
-        downWickColor,
-        noChangeWickColor: noChangeColor,
+        upBorderColor: borderOf(upBorderColor, upColor),
+        downBorderColor: borderOf(downBorderColor, downColor),
+        noChangeBorderColor: borderOf(noChangeColor, noChangeColor),
+        upWickColor: showWick ? upWickColor : HIDDEN,
+        downWickColor: showWick ? downWickColor : HIDDEN,
+        noChangeWickColor: showWick ? noChangeColor : HIDDEN,
       },
       // klinecharts has no plain line type: the line chart is an area with no fill.
       area: isLine
@@ -784,6 +806,9 @@ export function syncPercentageYAxisBaseline(
     }
   }
   upgradeLivePercentageYAxis(chart, changed);
+  if (changed && chart.getYAxes({ paneId: 'candle_pane' }).some((ax) => ax.name === AREA_PCT_Y_AXIS_NAME)) {
+    chart.overrideYAxis({ paneId: 'candle_pane' });
+  }
 }
 
 export function applyYAxisScaleMode(chart: Chart, mode: YAxisScaleMode): void {
@@ -835,6 +860,112 @@ export function ensureYAxisSkipsHiddenIndicators(chart: Chart): void {
   target[HIDDEN_INDICATOR_RANGE_PATCHED] = true;
 }
 
+/** Y-axis template for the area (分时) chart: padded high/low, 4 equal bands. */
+export const AREA_Y_AXIS_NAME = 'antitrade_area';
+let areaYAxisRegistered = false;
+
+interface AreaYAxisSelf {
+  gap?: { top?: number; bottom?: number };
+  getParent?: () => {
+    getChart: () => {
+      getChartStore: () => {
+        getSymbol: () => { pricePrecision?: number } | null;
+        getThousandsSeparator: () => { format: (text: string) => string };
+        getDecimalFold: () => { format: (text: string) => string };
+      };
+    };
+  };
+}
+
+/** Same band and lines as the price axis; `%` mode labels them as change vs the chart's baseline (prev close). */
+export const AREA_PCT_Y_AXIS_NAME = 'antitrade_area_pct';
+
+function createAreaBandRange(chart: Chart, defaultRange: AxisRange): AxisRange {
+  if (chart.getDataList().length === 0) return defaultRange;
+  // defaultRange already spans the visible closes; widen it to keep the VWAP line in view.
+  const vwap = getAreaChartVwapExtent(chart);
+  const lo = vwap ? Math.min(defaultRange.from, vwap.min) : defaultRange.from;
+  const hi = vwap ? Math.max(defaultRange.to, vwap.max) : defaultRange.to;
+  const band = computeAreaAxisBand(lo, hi);
+  if (!band) return defaultRange;
+  const range = band.to - band.from;
+  return {
+    from: band.from,
+    to: band.to,
+    range,
+    realFrom: band.from,
+    realTo: band.to,
+    realRange: range,
+    displayFrom: band.from,
+    displayTo: band.to,
+    displayRange: range,
+  };
+}
+
+function areaAxisTicks(
+  self: AreaYAxisSelf,
+  range: AxisRange,
+  height: number,
+  label: (value: number, precision: number) => string,
+): Array<{ value: number; text: string; coord: number }> {
+  if (height <= 0 || !(range.range > 0)) return [];
+  const band = areaAxisBandFromRange(range, height, self.gap ?? {});
+  const store = self.getParent?.().getChart().getChartStore();
+  const precision = store?.getSymbol()?.pricePrecision ?? 2;
+  return areaAxisLineValues(band).map((value) => ({
+    value,
+    text: label(value, precision),
+    coord: ((range.to - value) / range.range) * height,
+  }));
+}
+
+function ensureAreaYAxisRegistered(): void {
+  if (areaYAxisRegistered) return;
+  areaYAxisRegistered = true;
+  registerYAxis({
+    name: AREA_Y_AXIS_NAME,
+    createRange: ({ chart, defaultRange }) => createAreaBandRange(chart, defaultRange),
+    // klinecharts calls this as a method of the axis, which carries the gap and the chart.
+    createTicks: function (this: unknown, { range, bounding }) {
+      const self = this as AreaYAxisSelf;
+      const store = self.getParent?.().getChart().getChartStore();
+      return areaAxisTicks(self, range, bounding.height, (value, precision) => {
+        const raw = value.toFixed(precision);
+        return store ? store.getDecimalFold().format(store.getThousandsSeparator().format(raw)) : raw;
+      });
+    },
+  });
+  registerYAxis({
+    name: AREA_PCT_Y_AXIS_NAME,
+    minSpan: () => Math.pow(10, -2),
+    displayValueToText: formatPercentageAxisText,
+    valueToRealValue: (value: number, { range }) =>
+      range.range === 0
+        ? range.realFrom
+        : ((value - range.from) / range.range) * range.realRange + range.realFrom,
+    realValueToValue: (value: number, { range }) =>
+      range.realRange === 0
+        ? range.from
+        : ((value - range.realFrom) / range.realRange) * range.range + range.from,
+    createRange: ({ chart, defaultRange }) => {
+      const band = createAreaBandRange(chart, defaultRange);
+      const base = resolvePercentageAxisBasePrice(chart, getPercentageYAxisBaselineMap());
+      return base === null ? band : computePercentageAxisRange(band, base);
+    },
+    createTicks: function (this: unknown, { range, bounding }) {
+      const self = this as AreaYAxisSelf;
+      // Lines stay in price space; only their labels turn into % vs the 0% price.
+      const base =
+        range.realRange !== 0 && range.range !== 0
+          ? range.from - (range.realFrom * range.range) / range.realRange
+          : null;
+      return areaAxisTicks(self, range, bounding.height, (value) =>
+        base !== null && base > 0 ? formatPercentageAxisText(((value - base) / base) * 100) : '',
+      );
+    },
+  });
+}
+
 export const DEFAULT_CANDLE_Y_AXIS_GAP = { top: 0.2, bottom: 0.1 } as const;
 export const OVERLAY_VOLUME_CANDLE_Y_AXIS_GAP = { top: 0.16, bottom: 0.32 } as const;
 export const VOL_OVERLAY_INDICATOR_NAME = 'ANTITRADE_VOL_OVERLAY';
@@ -846,8 +977,25 @@ export function applyChartViewportSettings(
   yAxisMode: YAxisScaleMode,
   rightOffsetOverride?: number,
   hasOverlayVolume = false,
+  areaAxis = false,
 ): void {
   ensurePercentageYAxisRegistered();
+  if (areaAxis) {
+    // 分时 keeps its 4-band lines; `%` relabels them vs prev close, log does not apply to one day.
+    ensureAreaYAxisRegistered();
+    chart.overrideYAxis({
+      paneId: 'candle_pane',
+      name: yAxisMode === 'percentage' ? AREA_PCT_Y_AXIS_NAME : AREA_Y_AXIS_NAME,
+      position: settings.yAxisPosition,
+      gap: {
+        top: AREA_AXIS_EDGE_PX,
+        bottom: hasOverlayVolume ? OVERLAY_VOLUME_CANDLE_Y_AXIS_GAP.bottom : AREA_AXIS_EDGE_PX,
+      },
+    });
+    chart.setOffsetRightDistance(rightOffsetOverride ?? settings.rightOffsetPx);
+    chart.setTimezone(settings.timezone);
+    return;
+  }
   chart.overrideYAxis({
     paneId: 'candle_pane',
     name: yAxisMode,
@@ -1643,6 +1791,27 @@ export function getAreaChartVwapAtIndex(chart: Chart, dataIndex: number): number
   return typeof val === 'number' && Number.isFinite(val) ? val : null;
 }
 
+/** Min/max of the area chart's VWAP over the visible bars, or null when it is hidden. */
+function getAreaChartVwapExtent(chart: Chart): { min: number; max: number } | null {
+  const runtime = areaOverlayRuntimeMap.get(chart.id);
+  if (!runtime?.enabled || !runtime.showVwap) return null;
+  const dataList = chart.getDataList();
+  if (dataList.length === 0) return null;
+  refreshAreaOverlayCache(runtime, dataList, chart.getSymbol()?.ticker);
+  const visible = chart.getVisibleRange();
+  const from = Math.max(0, Math.floor(visible.realFrom));
+  const to = Math.min(runtime.vwap.length, Math.ceil(visible.realTo));
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = from; i < to; i++) {
+    const v = runtime.vwap[i];
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  return min <= max ? { min, max } : null;
+}
+
 export const US_SESSION_BG_INDICATOR_ID = '__us_session_bg__';
 const US_SESSION_BG_INDICATOR_NAME = 'ANTITRADE_US_SESSION_BG';
 
@@ -2347,10 +2516,10 @@ function ensureVolOverlayIndicatorRegistered(): string {
       const fallbackBar = typeof barStyle === 'object' && barStyle !== null ? barStyle : null;
       const upColor =
         cfg.upColor ||
-        (fallbackBar?.upColor ? hexToRgba(fallbackBar.upColor, 0.24) : 'rgba(4, 169, 112, 0.24)');
+        (fallbackBar?.upColor ? hexToRgba(fallbackBar.upColor, 0.24) : 'rgba(18, 184, 134, 0.24)');
       const downColor =
         cfg.downColor ||
-        (fallbackBar?.downColor ? hexToRgba(fallbackBar.downColor, 0.24) : 'rgba(229, 72, 77, 0.24)');
+        (fallbackBar?.downColor ? hexToRgba(fallbackBar.downColor, 0.24) : 'rgba(242, 54, 69, 0.24)');
       const noChangeColor =
         cfg.noChangeColor ||
         (fallbackBar?.noChangeColor

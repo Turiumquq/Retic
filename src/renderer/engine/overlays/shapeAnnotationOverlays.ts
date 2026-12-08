@@ -261,8 +261,8 @@ export function registerShapeAnnotationOverlays(): void {
       },
     });
   };
-  registerDirArrow('arrowMarkUp', 'up', '#00b578');
-  registerDirArrow('arrowMarkDown', 'down', '#e5484d');
+  registerDirArrow('arrowMarkUp', 'up', '#12b886');
+  registerDirArrow('arrowMarkDown', 'down', '#f23645');
   registerDirArrow('arrowMarkLeft', 'left', '#5e8bff');
   registerDirArrow('arrowMarkRight', 'right', '#5e8bff');
 
@@ -1218,8 +1218,8 @@ export function registerShapeAnnotationOverlays(): void {
     createPointFigures: ({ coordinates, overlay }) => {
       if (coordinates.length === 0) return [];
       const [c0] = coordinates;
-      const cfg = normalizeDrawingConfig('flagMark', overlay.extendData, '#e5484d');
-      const color = cfg.color || '#e5484d';
+      const cfg = normalizeDrawingConfig('flagMark', overlay.extendData, '#f23645');
+      const color = cfg.color || '#f23645';
       const topY = c0.y - 26;
       const figures: OverlayFigure[] = [
         {

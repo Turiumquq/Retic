@@ -246,6 +246,15 @@ export function secidToSinaUsSymbol(secid: string, market?: MarketCategory): str
   return null;
 }
 
+/** Intraday feeds whose latest bar is older than this are dead/frozen (e.g. Sina `.INX`/`.DJI` 1m stuck at 2020). */
+const SINA_INTRADAY_STALE_MS = 45 * 24 * 60 * 60 * 1000;
+
+export function isSinaIntradaySeriesStale(candles: Candle[], nowMs = Date.now()): boolean {
+  if (candles.length === 0) return false;
+  const latest = candles[candles.length - 1].timestamp;
+  return Number.isFinite(latest) && nowMs - latest > SINA_INTRADAY_STALE_MS;
+}
+
 export async function fetchSinaUsKlines(
   secid: string,
   timeframe: Timeframe,
@@ -275,6 +284,9 @@ export async function fetchSinaUsKlines(
     if (c) dedup.set(c.timestamp, c);
   }
   let candles = Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
+  if (mins !== null && isSinaIntradaySeriesStale(candles)) {
+    return [];
+  }
   if (timeframe === '4h') {
     candles = aggregateTo4h(candles);
   } else if (timeframe === '1w' || timeframe === '1M') {
@@ -324,6 +336,57 @@ export async function fetchSinaForexKlines(
   return filtered.slice(-limit);
 }
 
+/**
+ * Global indices Eastmoney lists under `100.*` that Sina carries as forex-style
+ * codes. Sina only serves their daily history (no intraday) plus a live quote.
+ */
+const SINA_GLOBAL_INDEX_CODES: Record<string, string> = {
+  UDI: 'DINIW',
+};
+
+export function secidToSinaGlobalIndexCode(secid: string): string | null {
+  const m = secid.trim().match(/^100\.([A-Za-z0-9]+)$/);
+  return m ? (SINA_GLOBAL_INDEX_CODES[m[1].toUpperCase()] ?? null) : null;
+}
+
+/** Parses `var("YYYY-MM-DD,open,low,high,close,|...")` from NewForexService.getDayKLine. */
+export function parseSinaForexDayKline(jsonpText: string): Candle[] {
+  const m = jsonpText.match(/var\s*\(\s*"([^"]*)"\s*\)/);
+  if (!m) return [];
+  const dedup = new Map<number, Candle>();
+  for (const rec of m[1].split('|')) {
+    const [date, o, l, h, c] = rec.split(',');
+    if (!date) continue;
+    const timestamp = parseEastmoneyTimestamp(date);
+    const open = Number(o);
+    const low = Number(l);
+    const high = Number(h);
+    const close = Number(c);
+    if (![timestamp, open, low, high, close].every(Number.isFinite) || close <= 0) continue;
+    dedup.set(timestamp, { timestamp, open, high, low, close, volume: 0 });
+  }
+  return Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
+}
+
+export async function fetchSinaGlobalIndexKlines(
+  secid: string,
+  timeframe: Timeframe,
+  limit = 500,
+  endTime?: number,
+): Promise<Candle[]> {
+  const code = secidToSinaGlobalIndexCode(secid);
+  if (!code) return [];
+  if (timeframe !== '1d' && timeframe !== '1w' && timeframe !== '1M') return [];
+
+  const url = `https://vip.stock.finance.sina.com.cn/forex/api/jsonp.php/var/NewForexService.getDayKLine?symbol=${encodeURIComponent(code)}`;
+  const res = await fetch(url, { headers: SINA_HEADERS, signal: AbortSignal.timeout(9000) });
+  if (!res.ok) throw new Error(`Sina index HTTP ${res.status}`);
+  let candles = parseSinaForexDayKline(await res.text());
+  if (timeframe !== '1d') candles = aggregateDailyToPeriod(candles, timeframe);
+  const filtered = endTime ? candles.filter((c) => c.timestamp < endTime) : candles;
+  return filtered.slice(-limit);
+}
+
 export function parseSinaUsExtendedSession(timeStr: string | undefined): ExtendedSessionKind | null {
   if (!timeStr) return null;
   const m = timeStr.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
@@ -357,6 +420,8 @@ export function instrumentToSinaQuoteCode(inst: Instrument): string | null {
     const sym = (secid.includes('.') ? secid.split('.')[1] : inst.symbol).toLowerCase();
     return sym ? `fx_s${sym}` : null;
   }
+  const globalIndex = secidToSinaGlobalIndexCode(secid);
+  if (globalIndex) return globalIndex;
   const target = secidToSinaFuturesCode(secid);
   if (!target) return null;
   return target.scope === 'cn' ? `nf_${target.symbol}` : `hf_${target.symbol}`;
@@ -479,6 +544,26 @@ export function parseSinaQuotePayload(
         low,
         open,
         volume: toFiniteNumber(parts[9], 0),
+        updatedAt: Date.now(),
+      };
+    } else if (/^DINI/.test(code) && parts.length >= 9) {
+      // time, bid, ask, prevClose, ?, open, high, low, last, name, date
+      const price = toFiniteNumber(parts[8] || parts[1], 0);
+      if (price <= 0) continue;
+      const prevClose = toFiniteNumber(parts[3], price);
+      const change = price - prevClose;
+      quotes[inst.id] = {
+        id: inst.id,
+        symbol: inst.symbol,
+        name: inst.name,
+        price,
+        prevClose,
+        change,
+        changePercent: prevClose > 0 ? (change / prevClose) * 100 : 0,
+        high: toFiniteNumber(parts[6], price),
+        low: toFiniteNumber(parts[7], price),
+        open: toFiniteNumber(parts[5], price),
+        volume: 0,
         updatedAt: Date.now(),
       };
     } else if (code.startsWith('fx_') && parts.length >= 12) {

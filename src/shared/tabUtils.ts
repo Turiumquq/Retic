@@ -1,4 +1,5 @@
 import { formatTimeframeLabel, isValidTimeframe } from './timeframeUtils.js';
+import { cryptoPairSymbol } from './cryptoContract.js';
 import {
   cloneIndicatorInstance,
   cloneIndicatorsPreservingIds,
@@ -64,6 +65,13 @@ function sanitizeAreaSessionFilter(raw: unknown): ChartSlotState['areaSessionFil
   return undefined;
 }
 
+/** Before the 分时 button existed, chartType 'area' meant the one-day 分时 view. */
+function migrateIntraday(slot: Partial<ChartSlotState>): Pick<ChartSlotState, 'intraday' | 'chartType'> | null {
+  if (typeof slot.intraday === 'boolean') return null;
+  if (slot.chartType !== 'area') return null;
+  return { intraday: true, chartType: 'candle_solid' };
+}
+
 export function cloneSlots(
   slots: ChartSlotState[],
   idFactory: IdFactory,
@@ -73,6 +81,7 @@ export function cloneSlots(
     instrument: { ...slot.instrument },
     yAxisMode: slot.yAxisMode ?? 'normal',
     areaSessionFilter: sanitizeAreaSessionFilter(slot.areaSessionFilter),
+    intraday: slot.intraday === true,
     indicators: cloneIndicators(slot.indicators ?? [], idFactory),
   }));
 }
@@ -128,6 +137,8 @@ export function normalizeSlots(
       areaSessionFilter: sanitizeAreaSessionFilter(
         slotObj.areaSessionFilter ?? (slotObj as { lineSessionFilter?: unknown }).lineSessionFilter,
       ),
+      intraday: slotObj.intraday === true,
+      ...migrateIntraday(slotObj),
       indicators: Array.isArray(slotObj.indicators)
         ? slotObj.indicators
             .map((ind) => sanitizeIndicatorInstance(ind))
@@ -276,6 +287,7 @@ export function createTabFromTemplate(params: {
     chartType: sourceActive.chartType,
     yAxisMode: sourceActive.yAxisMode ?? 'normal',
     areaSessionFilter: sanitizeAreaSessionFilter(sourceActive.areaSessionFilter),
+    intraday: sourceActive.intraday === true,
     indicators: makeSlotIndicators(primaryIndicators),
   };
 
@@ -490,11 +502,14 @@ const CRYPTO_QUOTES = ['USDT', 'USDC', 'FDUSD', 'BUSD', 'USD'];
  * the label is not a recognisable pair.
  */
 export function splitCryptoPair(label: string): { base: string; quote: string } | null {
-  const clean = label.toUpperCase();
+  const upper = label.toUpperCase();
+  const clean = cryptoPairSymbol(upper);
+  // Contracts keep their suffix with the quote: BTCUSDT.P -> BTC / USDT.P.
+  const contractSuffix = upper.startsWith(clean) ? upper.slice(clean.length) : '';
   for (const q of CRYPTO_QUOTES) {
     if (clean.length > q.length + 1 && clean.endsWith(q)) {
       const base = clean.slice(0, -q.length).replace(/[-_/]$/, '');
-      return { base, quote: q };
+      return { base, quote: `${q}${contractSuffix}` };
     }
   }
   return null;
@@ -513,7 +528,7 @@ export function getTabDisplayInfo(
   const activeSlot = getTabActiveSlot(tab);
   const instrument = activeSlot.instrument;
   const label = resolveInstrumentLabel(instrument, labelMode);
-  const tfLabel = formatTimeframeLabel(activeSlot.timeframe);
+  const tfLabel = activeSlot.intraday ? '分时' : formatTimeframeLabel(activeSlot.timeframe);
   const splitBadge =
     tab.layout === '4' ? '4图' : tab.layout !== '1' ? '2图' : null;
 

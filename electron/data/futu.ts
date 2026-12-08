@@ -923,7 +923,7 @@ export class FutuOpenDClient {
         name,
         ok: false,
         latencyMs: 0,
-        detail: '未启用（可在上方开启）',
+        detail: '未启用（可在下方开启）',
       };
     }
 

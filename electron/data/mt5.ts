@@ -90,7 +90,7 @@ const MT5_NATIVE_TIMEFRAMES = new Set<string>([
 const MT5_CATALOG_TTL_MS = 5 * 60 * 1000;
 const MT5_FAIL_COOLDOWN_MS = 15_000;
 
-const KNOWN_MT5_ALIASES: Record<string, string> = {
+const KNOWN_MT5_ALIASES: Record<string, string | string[]> = {
   '100.NDX': 'NAS100',
   NDX: 'NAS100',
   '100.NDX100': 'NAS100',
@@ -103,6 +103,8 @@ const KNOWN_MT5_ALIASES: Record<string, string> = {
   DJIA: 'US30',
   '100.N225': 'JPN225',
   N225: 'JPN225',
+  // 美元指数: broker naming varies, first one present in the catalog wins
+  '100.UDI': ['USIDX', 'DXY', 'USDX', 'USDIDX', 'DX'],
   '122.XAU': 'XAUUSD',
   '122.XAG': 'XAGUSD',
 };
@@ -410,7 +412,7 @@ export function resolveInstrumentToMt5Symbol(
 
   const alias = KNOWN_MT5_ALIASES[secid] ?? KNOWN_MT5_ALIASES[symUpper];
   if (alias) {
-    candidates.push(alias);
+    candidates.push(...(Array.isArray(alias) ? alias : [alias]));
   }
 
   if (instrument.market === 'FOREX') {
@@ -433,6 +435,86 @@ export function resolveInstrumentToMt5Symbol(
   for (const cand of candidates) {
     if (catalogSet.has(cand)) {
       return cand;
+    }
+  }
+
+  return null;
+}
+
+const MT5_FALLBACK_SECIDS: Record<string, { secid: string; market: MarketCategory; symbol?: string }> = {
+  XAUUSD: { secid: '122.XAU', market: 'FUTURES', symbol: 'XAUUSD' },
+  XAGUSD: { secid: '122.XAG', market: 'FUTURES', symbol: 'XAGUSD' },
+  NAS100: { secid: '100.NDX', market: 'INDEX', symbol: 'NDX' },
+  US500: { secid: '100.SPX', market: 'INDEX', symbol: 'SPX' },
+  US30: { secid: '100.DJIA', market: 'INDEX', symbol: 'DJIA' },
+  HK50: { secid: '100.HSI', market: 'INDEX', symbol: 'HSI' },
+  JPN225: { secid: '100.N225', market: 'INDEX', symbol: 'N225' },
+  USIDX: { secid: '100.UDI', market: 'INDEX', symbol: 'UDI' },
+  DXY: { secid: '100.UDI', market: 'INDEX', symbol: 'UDI' },
+  USDX: { secid: '100.UDI', market: 'INDEX', symbol: 'UDI' },
+  USDIDX: { secid: '100.UDI', market: 'INDEX', symbol: 'UDI' },
+  DX: { secid: '100.UDI', market: 'INDEX', symbol: 'UDI' },
+};
+
+/**
+ * Maps an MT5-sourced instrument (`mt5:XAUUSD`, `mt5:USDJPY`, `mt5:NAS100`,
+ * `mt5:NVDA.NAS`, `mt5:0700.HKG`) onto an equivalent Eastmoney/Tencent/Sina
+ * instrument while keeping `id` unchanged so charts, quotes, and order books
+ * continue working seamlessly when MT5 is disabled or unavailable.
+ */
+export function resolveMt5InstrumentToFallback(instrument: Instrument): Instrument | null {
+  if (instrument.source !== 'mt5') return null;
+  const raw = (instrument.secid || instrument.symbol || '').trim().toUpperCase().replace(/^MT5:/, '');
+  if (!raw) return null;
+
+  const known = MT5_FALLBACK_SECIDS[raw];
+  if (known) {
+    return {
+      ...instrument,
+      source: 'eastmoney',
+      secid: known.secid,
+      market: known.market,
+      symbol: known.symbol ?? instrument.symbol,
+    };
+  }
+
+  if (instrument.market === 'FOREX' && /^[A-Z]{6}$/.test(raw)) {
+    return {
+      ...instrument,
+      source: 'eastmoney',
+      secid: `119.${raw}`,
+      market: 'FOREX',
+      symbol: raw,
+    };
+  }
+
+  if (instrument.market === 'US') {
+    const m = raw.match(/^([A-Z0-9_-]+)(?:\.(NAS|NYS|AMX|ARC|BAT))?$/);
+    if (m) {
+      const [, base, suffix] = m;
+      const prefix =
+        suffix === 'NYS' ? '106' : suffix === 'AMX' || suffix === 'ARC' || suffix === 'BAT' ? '107' : '105';
+      return {
+        ...instrument,
+        source: 'eastmoney',
+        secid: `${prefix}.${base}`,
+        market: 'US',
+        symbol: base,
+      };
+    }
+  }
+
+  if (instrument.market === 'HK') {
+    const digits = raw.replace(/\.(HKG|HK)$/i, '');
+    if (/^\d{1,5}$/.test(digits)) {
+      const padded = digits.padStart(5, '0');
+      return {
+        ...instrument,
+        source: 'eastmoney',
+        secid: `116.${padded}`,
+        market: 'HK',
+        symbol: padded,
+      };
     }
   }
 

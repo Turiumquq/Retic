@@ -5,7 +5,7 @@ import type { Instrument, MarketCategory, StockLogo } from '../../shared/types.j
 const resolved = new Map<string, StockLogo | null>();
 const pending = new Map<string, Promise<StockLogo | null>>();
 
-const LOGO_MARKETS = new Set<MarketCategory>(['US', 'CN_A', 'HK']);
+const LOGO_MARKETS = new Set<MarketCategory>(['US', 'CN_A', 'HK', 'CRYPTO']);
 
 function logoKey(inst: Instrument): string {
   return `${inst.market}:${inst.symbol}`;
@@ -31,7 +31,7 @@ export function wantsStockLogo(inst: Instrument): boolean {
   return LOGO_MARKETS.has(inst.market);
 }
 
-/** Real company logo for US / A 股 / 港股; null while loading or when none exists. */
+/** Real logo for US / A 股 / 港股 / 加密货币; null while loading or when none exists. */
 export function useStockLogo(inst: Instrument): StockLogo | null {
   const enabled = wantsStockLogo(inst);
   const key = logoKey(inst);

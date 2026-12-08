@@ -11,12 +11,38 @@ import type {
   Timeframe,
   TradingAPI,
   UsSessionFilter,
+  WorkspaceTab,
 } from '../src/shared/types.js';
+
+const WINDOW_ARG = '--retic-window=';
+const windowId =
+  process.argv.find((arg) => arg.startsWith(WINDOW_ARG))?.slice(WINDOW_ARG.length) || 'main';
 
 const api: TradingAPI = {
   loadState: () => ipcRenderer.invoke('store:load'),
-  saveState: (state: PersistedState) => ipcRenderer.invoke('store:save', state),
-  saveStateSync: (state: PersistedState) => Boolean(ipcRenderer.sendSync('store:save-sync', state)),
+  saveState: (state: Partial<PersistedState>) => ipcRenderer.invoke('store:save', state),
+  saveStateSync: (state: Partial<PersistedState>) =>
+    Boolean(ipcRenderer.sendSync('store:save-sync', state)),
+  windowId,
+  detachTab: (tab: WorkspaceTab, opts?: { atCursor?: boolean }) =>
+    ipcRenderer.invoke('window:detach-tab', tab, opts),
+  notifyTabMoved: (tabId: string, sourceWindowId: string) =>
+    ipcRenderer.invoke('window:tab-moved', tabId, sourceWindowId),
+  onTabRemoved: (callback: (tabId: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, tabId: string) => callback(tabId);
+    ipcRenderer.on('window:tab-removed', handler);
+    return () => {
+      ipcRenderer.removeListener('window:tab-removed', handler);
+    };
+  },
+  onSharedStateChanged: (callback: (patch: Partial<PersistedState>) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, patch: Partial<PersistedState>) =>
+      callback(patch);
+    ipcRenderer.on('state:shared-changed', handler);
+    return () => {
+      ipcRenderer.removeListener('state:shared-changed', handler);
+    };
+  },
   setWindowTheme: (resolvedTheme: 'dark' | 'light') =>
     ipcRenderer.invoke('window:set-theme', resolvedTheme),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),

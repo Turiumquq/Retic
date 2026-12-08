@@ -446,4 +446,22 @@ describe('Custom Timeframe Utilities & Resampling', () => {
     const display = getTabDisplayInfo(tab);
     assert.equal(display.tfLabel, '3D');
   });
+
+  it('migrates old area slots to 分时 and keeps an explicit continuous area', () => {
+    const fallbackSlots = createDefaultSlots();
+    const normalized = normalizeSlots(
+      [
+        { ...fallbackSlots[0], chartType: 'area' },
+        { ...fallbackSlots[1], chartType: 'area', intraday: false },
+        { ...fallbackSlots[2], chartType: 'candle_solid', intraday: true },
+      ],
+      fallbackSlots,
+    );
+    assert.equal(normalized[0].intraday, true);
+    assert.equal(normalized[0].chartType, 'candle_solid');
+    assert.equal(normalized[1].intraday, false);
+    assert.equal(normalized[1].chartType, 'area');
+    assert.equal(normalized[2].intraday, true);
+    assert.notEqual(normalized[3].intraday, true);
+  });
 });

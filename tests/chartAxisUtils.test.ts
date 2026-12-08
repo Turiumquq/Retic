@@ -9,6 +9,9 @@ import {
   resolvePercentageAxisBasePrice,
   type AutoScaleYAxisLike,
   type ChartYAxisHostLike,
+  areaAxisBandFromRange,
+  areaAxisLineValues,
+  computeAreaAxisBand,
 } from '../src/renderer/engine/chartAxisUtils.js';
 
 function createMockChart(initialAxes: AutoScaleYAxisLike[]): {
@@ -220,5 +223,39 @@ describe('Percentage Y-Axis Baseline Helpers', () => {
 
     const emptyMap = new Map<string, number>();
     assert.equal(resolvePercentageAxisBasePrice(mockChart, emptyMap), 85.44);
+  });
+});
+
+describe('Area (分时) Y-Axis Helpers', () => {
+  const close = (a: number, b: number) => Math.abs(a - b) < 1e-9;
+
+  it('pads the high/low by 20% each side and splits the band into 4 equal lines', () => {
+    const band = computeAreaAxisBand(132.76, 137.14)!;
+    assert.ok(close(band.from, 132.76 - 0.876));
+    assert.ok(close(band.to, 137.14 + 0.876));
+    const lines = areaAxisLineValues(band);
+    assert.equal(lines.length, 5);
+    assert.ok(close(lines[0], band.to));
+    assert.ok(close(lines[4], band.from));
+    assert.ok(close(lines[2], (132.76 + 137.14) / 2));
+  });
+
+  it('gives a flat series a small band instead of a zero range', () => {
+    const band = computeAreaAxisBand(100, 100)!;
+    assert.ok(band.from < 100 && band.to > 100);
+    assert.equal(computeAreaAxisBand(Number.NaN, 1), null);
+  });
+
+  it('recovers the band from a range klinecharts widened by pixel or ratio gaps', () => {
+    const band = { from: 10, to: 20 };
+    const height = 400;
+    // 10px top, 0.32 of the height at the bottom, applied the way klinecharts does it.
+    const t = 10 / height;
+    const b = 0.32;
+    const from = band.from - 10 * b;
+    const to = band.to + 10 * t;
+    const got = areaAxisBandFromRange({ from, range: to - from }, height, { top: 10, bottom: 0.32 });
+    assert.ok(close(got.from, 10));
+    assert.ok(close(got.to, 20));
   });
 });

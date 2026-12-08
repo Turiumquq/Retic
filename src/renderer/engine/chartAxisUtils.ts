@@ -75,6 +75,45 @@ export function computePercentageAxisRange(
   };
 }
 
+/** Area (分时) axis: data high/low padded 20% each side, split into 4 equal bands. */
+export const AREA_AXIS_PAD_RATIO = 0.2;
+export const AREA_AXIS_BANDS = 4;
+/** Room (px) above the top line and below the bottom line so their labels are not cut off. */
+export const AREA_AXIS_EDGE_PX = 10;
+
+export function computeAreaAxisBand(
+  low: number,
+  high: number,
+): { from: number; to: number } | null {
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return null;
+  const lo = Math.min(low, high);
+  const hi = Math.max(low, high);
+  const span = hi - lo;
+  const pad = span > 0 ? span * AREA_AXIS_PAD_RATIO : Math.max(Math.abs(hi) * 0.001, 1e-6);
+  return { from: lo - pad, to: hi + pad };
+}
+
+/**
+ * Recover the band inside a final axis range by undoing klinecharts' gap, which it adds
+ * after `createRange` (a gap ≥ 1 is pixels, below 1 a share of the pane height).
+ */
+export function areaAxisBandFromRange(
+  range: { from: number; range: number },
+  height: number,
+  gap: { top?: number; bottom?: number },
+): { from: number; to: number } {
+  const rate = (g = 0) => (g >= 1 ? g / Math.max(1, height) : g);
+  const bandRange = range.range / (1 + rate(gap.top) + rate(gap.bottom));
+  const from = range.from + bandRange * rate(gap.bottom);
+  return { from, to: from + bandRange };
+}
+
+/** Grid line values from top to bottom (`AREA_AXIS_BANDS + 1` lines). */
+export function areaAxisLineValues(band: { from: number; to: number }): number[] {
+  const step = (band.to - band.from) / AREA_AXIS_BANDS;
+  return Array.from({ length: AREA_AXIS_BANDS + 1 }, (_, i) => band.to - step * i);
+}
+
 export interface AutoScaleYAxisLike {
   id?: string;
   paneId?: string;

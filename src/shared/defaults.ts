@@ -75,6 +75,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   rightOffsetPx: 64,
   favoriteTimeframes: ['5m', '15m', '1h', '4h', '1d', '1w'],
   candleStyle: 'candle_solid',
+  candleShowBody: true,
+  candleShowBorder: true,
+  candleShowWick: true,
   favoriteChartKinds: ['candle', 'line'],
   customTimeframes: [],
   quoteRefreshMs: 5000,
@@ -97,7 +100,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   futuPort: 33333,
   futuWsKey: '',
   futuUseSsl: false,
-  mt5Enabled: true,
+  mt5Enabled: false,
   mt5GatewayUrl: 'http://127.0.0.1:18765',
   mt5AutoStart: true,
   mt5AutoLaunchTerminal: false,
@@ -126,10 +129,10 @@ export const DEFAULT_UI_STATE: PersistedUiState = {
 };
 
 export const WATCHLIST_FLAG_COLORS: Record<WatchlistFlag, { label: string; color: string }> = {
-  red: { label: '红旗 · 核心持仓', color: '#e5484d' },
+  red: { label: '红旗 · 核心持仓', color: '#f23645' },
   orange: { label: '橙旗 · 重点异动', color: '#f97316' },
   yellow: { label: '黄旗 · 短线盯盘', color: '#eab308' },
-  green: { label: '绿旗 · 低吸观察', color: '#00b578' },
+  green: { label: '绿旗 · 低吸观察', color: '#12b886' },
   blue: { label: '蓝旗 · 长线跟踪', color: '#2962ff' },
 };
 

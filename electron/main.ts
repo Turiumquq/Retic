@@ -1,8 +1,19 @@
-import { app, BrowserWindow, crashReporter, dialog, ipcMain, Menu, nativeTheme, powerMonitor, screen } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  crashReporter,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  powerMonitor,
+  screen,
+  type WebContents,
+} from 'electron';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Agent, setGlobalDispatcher } from 'undici';
+import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
 import type {
   CustomScript,
   Instrument,
@@ -13,9 +24,20 @@ import type {
   ThemeMode,
   Timeframe,
   UsSessionFilter,
+  WindowBounds,
+  WorkspaceTab,
 } from '../src/shared/types.js';
+import {
+  MAIN_WINDOW_ID,
+  makeDetachedWindowId,
+  mergeWindowSave,
+  removeDetachedWindow,
+  stateForWindow,
+  upsertDetachedWindow,
+} from '../src/shared/multiWindow.js';
 import { LocalStore } from './store.js';
 import {
+  isBoundsVisibleOnDisplays,
   loadWindowState,
   saveWindowState,
   type WindowBoundsState,
@@ -30,7 +52,23 @@ import { fetchCorporateEvents } from './data/corporateEvents.js';
 
 // Node's fetch drops idle sockets after 4s, so every chart switch paid a fresh
 // TLS handshake (~1s). Quote polling every few seconds keeps these warm.
-setGlobalDispatcher(new Agent({ keepAliveTimeout: 60_000, keepAliveMaxTimeout: 120_000 }));
+// Honor HTTP_PROXY / HTTPS_PROXY when present while always keeping loopback local
+// for MT5 / Futu gateways.
+const hasProxyEnv = Boolean(
+  process.env.HTTPS_PROXY ||
+    process.env.https_proxy ||
+    process.env.HTTP_PROXY ||
+    process.env.http_proxy,
+);
+setGlobalDispatcher(
+  hasProxyEnv
+    ? new EnvHttpProxyAgent({
+        keepAliveTimeout: 60_000,
+        keepAliveMaxTimeout: 120_000,
+        noProxy: process.env.NO_PROXY || process.env.no_proxy || '127.0.0.1,localhost,::1',
+      })
+    : new Agent({ keepAliveTimeout: 60_000, keepAliveMaxTimeout: 120_000 }),
+);
 
 // CRITICAL: Redirect ALL Electron userData / sessionData / cache paths off C: drive
 // into a portable `userdata/` folder alongside the project / executable, while
@@ -38,6 +76,7 @@ setGlobalDispatcher(new Agent({ keepAliveTimeout: 60_000, keepAliveMaxTimeout: 1
 const portableBaseDir = app.isPackaged ? path.dirname(app.getPath('exe')) : process.cwd();
 const explicitUserData =
   app.commandLine.getSwitchValue('user-data-dir') ||
+  process.env.RETIC_USER_DATA_DIR ||
   process.env.ANTITRADE_USER_DATA_DIR ||
   '';
 const portableUserDataDir = explicitUserData
@@ -49,6 +88,10 @@ app.setPath('userData', portableUserDataDir);
 app.setPath('sessionData', path.join(portableUserDataDir, 'session'));
 app.setPath('crashDumps', path.join(portableUserDataDir, 'crashes'));
 app.setPath('logs', path.join(portableUserDataDir, 'logs'));
+// Own taskbar group on Windows, so the taskbar shows the window icon instead of electron.exe's.
+const APP_USER_MODEL_ID = 'com.retic.desktop';
+const APP_ICON_PATH = path.join(__dirname, '..', '..', 'resources', 'icon', 'icon.ico');
+if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_ID);
 // Keep minidumps locally (never uploaded) so a crash after sleep leaves evidence.
 crashReporter.start({ uploadToServer: false });
 // Chromium's native occlusion tracking marks the window hidden when the lid
@@ -57,6 +100,14 @@ crashReporter.start({ uploadToServer: false });
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 let mainWindow: BrowserWindow | null = null;
+/** Torn-off windows by id; each shows its own tabs. */
+const detachedWindows = new Map<string, BrowserWindow>();
+/** Window id ('main' or a detached id) per webContents id. */
+const windowIdByContents = new Map<number, string>();
+/** The whole saved state, merged from every window's saves. */
+let currentState: PersistedState;
+/** Set once the app is closing: windows closing now keep their saved entry. */
+let quitting = false;
 let store: LocalStore;
 let dataManager: MarketDataManager;
 let logoCache: LogoCache;
@@ -74,29 +125,140 @@ function getWindowBackgroundColor(resolvedTheme: 'dark' | 'light'): string {
   return resolvedTheme === 'light' ? '#eceef1' : '#0b0b0c';
 }
 
-function createWindow(initialTheme: 'dark' | 'light'): void {
-  const displays = screen.getAllDisplays().map((d) => d.workArea);
-  const savedWindowState = loadWindowState(windowStateFile, displays);
+function windowIdOf(contents: WebContents): string {
+  return windowIdByContents.get(contents.id) ?? MAIN_WINDOW_ID;
+}
 
-  mainWindow = new BrowserWindow({
-    width: savedWindowState.width,
-    height: savedWindowState.height,
-    ...(typeof savedWindowState.x === 'number' && typeof savedWindowState.y === 'number'
-      ? { x: savedWindowState.x, y: savedWindowState.y }
-      : {}),
+function allAppWindows(): BrowserWindow[] {
+  const list: BrowserWindow[] = [];
+  if (mainWindow && !mainWindow.isDestroyed()) list.push(mainWindow);
+  for (const win of detachedWindows.values()) if (!win.isDestroyed()) list.push(win);
+  return list;
+}
+
+function senderWindow(contents: WebContents): BrowserWindow | undefined {
+  return BrowserWindow.fromWebContents(contents) ?? mainWindow ?? undefined;
+}
+
+function persistCurrentState(): void {
+  store.saveState(currentState);
+}
+
+// ---- Live subscriptions, kept per window so two windows never share a subId ----
+type SubOwner = { contents: WebContents; subId: string };
+const klineSubs = new Map<string, SubOwner>();
+const orderBookSubs = new Map<string, SubOwner>();
+const subKey = (contents: WebContents, subId: string) => `${contents.id}|${subId}`;
+
+function clearSubscriptionsFor(contentsId: number): void {
+  const prefix = `${contentsId}|`;
+  for (const key of [...klineSubs.keys()]) {
+    if (!key.startsWith(prefix)) continue;
+    klineSubs.delete(key);
+    dataManager?.unsubscribeKline(key);
+  }
+  for (const key of [...orderBookSubs.keys()]) {
+    if (!key.startsWith(prefix)) continue;
+    orderBookSubs.delete(key);
+    dataManager?.unsubscribeOrderBook(key);
+  }
+}
+
+function sendTo(contents: WebContents, channel: string, payload: unknown): void {
+  if (!contents.isDestroyed()) contents.send(channel, payload);
+}
+
+/** Creates a frameless app window showing `windowId`'s tabs. */
+function buildAppWindow(
+  windowId: string,
+  geometry: { x?: number; y?: number; width: number; height: number },
+  initialTheme: 'dark' | 'light',
+  show = true,
+): BrowserWindow {
+  const win = new BrowserWindow({
+    ...geometry,
     minWidth: 1024,
     minHeight: 640,
+    show,
     backgroundColor: getWindowBackgroundColor(initialTheme),
-    title: 'AntiTrade — 全市场自由看盘终端',
+    title: 'Retic',
     titleBarStyle: 'hidden',
     autoHideMenuBar: true,
+    icon: APP_ICON_PATH,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      additionalArguments: [`--retic-window=${windowId}`],
     },
   });
+  const contentsId = win.webContents.id;
+  windowIdByContents.set(contentsId, windowId);
+
+  if (process.platform === 'win32') {
+    // Without these the taskbar jump list and "pin" fall back to electron.exe's name and icon.
+    const exe = `"${process.execPath}"`;
+    win.setAppDetails({
+      appId: APP_USER_MODEL_ID,
+      appIconPath: APP_ICON_PATH,
+      appIconIndex: 0,
+      relaunchCommand: app.isPackaged ? exe : `${exe} "${app.getAppPath()}"`,
+      relaunchDisplayName: 'Retic',
+    });
+  }
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    void win.loadURL(devUrl);
+  } else {
+    void win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  }
+
+  win.webContents.on('before-input-event', (_event, input) => {
+    if (input.type === 'keyDown' && (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i'))) {
+      win.webContents.toggleDevTools();
+    }
+    // Manual way out of a blank window without restarting the app.
+    if (input.type === 'keyDown' && input.key === 'F5' && !input.control && !input.alt) {
+      win.webContents.reload();
+    }
+  });
+
+  const emitMaximizedState = () => {
+    if (!win.isDestroyed()) win.webContents.send('window:maximized-changed', win.isMaximized());
+  };
+  win.on('maximize', emitMaximizedState);
+  win.on('unmaximize', emitMaximizedState);
+  win.on('enter-full-screen', emitMaximizedState);
+  win.on('leave-full-screen', emitMaximizedState);
+  // Polling-based live charts may have missed bars while the window was in the
+  // background; re-sync them as soon as the user comes back.
+  win.on('focus', () => dataManager?.refreshLiveSubscriptions());
+  win.on('show', () => dataManager?.refreshLiveSubscriptions());
+  win.on('restore', () => dataManager?.refreshLiveSubscriptions());
+  win.on('closed', () => {
+    clearSubscriptionsFor(contentsId);
+    windowIdByContents.delete(contentsId);
+  });
+  return win;
+}
+
+function createWindow(initialTheme: 'dark' | 'light'): void {
+  const displays = screen.getAllDisplays().map((d) => d.workArea);
+  const savedWindowState = loadWindowState(windowStateFile, displays);
+
+  mainWindow = buildAppWindow(
+    MAIN_WINDOW_ID,
+    {
+      width: savedWindowState.width,
+      height: savedWindowState.height,
+      ...(typeof savedWindowState.x === 'number' && typeof savedWindowState.y === 'number'
+        ? { x: savedWindowState.x, y: savedWindowState.y }
+        : {}),
+    },
+    initialTheme,
+  );
 
   if (savedWindowState.isMaximized) {
     mainWindow.maximize();
@@ -164,78 +326,176 @@ function createWindow(initialTheme: 'dark' | 'light'): void {
 
   Menu.setApplicationMenu(null);
 
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl) {
-    void mainWindow.loadURL(devUrl);
-  } else {
-    void mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
-  }
-
-  mainWindow.webContents.on('before-input-event', (_event, input) => {
-    if (input.type === 'keyDown' && (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i'))) {
-      mainWindow?.webContents.toggleDevTools();
-    }
-    // Manual way out of a blank window without restarting the app.
-    if (input.type === 'keyDown' && input.key === 'F5' && !input.control && !input.alt) {
-      mainWindow?.webContents.reload();
-    }
-  });
-
-  const emitMaximizedState = () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('window:maximized-changed', mainWindow.isMaximized());
-    }
-  };
-  mainWindow.on('maximize', () => {
-    emitMaximizedState();
+  mainWindow.on('maximize', persistWindowStateNow);
+  mainWindow.on('unmaximize', persistWindowStateNow);
+  mainWindow.on('close', () => {
     persistWindowStateNow();
+    // Closing the main window ends the session; torn-off windows reopen next launch.
+    quitting = true;
   });
-  mainWindow.on('unmaximize', () => {
-    emitMaximizedState();
-    persistWindowStateNow();
-  });
-  // Polling-based live charts may have missed bars while the window was in the
-  // background; re-sync them as soon as the user comes back.
-  mainWindow.on('focus', () => dataManager?.refreshLiveSubscriptions());
-  mainWindow.on('show', () => dataManager?.refreshLiveSubscriptions());
-  mainWindow.on('restore', () => dataManager?.refreshLiveSubscriptions());
-  mainWindow.on('enter-full-screen', emitMaximizedState);
-  mainWindow.on('leave-full-screen', emitMaximizedState);
-  mainWindow.on('close', persistWindowStateNow);
 
   mainWindow.on('closed', () => {
     if (windowSaveTimer) {
       clearTimeout(windowSaveTimer);
       windowSaveTimer = null;
     }
-    dataManager.dispose();
     mainWindow = null;
+    app.quit();
   });
 }
 
+const DETACHED_FALLBACK_SIZE = { width: 1280, height: 820 };
+
+/** Opens a torn-off window for an entry already in `currentState.detachedWindows`. */
+function openDetachedWindow(windowId: string, initialTheme: 'dark' | 'light'): BrowserWindow | null {
+  const entry = (currentState.detachedWindows ?? []).find((w) => w.id === windowId);
+  if (!entry) return null;
+  const displays = screen.getAllDisplays().map((d) => d.workArea);
+  const b = entry.bounds;
+  const geometry =
+    b && isBoundsVisibleOnDisplays(b, displays)
+      ? { x: b.x, y: b.y, width: Math.max(1024, b.width), height: Math.max(640, b.height) }
+      : { ...DETACHED_FALLBACK_SIZE };
+
+  // Shown once painted, so dragging a tab out never flashes an empty frame.
+  const win = buildAppWindow(windowId, geometry, initialTheme, false);
+  detachedWindows.set(windowId, win);
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return;
+    if (b?.isMaximized) win.maximize();
+    win.show();
+  });
+
+  let lastNormal = win.getNormalBounds();
+  let boundsTimer: ReturnType<typeof setTimeout> | null = null;
+  const saveBounds = () => {
+    if (boundsTimer) clearTimeout(boundsTimer);
+    boundsTimer = null;
+    const cur = (currentState.detachedWindows ?? []).find((w) => w.id === windowId);
+    if (!cur || win.isDestroyed()) return;
+    if (!win.isMaximized() && !win.isMinimized()) lastNormal = win.getNormalBounds();
+    const bounds: WindowBounds = { ...lastNormal, isMaximized: win.isMaximized() };
+    currentState = upsertDetachedWindow(currentState, { ...cur, bounds });
+    persistCurrentState();
+  };
+  const scheduleBounds = () => {
+    if (boundsTimer) clearTimeout(boundsTimer);
+    boundsTimer = setTimeout(saveBounds, 400);
+  };
+  win.on('resize', scheduleBounds);
+  win.on('move', scheduleBounds);
+  win.on('maximize', saveBounds);
+  win.on('unmaximize', saveBounds);
+  win.on('close', saveBounds);
+  win.on('closed', () => {
+    if (boundsTimer) clearTimeout(boundsTimer);
+    detachedWindows.delete(windowId);
+    // Closing a torn-off window closes its tabs, as in a browser.
+    if (!quitting) {
+      currentState = removeDetachedWindow(currentState, windowId);
+      persistCurrentState();
+    }
+  });
+  return win;
+}
+
+/** Ids of tabs just moved into another window: a late detach for them is ignored. */
+const recentlyMovedTabs = new Map<string, number>();
+
+function detachTabToNewWindow(
+  tab: WorkspaceTab,
+  source: WebContents,
+  atCursor: boolean,
+): boolean {
+  const movedAt = recentlyMovedTabs.get(tab.id);
+  if (movedAt && Date.now() - movedAt < 3_000) return false;
+  const sourceWin = BrowserWindow.fromWebContents(source);
+  const cursor = screen.getCursorScreenPoint();
+  if (atCursor && sourceWin && !sourceWin.isDestroyed()) {
+    // Released over its own window: the drag was just cancelled.
+    const r = sourceWin.getBounds();
+    const inside = cursor.x >= r.x && cursor.x < r.x + r.width && cursor.y >= r.y && cursor.y < r.y + r.height;
+    if (inside) return false;
+  }
+
+  const base = sourceWin && !sourceWin.isDestroyed() ? sourceWin.getNormalBounds() : null;
+  const width = base?.width ?? DETACHED_FALLBACK_SIZE.width;
+  const height = base?.height ?? DETACHED_FALLBACK_SIZE.height;
+  // Put the new window's tab strip under the cursor, the way a browser tab tears off.
+  const bounds: WindowBounds = atCursor || !base
+    ? { x: cursor.x - 140, y: cursor.y - 16, width, height }
+    : { x: base.x + 32, y: base.y + 32, width, height };
+  const workArea = screen.getDisplayNearestPoint(cursor).workArea;
+  bounds.x = Math.min(Math.max(bounds.x, workArea.x), workArea.x + workArea.width - 200);
+  bounds.y = Math.min(Math.max(bounds.y, workArea.y), workArea.y + workArea.height - 120);
+
+  const id = makeDetachedWindowId();
+  currentState = upsertDetachedWindow(currentState, {
+    id,
+    tabs: [tab],
+    activeTabId: tab.id,
+    bounds,
+  });
+  persistCurrentState();
+  const theme = resolveInitialTheme(currentState.settings.theme);
+  return openDetachedWindow(id, theme) !== null;
+}
+
+/** Applies one window's save and pushes the shared fields it changed to the other windows. */
+function applyWindowSave(sender: WebContents, incoming: Partial<PersistedState>): void {
+  const windowId = windowIdOf(sender);
+  const { next, shared } = mergeWindowSave(currentState, incoming, windowId);
+  currentState = next;
+  persistCurrentState();
+  if (!quitting) dataManager.updateSettings(currentState.settings);
+  if (Object.keys(shared).length === 0) return;
+  for (const win of allAppWindows()) {
+    if (win.webContents.id !== sender.id) sendTo(win.webContents, 'state:shared-changed', shared);
+  }
+}
+
 function registerIpcHandlers(): void {
-  ipcMain.handle('store:load', () => {
-    return store.loadState();
+  ipcMain.handle('store:load', (event) => {
+    const windowId = windowIdOf(event.sender);
+    // A detached window whose entry is gone shows the main window's tabs.
+    return stateForWindow(currentState, windowId) ?? stateForWindow(currentState, MAIN_WINDOW_ID);
   });
 
-  ipcMain.handle('store:save', (_event, state: PersistedState) => {
-    store.saveState(state);
-    dataManager.updateSettings(state.settings);
+  ipcMain.handle('store:save', (event, state: Partial<PersistedState>) => {
+    applyWindowSave(event.sender, state);
   });
 
-  ipcMain.on('store:save-sync', (event, state: PersistedState) => {
+  ipcMain.on('store:save-sync', (event, state: Partial<PersistedState>) => {
     try {
-      store.saveState(state);
-      dataManager.updateSettings(state.settings);
+      applyWindowSave(event.sender, state);
       event.returnValue = true;
     } catch {
       event.returnValue = false;
     }
   });
 
-  ipcMain.handle('window:set-theme', (_event, resolvedTheme: 'dark' | 'light') => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    mainWindow.setBackgroundColor(getWindowBackgroundColor(resolvedTheme));
+  ipcMain.handle('window:detach-tab', (event, tab: WorkspaceTab, opts?: { atCursor?: boolean }) => {
+    if (!tab || typeof tab.id !== 'string') return false;
+    return detachTabToNewWindow(tab, event.sender, opts?.atCursor !== false);
+  });
+
+  ipcMain.handle('window:tab-moved', (event, tabId: string, sourceWindowId: string) => {
+    recentlyMovedTabs.set(tabId, Date.now());
+    for (const [id, at] of recentlyMovedTabs) {
+      if (Date.now() - at > 10_000) recentlyMovedTabs.delete(id);
+    }
+    const source =
+      sourceWindowId === MAIN_WINDOW_ID ? mainWindow : detachedWindows.get(sourceWindowId);
+    if (source && !source.isDestroyed() && source.webContents.id !== event.sender.id) {
+      source.webContents.send('window:tab-removed', tabId);
+    }
+    senderWindow(event.sender)?.focus();
+  });
+
+  ipcMain.handle('window:set-theme', (event, resolvedTheme: 'dark' | 'light') => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return;
+    win.setBackgroundColor(getWindowBackgroundColor(resolvedTheme));
   });
 
   ipcMain.handle('window:minimize', (event) => {
@@ -269,9 +529,9 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('workspace:export-json', async (_event, state: PersistedState) => {
-    const res = await dialog.showSaveDialog(mainWindow ?? undefined!, {
+    const res = await dialog.showSaveDialog(senderWindow(_event.sender)!, {
       title: '导出工作区配置备份',
-      defaultPath: 'antitrade-workspace.json',
+      defaultPath: 'retic-workspace.json',
       filters: [{ name: 'JSON 文件', extensions: ['json'] }],
     });
     if (res.canceled || !res.filePath) return false;
@@ -279,8 +539,8 @@ function registerIpcHandlers(): void {
     return true;
   });
 
-  ipcMain.handle('workspace:import-json', async () => {
-    const res = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+  ipcMain.handle('workspace:import-json', async (_event) => {
+    const res = await dialog.showOpenDialog(senderWindow(_event.sender)!, {
       title: '导入工作区配置备份',
       properties: ['openFile'],
       filters: [{ name: 'JSON 文件', extensions: ['json'] }],
@@ -297,9 +557,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'chart:save-screenshot',
     async (_event, dataUrl: string, defaultFileName: string) => {
-      const res = await dialog.showSaveDialog(mainWindow ?? undefined!, {
+      const res = await dialog.showSaveDialog(senderWindow(_event.sender)!, {
         title: '保存图表截图',
-        defaultPath: defaultFileName || 'antitrade-chart.png',
+        defaultPath: defaultFileName || 'retic-chart.png',
         filters: [{ name: 'PNG 图片', extensions: ['png'] }],
       });
       if (res.canceled || !res.filePath) return false;
@@ -327,55 +587,55 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'market:subscribe',
     (
-      _event,
+      event,
       subId: string,
       instrument: Instrument,
       timeframe: Timeframe,
       fqt?: 0 | 1 | 2,
       sessionFilter?: UsSessionFilter,
     ) => {
+      const contents = event.sender;
+      const key = subKey(contents, subId);
+      klineSubs.set(key, { contents, subId });
       dataManager.subscribeKline(
-        subId,
+        key,
         instrument,
         timeframe,
         fqt,
-        (candle) => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('market:kline-update', { subId, candle });
-          }
-        },
-        (quote) => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('market:quote-update', quote);
-          }
-        },
+        (candle) => sendTo(contents, 'market:kline-update', { subId, candle }),
+        (quote) => sendTo(contents, 'market:quote-update', quote),
         sessionFilter,
       );
     },
   );
 
-  ipcMain.handle('market:unsubscribe', (_event, subId: string) => {
-    dataManager.unsubscribeKline(subId);
+  ipcMain.handle('market:unsubscribe', (event, subId: string) => {
+    const key = subKey(event.sender, subId);
+    klineSubs.delete(key);
+    dataManager.unsubscribeKline(key);
   });
 
   ipcMain.handle(
     'market:subscribe-orderbook',
-    (_event, subId: string, instrument: Instrument) => {
-      dataManager.subscribeOrderBook(subId, instrument, (update) => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('market:orderbook-update', update);
-        }
-      });
+    (event, subId: string, instrument: Instrument) => {
+      const contents = event.sender;
+      const key = subKey(contents, subId);
+      orderBookSubs.set(key, { contents, subId });
+      dataManager.subscribeOrderBook(key, instrument, (update) =>
+        sendTo(contents, 'market:orderbook-update', update),
+      );
     },
   );
 
-  ipcMain.handle('market:unsubscribe-orderbook', (_event, subId: string) => {
-    dataManager.unsubscribeOrderBook(subId);
+  ipcMain.handle('market:unsubscribe-orderbook', (event, subId: string) => {
+    const key = subKey(event.sender, subId);
+    orderBookSubs.delete(key);
+    dataManager.unsubscribeOrderBook(key);
   });
 
   ipcMain.handle('logo:get', async (_event, symbol: unknown, market: unknown) => {
     if (typeof symbol !== 'string') return null;
-    const m = market === 'CN_A' || market === 'HK' ? market : 'US';
+    const m = market === 'CN_A' || market === 'HK' || market === 'CRYPTO' ? market : 'US';
     return await logoCache.get(symbol, m);
   });
 
@@ -456,8 +716,8 @@ function registerIpcHandlers(): void {
     return await launchMt5Terminal(customPath);
   });
 
-  ipcMain.handle('mt5:pick-terminal-path', async () => {
-    const res = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+  ipcMain.handle('mt5:pick-terminal-path', async (_event) => {
+    const res = await dialog.showOpenDialog(senderWindow(_event.sender)!, {
       title: '选择 MetaTrader 5 客户端 (terminal64.exe)',
       properties: ['openFile'],
       filters: [{ name: '可执行程序', extensions: ['exe'] }],
@@ -466,8 +726,8 @@ function registerIpcHandlers(): void {
     return res.filePaths[0];
   });
 
-  ipcMain.handle('local:import-csv', async () => {
-    const res = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+  ipcMain.handle('local:import-csv', async (_event) => {
+    const res = await dialog.showOpenDialog(senderWindow(_event.sender)!, {
       title: '导入本地 CSV K线数据',
       properties: ['openFile'],
       filters: [{ name: 'CSV / 文本数据', extensions: ['csv', 'txt'] }],
@@ -495,7 +755,7 @@ function registerIpcHandlers(): void {
     };
 
     store.saveLocalCsvCandles(instrument.id, candles);
-    const current = store.loadState();
+    const current = structuredClone(currentState);
     current.watchlist = [instrument, ...current.watchlist.filter((w) => w.id !== instrument.id)];
     const activeCol = current.watchlists.find((w) => w.id === current.activeWatchlistId) ?? current.watchlists[0];
     if (activeCol) {
@@ -516,15 +776,16 @@ function registerIpcHandlers(): void {
         });
       }
     }
-    store.saveState(current);
+    currentState = current;
+    persistCurrentState();
 
     return { instrument, count: candles.length };
   });
 
   ipcMain.handle('scripts:export-json', async (_event, scripts: CustomScript[]) => {
-    const res = await dialog.showSaveDialog(mainWindow ?? undefined!, {
+    const res = await dialog.showSaveDialog(senderWindow(_event.sender)!, {
       title: '导出自定义指标脚本',
-      defaultPath: 'antitrade-scripts.json',
+      defaultPath: 'retic-scripts.json',
       filters: [{ name: 'JSON 文件', extensions: ['json'] }],
     });
     if (res.canceled || !res.filePath) return false;
@@ -532,8 +793,8 @@ function registerIpcHandlers(): void {
     return true;
   });
 
-  ipcMain.handle('scripts:import-json', async () => {
-    const res = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+  ipcMain.handle('scripts:import-json', async (_event) => {
+    const res = await dialog.showOpenDialog(senderWindow(_event.sender)!, {
       title: '导入自定义指标脚本',
       properties: ['openFile'],
       filters: [{ name: 'JSON 文件', extensions: ['json'] }],
@@ -570,6 +831,7 @@ void app.whenReady().then(() => {
   logoCache = new LogoCache(portableUserDataDir);
   fundamentalsCache = new FundamentalsCache(portableUserDataDir);
   const initial = store.loadState();
+  currentState = initial;
   dataManager = new MarketDataManager(
     store,
     initial.settings,
@@ -580,25 +842,26 @@ void app.whenReady().then(() => {
     void launchMt5Terminal(initial.settings.mt5TerminalPath);
   }
 
-  dataManager.setKlineResetListener((subId) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('market:kline-reset', { subId });
-    }
+  dataManager.setKlineResetListener((key) => {
+    const owner = klineSubs.get(key);
+    if (owner) sendTo(owner.contents, 'market:kline-reset', { subId: owner.subId });
   });
   powerMonitor.on('resume', () => dataManager?.refreshLiveSubscriptions());
   powerMonitor.on('unlock-screen', () => dataManager?.refreshLiveSubscriptions());
-  attachWindowRecovery(() => mainWindow, {
+  attachWindowRecovery(allAppWindows, {
     logDir: app.getPath('logs'),
-    onBeforeReload: () => dataManager?.clearRendererSubscriptions(),
+    onBeforeReload: (win) => clearSubscriptionsFor(win.webContents.id),
   });
 
   registerIpcHandlers();
-  createWindow(resolveInitialTheme(initial.settings.theme));
+  const theme = resolveInitialTheme(initial.settings.theme);
+  createWindow(theme);
+  for (const entry of initial.detachedWindows ?? []) openDetachedWindow(entry.id, theme);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      const latest = store.loadState();
-      createWindow(resolveInitialTheme(latest.settings.theme));
+      quitting = false;
+      createWindow(resolveInitialTheme(currentState.settings.theme));
     }
   });
 });
@@ -611,5 +874,6 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  quitting = true;
   dataManager?.dispose();
 });

@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeFundamentalSeries,
+  disclosureMs,
   formatFundamentalAxisValue,
   formatFundamentalLegendValue,
   FUNDAMENTAL_INDICATORS,
@@ -133,6 +134,41 @@ describe('Fundamental Sub-Pane Indicators', () => {
     // Post-report bar carries latest reported value for HUD & right axis badge
     assert.equal(res.values[6], 124_300_000_000);
     assert.equal(res.periodLabels[6], '24Q4');
+  });
+
+  it('moves a comparative-filing notice date back to the year it was released', () => {
+    const day = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString().slice(0, 10));
+    assert.equal(day(disclosureMs({ reportDate: '2025-07-27', noticeDate: '2026-08-26' })), '2025-08-26');
+    assert.equal(day(disclosureMs({ reportDate: '2025-07-27', noticeDate: '2025-08-27' })), '2025-08-27');
+    assert.equal(day(disclosureMs({ reportDate: '2024-12-31', noticeDate: '2025-04-28' })), '2025-04-28');
+    assert.equal(disclosureMs({ reportDate: '2024-12-31' }), null);
+  });
+
+  it('leaves out reports disclosed after the last bar (bar replay)', () => {
+    const data: CompanyFundamentals = {
+      ...SAMPLE_FUNDAMENTALS,
+      periods: SAMPLE_FUNDAMENTALS.periods.map((p) =>
+        p.reportDate === '2024-09-30'
+          ? { ...p, noticeDate: '2024-10-31' }
+          : p.reportDate === '2024-12-31'
+            ? { ...p, noticeDate: '2025-01-30' }
+            : p,
+      ),
+    };
+    const candles = makeDailyCandles(['2024-05-15', '2024-08-15', '2024-10-15']);
+    const res = computeFundamentalSeries('FUND_REVENUE', candles, { data }, 'FQ');
+    assert.deepEqual(
+      res.blocks.map((b) => b.label),
+      ['24Q2'],
+    );
+    assert.equal(res.values[2], 85_800_000_000);
+
+    const later = makeDailyCandles(['2024-05-15', '2024-08-15', '2024-10-31']);
+    const res2 = computeFundamentalSeries('FUND_REVENUE', later, { data }, 'FQ');
+    assert.deepEqual(
+      res2.blocks.map((b) => b.label),
+      ['24Q2', '24Q3'],
+    );
   });
 
   it('falls back cleanly on intraday windows strictly after the latest report date', () => {

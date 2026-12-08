@@ -7,6 +7,7 @@ import type {
   SplitEvent,
 } from '../../src/shared/types.js';
 import { fetchEmJsonWithRetry } from './eastmoney.js';
+import { fetchTencentDailyCloses } from './tencent.js';
 import {
   type FundamentalsCache,
   fetchCompanyFundamentals,
@@ -179,7 +180,7 @@ export function buildEarningsEvents(
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
-const SEC_HEADERS = { 'User-Agent': 'AntiTrade/1.0 (personal use)', Accept: 'application/json' };
+const SEC_HEADERS = { 'User-Agent': 'Retic/1.0 (personal use)', Accept: 'application/json' };
 
 /** SEC answers 403 now and then to automated clients; retry a couple of times. */
 async function fetchSecJson(url: string): Promise<unknown> {
@@ -253,6 +254,56 @@ async function fetchDailyCloses(secid: string, fqt: 0 | 2): Promise<Array<{ date
     .filter((b) => /^\d{4}-\d{2}-\d{2}$/.test(b.date) && Number.isFinite(b.close));
 }
 
+function mergeDailyCloses(
+  chunks: Array<Array<{ date: string; close: number }>>,
+): Array<{ date: string; close: number }> {
+  const byDate = new Map<string, number>();
+  for (const chunk of chunks) {
+    for (const row of chunk) {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(row.date) && Number.isFinite(row.close) && row.close > 0) {
+        byDate.set(row.date, row.close);
+      }
+    }
+  }
+  return Array.from(byDate.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([date, close]) => ({ date, close }));
+}
+
+/**
+ * Fallback split detection via Tencent daily bars when Eastmoney `push2his` is
+ * unavailable. Fetches ~9 years in 3 overlapping windows (latest + 2 historical).
+ * Both `qfq / raw` (US) and `hfq / raw` (HK) jump by the exact split ratio on ex-date.
+ */
+async function fetchTencentSplitCloses(
+  secid: string,
+  market: 'HK' | 'US',
+  nowMs: number,
+): Promise<{ raw: Array<{ date: string; close: number }>; adj: Array<{ date: string; close: number }> }> {
+  const adjKind = market === 'HK' ? 'hfq' : 'qfq';
+  const curYear = new Date(nowMs).getUTCFullYear();
+  // Each 2-year window holds ~505 trading days (< Tencent's 640-bar cap), so
+  // windows tile continuously back ~8 years with zero gaps between ex-dates.
+  const ranges: Array<{ start?: string; end?: string }> = [
+    {},
+    { start: `${curYear - 4}-01-01`, end: `${curYear - 2}-01-15` },
+    { start: `${curYear - 6}-01-01`, end: `${curYear - 4}-01-15` },
+    { start: `${curYear - 8}-01-01`, end: `${curYear - 6}-01-15` },
+  ];
+
+  const [rawChunks, adjChunks] = await Promise.all([
+    Promise.all(ranges.map((r) => fetchTencentDailyCloses(secid, market, '', r).catch(() => []))),
+    Promise.all(ranges.map((r) => fetchTencentDailyCloses(secid, market, adjKind, r).catch(() => []))),
+  ]);
+
+  const raw = mergeDailyCloses(rawChunks);
+  const adj = mergeDailyCloses(adjChunks);
+  if (raw.length === 0 || adj.length === 0) {
+    throw new Error('Tencent daily closes unavailable for split detection');
+  }
+  return { raw, adj };
+}
+
 const EMPTY: CorporateEvents = { currency: '', earnings: [], splits: [] };
 const memo = new Map<string, { at: number; ttl: number; value: CorporateEvents }>();
 
@@ -276,8 +327,13 @@ export async function fetchCorporateEvents(
       : (async () => {
           const secid = emSecid(instrument, secucode);
           if (!secid) return [];
-          const [raw, hfq] = await Promise.all([fetchDailyCloses(secid, 0), fetchDailyCloses(secid, 2)]);
-          return detectSplitsFromCloses(raw, hfq);
+          try {
+            const [raw, hfq] = await Promise.all([fetchDailyCloses(secid, 0), fetchDailyCloses(secid, 2)]);
+            return detectSplitsFromCloses(raw, hfq);
+          } catch {
+            const { raw, adj } = await fetchTencentSplitCloses(secid, instrument.market as 'HK' | 'US', now);
+            return detectSplitsFromCloses(raw, adj);
+          }
         })();
   const reportedP: Promise<Map<string, string>> =
     instrument.market === 'US'

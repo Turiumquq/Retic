@@ -27,6 +27,8 @@ MAX_FAILED_PROBES = 3
 STARTUP_GRACE_SEC = 45.0
 MAX_MT5_STUCK_SEC = 60.0
 RESTART_DELAY_SEC = 3.0
+FAST_CRASH_SEC = 15.0
+MAX_FAST_CRASHES = 3
 
 GATEWAY_DIR = Path(__file__).resolve().parent
 
@@ -87,26 +89,43 @@ def stop_gateway(proc: subprocess.Popen) -> None:
 
 
 def main() -> None:
+    fast_crashes = 0
     while True:
         proc = start_gateway()
         started = time.monotonic()
         failures = 0
+        ever_healthy = False
         try:
             while True:
-                time.sleep(PROBE_INTERVAL_SEC)
+                # Poll faster during initial startup so immediate import/config crashes fail fast.
+                wait_sec = 1.0 if not ever_healthy and (time.monotonic() - started) < FAST_CRASH_SEC else PROBE_INTERVAL_SEC
+                time.sleep(wait_sec)
                 if PARENT_PID is not None and not pid_alive(PARENT_PID):
                     log(f"parent process {PARENT_PID} is gone; stopping")
                     stop_gateway(proc)
                     return
                 code = proc.poll()
                 if code is not None:
-                    log(f"gateway exited with code {code}")
+                    elapsed = time.monotonic() - started
+                    log(f"gateway exited with code {code} after {elapsed:.1f}s")
+                    if not ever_healthy and elapsed < FAST_CRASH_SEC:
+                        fast_crashes += 1
+                        if fast_crashes >= MAX_FAST_CRASHES:
+                            log(
+                                f"gateway crashed {fast_crashes} times right after startup "
+                                "(missing MetaTrader5/uvicorn dependency?); stopping supervisor"
+                            )
+                            sys.exit(1)
+                    else:
+                        fast_crashes = 0
                     break
                 ok, reason = probe()
                 if ok:
                     if failures:
                         log("gateway healthy again")
                     failures = 0
+                    ever_healthy = True
+                    fast_crashes = 0
                     continue
                 if time.monotonic() - started < STARTUP_GRACE_SEC:
                     continue

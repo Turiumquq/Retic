@@ -259,6 +259,10 @@ export interface AppSettings {
   favoriteTimeframes: Timeframe[];
   /** K-line body style used by every slot whose chart kind is K线. */
   candleStyle: CandleStyle;
+  /** K-line parts to draw; a hidden part is painted transparent. */
+  candleShowBody?: boolean;
+  candleShowBorder?: boolean;
+  candleShowWick?: boolean;
   /** Chart kinds pinned to the top bar as one-click toggles. */
   favoriteChartKinds: ChartKind[];
   customTimeframes: Timeframe[];
@@ -309,6 +313,8 @@ export interface ChartSlotState {
   chartType: CandleChartType;
   yAxisMode?: YAxisScaleMode;
   areaSessionFilter?: UsSessionFilter;
+  /** 分时 view: one trading day at 1m, always drawn as an area; `timeframe`/`chartType` are kept for leaving it. */
+  intraday?: boolean;
   indicators: IndicatorInstance[];
 }
 
@@ -398,6 +404,31 @@ export interface PersistedState {
   activeTabId: string;
   sharedIndicators?: IndicatorInstance[];
   alerts?: PriceAlert[];
+  /** Windows torn off the main window; the top-level tabs belong to the main window. */
+  detachedWindows?: DetachedWindowState[];
+}
+
+export interface WindowBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isMaximized?: boolean;
+}
+
+export interface DetachedWindowState {
+  id: string;
+  tabs: WorkspaceTab[];
+  activeTabId: string;
+  bounds?: WindowBounds;
+}
+
+/** A tab dragged between windows (carried in the drag data). */
+export interface TabTransfer {
+  tab: WorkspaceTab;
+  sourceWindowId: string;
+  /** Tabs the source window had when the drag started. */
+  sourceTabCount: number;
 }
 
 export interface KlineRequestParams {
@@ -413,8 +444,9 @@ export interface KlineRequestParams {
 export interface StockLogo {
   /** PNG as a data: URL (served from the local logo cache). */
   dataUrl: string;
-  /** 'color' = full-colour logo; 'mono' = white glyph meant for a dark disc. */
-  variant: 'color' | 'mono';
+  /** 'color' = full-colour logo; 'mono' = white glyph meant for a dark disc;
+   * 'coin' = round coin logo that already fills its own disc. */
+  variant: 'color' | 'mono' | 'coin';
 }
 
 export interface DataSourceHealth {
@@ -485,8 +517,17 @@ export interface SystemFontInfo {
 
 export interface TradingAPI {
   loadState: () => Promise<PersistedState>;
-  saveState: (state: PersistedState) => Promise<void>;
-  saveStateSync?: (state: PersistedState) => boolean;
+  /** Saves this window's tabs plus whichever shared fields it changed. */
+  saveState: (state: Partial<PersistedState>) => Promise<void>;
+  saveStateSync?: (state: Partial<PersistedState>) => boolean;
+  /** 'main' for the main window, otherwise a detached window's id. */
+  windowId?: string;
+  /** Opens `tab` in a new window under the cursor; false if nothing was opened. */
+  detachTab?: (tab: WorkspaceTab, opts?: { atCursor?: boolean }) => Promise<boolean>;
+  /** This window took a tab from `sourceWindowId`; the source drops it. */
+  notifyTabMoved?: (tabId: string, sourceWindowId: string) => Promise<void>;
+  onTabRemoved?: (callback: (tabId: string) => void) => () => void;
+  onSharedStateChanged?: (callback: (patch: Partial<PersistedState>) => void) => () => void;
   setWindowTheme: (resolvedTheme: 'dark' | 'light') => Promise<void>;
   minimizeWindow: () => Promise<void>;
   toggleMaximizeWindow: () => Promise<boolean>;

@@ -156,7 +156,7 @@ describe('Drawing Configuration & Fibonacci Math', () => {
     assert.equal(fibExt.fibShowPrices, true);
 
     const longPos = normalizeDrawingConfig('longPosition', {});
-    assert.equal(longPos.color, '#00b578');
+    assert.equal(longPos.color, '#12b886');
     assert.equal(longPos.fillOpacity, 0.16);
 
     const highlighter = normalizeDrawingConfig('highlighter', {});

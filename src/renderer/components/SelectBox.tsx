@@ -21,6 +21,8 @@ interface Props<T extends string | number> {
   mono?: boolean;
   /** 'inline': borderless text + chevron, for secondary option rows. */
   variant?: 'box' | 'inline';
+  /** Size the button to its longest option instead of its container. */
+  fit?: boolean;
 }
 
 const MENU_GAP = 4;
@@ -107,6 +109,7 @@ export function SelectBox<T extends string | number>({
   className,
   mono = false,
   variant = 'box',
+  fit = false,
 }: Props<T>) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement | null>(null);
@@ -117,7 +120,7 @@ export function SelectBox<T extends string | number>({
   const current = options.find((o) => o.value === value);
 
   return (
-    <div className={`select-box ${className ?? ''}`} ref={anchorRef}>
+    <div className={`select-box ${fit ? 'is-fit' : ''} ${className ?? ''}`} ref={anchorRef}>
       <button
         ref={btnRef}
         type="button"
@@ -134,9 +137,21 @@ export function SelectBox<T extends string | number>({
           if (next) onChange(next.value);
         }}
       >
-        <span className="select-box-value">
-          {current && <OptionContent o={current} />}
-        </span>
+        {fit ? (
+          // Every option sits in one grid cell; only the current one is visible,
+          // so the button is exactly as wide as the longest option.
+          <span className="select-box-value select-box-fit">
+            {options.map((o) => (
+              <span key={String(o.value)} aria-hidden={o !== current || undefined}>
+                <OptionContent o={o} />
+              </span>
+            ))}
+          </span>
+        ) : (
+          <span className="select-box-value">
+            {current && <OptionContent o={current} />}
+          </span>
+        )}
         <ChevronDown size={13} className="select-box-chevron" aria-hidden="true" />
       </button>
       {open &&

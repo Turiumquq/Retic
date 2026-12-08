@@ -84,6 +84,25 @@ export function isUsSessionInstrument(
   return false;
 }
 
+const SPOT_METAL_OR_FX_RE =
+  /^(XAU|XAG|XPT|XPD)(USD|EUR|CNH|AUD|GBP)?$|^(EUR|GBP|AUD|NZD|USD|CAD|CHF|JPY){2}$/;
+
+/**
+ * Forex and spot metals (XAUUSD…) trade Sunday 18:00 to Friday 17:00 New York time and
+ * roll their trading day at 17:00 ET, not at midnight.
+ */
+export function isFxSessionInstrument(
+  instrument: Pick<Instrument, 'market' | 'symbol'>,
+): boolean {
+  if (instrument.market === 'FOREX') return true;
+  if (instrument.market !== 'FUTURES') return false;
+  return SPOT_METAL_OR_FX_RE.test((instrument.symbol || '').toUpperCase().replace(/[^A-Z]/g, ''));
+}
+
+/** FX trading day opens at 18:00 ET (17:00–18:00 is the daily break). */
+const FX_DAY_OPEN_MIN = 18 * 60;
+const FX_DAY_CLOSE_MIN = 17 * 60;
+
 /** True when timeframe is strictly intraday (< 1 day). */
 export function isIntradayTimeframe(timeframe: Timeframe): boolean {
   const parsed = parseTimeframe(timeframe);
@@ -427,6 +446,7 @@ export function getAreaSessionTimezone(
   fallbackTimezone = 'UTC',
 ): string {
   if (isUsSessionInstrument(instrument)) return 'America/New_York';
+  if (isFxSessionInstrument(instrument)) return 'America/New_York';
   if (instrument.market === 'CN_A') return 'Asia/Shanghai';
   if (instrument.market === 'HK') return 'Asia/Hong_Kong';
   if (instrument.market === 'CRYPTO') return 'UTC';
@@ -441,6 +461,13 @@ export function getAreaTradingDayKey(
 ): string {
   if (isUsSessionInstrument(instrument)) {
     return getUsTradingDayKey(timestampMs);
+  }
+  if (isFxSessionInstrument(instrument)) {
+    // 18:00 ET opens the next day's session.
+    return getZonedDateParts(
+      timestampMs + (1440 - FX_DAY_OPEN_MIN) * 60_000,
+      'America/New_York',
+    ).dateKey;
   }
   return getZonedDateParts(timestampMs, getAreaSessionTimezone(instrument, fallbackTimezone)).dateKey;
 }
@@ -510,12 +537,12 @@ export interface IntradaySessionAnchorTick {
 export interface IntradaySessionTimeline {
   dayKey: string;
   timeZone: string;
-  /** Chronological 1-minute slot UTC timestamps covering the full session. */
+  /** Chronological slot start UTC timestamps covering the full session. */
   slotTimestamps: number[];
   totalSlots: number;
   /** Fixed session clock anchor ticks covering the full width (including unreached blank space). */
   anchorTicks: IntradaySessionAnchorTick[];
-  /** Lookup from snapped minute epoch (`ms`) to slot index. */
+  /** Lookup from any snapped minute epoch (`ms`) inside a slot to that slot's index. */
   slotIndexByMinute: Map<number, number>;
   /** Inclusive sub-window end timestamps (`11:30`, `15:00`, `16:00`, etc.) mapped to their closing slot index. */
   inclusiveEndMap: Map<number, number>;
@@ -533,12 +560,18 @@ function appendWindowSlots(
   inclusiveEndMap: Map<number, number>,
   startMs: number,
   endMs: number,
+  stepMinutes = 1,
 ): { startSlot: number; endSlot: number } {
   const startSlot = slotTimestamps.length;
-  for (let t = startMs; t < endMs; t += MINUTE_MS) {
-    const snapped = snapMinute(t);
-    slotIndexByMinute.set(snapped, slotTimestamps.length);
-    slotTimestamps.push(snapped);
+  const stepMs = Math.max(1, Math.trunc(stepMinutes)) * MINUTE_MS;
+  for (let t = startMs; t < endMs; t += stepMs) {
+    const slotIndex = slotTimestamps.length;
+    slotTimestamps.push(snapMinute(t));
+    // Every minute inside the bucket resolves to it, so live ticks and odd bar stamps land.
+    const bucketEnd = Math.min(t + stepMs, endMs);
+    for (let m = t; m < bucketEnd; m += MINUTE_MS) {
+      slotIndexByMinute.set(snapMinute(m), slotIndex);
+    }
   }
   const endSlot = Math.max(startSlot, slotTimestamps.length - 1);
   if (slotTimestamps.length > startSlot) {
@@ -548,7 +581,7 @@ function appendWindowSlots(
 }
 
 /**
- * Build the fixed 1-minute session timeline for an intraday area chart.
+ * Build the fixed session timeline (1m slots by default) for an intraday area chart.
  * Every slot occupies a fixed fraction (`1 / totalSlots`) of the chart width so bars
  * advance strictly by elapsed clock time and unreached future time remains blank.
  */
@@ -559,6 +592,8 @@ export function buildIntradaySessionTimeline(options: {
   hasOvernightBars?: boolean;
   hasExtendedBars?: boolean;
   fallbackTimezone?: string;
+  /** Slot width in minutes (the area chart's timeframe); defaults to 1m. */
+  stepMinutes?: number;
 }): IntradaySessionTimeline {
   const {
     instrument,
@@ -567,6 +602,7 @@ export function buildIntradaySessionTimeline(options: {
     hasOvernightBars = false,
     hasExtendedBars = true,
     fallbackTimezone = 'UTC',
+    stepMinutes = 1,
   } = options;
   const timeZone = getAreaSessionTimezone(instrument, fallbackTimezone);
   const slotTimestamps: number[] = [];
@@ -629,8 +665,23 @@ export function buildIntradaySessionTimeline(options: {
       inclusiveEndMap,
       toMs(startMin),
       toMs(endMin),
+      stepMinutes,
     );
     for (const m of anchorMins) {
+      pushAnchorAtMs(toMs(m));
+    }
+  } else if (isFxSessionInstrument(instrument)) {
+    // Previous day 18:00 ET to 17:00 ET (23h); labels follow the display timezone.
+    const startMin = FX_DAY_OPEN_MIN - 1440;
+    appendWindowSlots(
+      slotTimestamps,
+      slotIndexByMinute,
+      inclusiveEndMap,
+      toMs(startMin),
+      toMs(FX_DAY_CLOSE_MIN),
+      stepMinutes,
+    );
+    for (const m of [startMin, -120, 120, 360, 600, 840, FX_DAY_CLOSE_MIN]) {
       pushAnchorAtMs(toMs(m));
     }
   } else if (instrument.market === 'CN_A') {
@@ -638,8 +689,8 @@ export function buildIntradaySessionTimeline(options: {
     const amEnd = toMs(11 * 60 + 30);
     const pmStart = toMs(13 * 60);
     const pmEnd = toMs(15 * 60);
-    appendWindowSlots(slotTimestamps, slotIndexByMinute, inclusiveEndMap, amStart, amEnd);
-    const pm = appendWindowSlots(slotTimestamps, slotIndexByMinute, inclusiveEndMap, pmStart, pmEnd);
+    appendWindowSlots(slotTimestamps, slotIndexByMinute, inclusiveEndMap, amStart, amEnd, stepMinutes);
+    const pm = appendWindowSlots(slotTimestamps, slotIndexByMinute, inclusiveEndMap, pmStart, pmEnd, stepMinutes);
     pushAnchorAtMs(amStart);
     pushAnchorAtMs(toMs(10 * 60 + 30));
     anchorTicks.push({
@@ -654,8 +705,8 @@ export function buildIntradaySessionTimeline(options: {
     const amEnd = toMs(12 * 60);
     const pmStart = toMs(13 * 60);
     const pmEnd = toMs(16 * 60);
-    appendWindowSlots(slotTimestamps, slotIndexByMinute, inclusiveEndMap, amStart, amEnd);
-    const pm = appendWindowSlots(slotTimestamps, slotIndexByMinute, inclusiveEndMap, pmStart, pmEnd);
+    appendWindowSlots(slotTimestamps, slotIndexByMinute, inclusiveEndMap, amStart, amEnd, stepMinutes);
+    const pm = appendWindowSlots(slotTimestamps, slotIndexByMinute, inclusiveEndMap, pmStart, pmEnd, stepMinutes);
     pushAnchorAtMs(amStart);
     pushAnchorAtMs(toMs(10 * 60 + 30));
     anchorTicks.push({
@@ -669,7 +720,7 @@ export function buildIntradaySessionTimeline(options: {
     // 24h markets (CRYPTO, FOREX, FUTURES, non-US INDEX, LOCAL)
     const startMs = toMs(0);
     const endMs = toMs(1440);
-    appendWindowSlots(slotTimestamps, slotIndexByMinute, inclusiveEndMap, startMs, endMs);
+    appendWindowSlots(slotTimestamps, slotIndexByMinute, inclusiveEndMap, startMs, endMs, stepMinutes);
     for (const m of [0, 240, 480, 720, 960, 1200, 1440]) {
       pushAnchorAtMs(toMs(m));
     }

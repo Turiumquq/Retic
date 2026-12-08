@@ -13,9 +13,10 @@ import {
   getTabDisplayInfo,
   getVisibleSlotCount,
 } from '../../shared/tabUtils.js';
-import type { WorkspaceTab } from '../../shared/types.js';
+import type { TabTransfer, WorkspaceTab } from '../../shared/types.js';
+import { MAIN_WINDOW_ID, TAB_TRANSFER_MIME } from '../../shared/multiWindow.js';
 import { useShallow } from 'zustand/react/shallow';
-import { useAppStore } from '../store/useAppStore.js';
+import { currentWindowId, useAppStore } from '../store/useAppStore.js';
 import { getEffectivePrecision } from '../utils/watchlistUtils.js';
 import { ContextMenu, type ContextMenuNode } from './ContextMenu.js';
 import { SymbolIcon } from './SymbolIcon.js';
@@ -42,6 +43,8 @@ export const TabBar: React.FC = () => {
     reopenClosedTab,
     togglePinTab,
     reorderTabs,
+    moveTabToNewWindow,
+    receiveTransferredTab,
     setSearchOpen,
   } = useAppStore(
     useShallow((s) => ({
@@ -60,6 +63,8 @@ export const TabBar: React.FC = () => {
       reopenClosedTab: s.reopenClosedTab,
       togglePinTab: s.togglePinTab,
       reorderTabs: s.reorderTabs,
+      moveTabToNewWindow: s.moveTabToNewWindow,
+      receiveTransferredTab: s.receiveTransferredTab,
       setSearchOpen: s.setSearchOpen,
     })),
   );
@@ -86,6 +91,30 @@ export const TabBar: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(false);
 
   const labelMode = uiState.watchlistLabelMode ?? 'smart';
+
+  /** A tab from another window is being dragged over this one. */
+  const isForeignTabDrag = (e: React.DragEvent) =>
+    !draggedTabId && Array.from(e.dataTransfer.types).includes(TAB_TRANSFER_MIME);
+
+  /** Takes a tab dropped in from another window; the source window then drops it. */
+  const acceptForeignTab = (
+    e: React.DragEvent,
+    targetId?: string,
+    pos?: 'before' | 'after',
+  ): boolean => {
+    let transfer: TabTransfer;
+    try {
+      transfer = JSON.parse(e.dataTransfer.getData(TAB_TRANSFER_MIME)) as TabTransfer;
+    } catch {
+      return false;
+    }
+    if (!transfer?.tab || transfer.sourceWindowId === currentWindowId()) return false;
+    // The main window always keeps at least one tab.
+    if (transfer.sourceWindowId === MAIN_WINDOW_ID && transfer.sourceTabCount <= 1) return false;
+    receiveTransferredTab(transfer.tab, targetId, pos);
+    void window.tradingAPI?.notifyTabMoved?.(transfer.tab.id, transfer.sourceWindowId);
+    return true;
+  };
 
   useEffect(() => {
     let active = true;
@@ -175,6 +204,13 @@ export const TabBar: React.FC = () => {
       },
       {
         type: 'item',
+        key: 'new-window',
+        label: '移到新窗口',
+        disabled: tabs.length <= 1,
+        onClick: () => void moveTabToNewWindow(targetTab.id, { atCursor: false }),
+      },
+      {
+        type: 'item',
         key: 'pin',
         label: targetTab.pinned ? '取消固定标签页' : '固定标签页',
         icon: targetTab.pinned ? <PinOff size={13} /> : <Pin size={13} />,
@@ -220,30 +256,33 @@ export const TabBar: React.FC = () => {
   return (
     <div className="tab-bar" role="tablist" aria-label="品种窗口标签页">
       <div className="tab-bar-brand">
-        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-          <rect
-            x="2"
-            y="2"
-            width="16"
-            height="16"
-            rx="4"
-            fill="var(--accent-soft)"
-            stroke="var(--accent-border)"
-            strokeWidth="1.2"
-          />
+        {/* App logo: same artwork as resources/icon/icon-small.svg (the ≤24px glyph). */}
+        <svg width="16" height="16" viewBox="0 0 64 64" aria-hidden="true">
+          <rect x=".5" y=".5" width="63" height="63" rx="14" fill="#f4f4f5" stroke="#000" strokeOpacity=".08" />
           <path
-            d="M5.5 13L8.8 9.2L11.4 11.4L14.5 6.8"
-            stroke="var(--accent-text)"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            fill="#18181b"
+            fillRule="evenodd"
+            d="M13 11h21a13 13 0 0 1 0 26H24v16H13zM27 24a6 6 0 1 0 12 0a6 6 0 1 0-12 0z"
           />
+          <path fill="#18181b" d="M30 42h12l10 11H40z" />
         </svg>
       </div>
 
       <div
         ref={stripRef}
         className="tab-strip no-drag"
+        onDragOver={(e) => {
+          // Empty strip space: a tab from another window lands at the end.
+          if (e.defaultPrevented || !isForeignTabDrag(e)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+        }}
+        onDrop={(e) => {
+          if (e.defaultPrevented || draggedTabId) return;
+          e.preventDefault();
+          acceptForeignTab(e);
+          setDragOver(null);
+        }}
         onWheel={(e) => {
           const el = stripRef.current;
           if (!el || el.scrollWidth <= el.clientWidth) return;
@@ -309,8 +348,22 @@ export const TabBar: React.FC = () => {
                 setDraggedTabId(tab.id);
                 e.dataTransfer.effectAllowed = 'move';
                 e.dataTransfer.setData('text/plain', tab.id);
+                const transfer: TabTransfer = {
+                  tab,
+                  sourceWindowId: currentWindowId(),
+                  sourceTabCount: tabs.length,
+                };
+                e.dataTransfer.setData(TAB_TRANSFER_MIME, JSON.stringify(transfer));
               }}
               onDragOver={(e) => {
+                if (isForeignTabDrag(e)) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const pos = e.clientX - rect.left < rect.width / 2 ? 'before' : 'after';
+                  setDragOver({ id: tab.id, pos });
+                  return;
+                }
                 if (!draggedTabId || draggedTabId === tab.id) return;
                 const draggedTab = tabs.find((t) => t.id === draggedTabId);
                 if (!draggedTab || Boolean(draggedTab.pinned) !== Boolean(tab.pinned)) {
@@ -327,16 +380,28 @@ export const TabBar: React.FC = () => {
               }}
               onDrop={(e) => {
                 e.preventDefault();
-                if (draggedTabId && draggedTabId !== tab.id) {
+                if (!draggedTabId) {
+                  acceptForeignTab(e, tab.id, dragOver?.pos ?? 'after');
+                } else if (draggedTabId !== tab.id) {
                   const pos = dragOver?.pos ?? 'after';
                   reorderTabs(draggedTabId, tab.id, pos);
                 }
                 setDraggedTabId(null);
                 setDragOver(null);
               }}
-              onDragEnd={() => {
+              onDragEnd={(e) => {
                 setDraggedTabId(null);
                 setDragOver(null);
+                // Released outside every tab strip: tear the tab off into its own window.
+                // The main process ignores it when the pointer is still over this window,
+                // and a window that took the tab has already removed it here.
+                if (e.dataTransfer.dropEffect !== 'none' || tabs.length <= 1) return;
+                const tabId = tab.id;
+                setTimeout(() => {
+                  if (useAppStore.getState().tabs.some((t) => t.id === tabId)) {
+                    void moveTabToNewWindow(tabId, { atCursor: true });
+                  }
+                }, 120);
               }}
             >
               <SymbolIcon instrument={instrument} size={14} />
