@@ -7,6 +7,7 @@ import {
   type Crosshair,
   type KLineData,
   type Point,
+  utils as klineUtils,
 } from 'klinecharts';
 import {
   ArrowRightToLine,
@@ -175,6 +176,17 @@ interface HudBarInfo {
   volume: number;
   turnover?: number;
   prevClose: number;
+}
+
+const weekdayFormatters = new Map<string, Intl.DateTimeFormat>();
+function crosshairWeekday(dateTimeFormat: Intl.DateTimeFormat, timestamp: number): string {
+  const timeZone = dateTimeFormat.resolvedOptions().timeZone;
+  let fmt = weekdayFormatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('zh-CN', { timeZone, weekday: 'short' });
+    weekdayFormatters.set(timeZone, fmt);
+  }
+  return fmt.format(timestamp);
 }
 
 export const ChartPane: React.FC<ChartPaneProps> = ({
@@ -1286,6 +1298,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     // Under the last-price tag: slot 0 is an optional vertical gap spacer (shown only when
     // countdownGap > 0), slot 1 is the bar countdown while the market trades.
     chart.setFormatter({
+      // Crosshair time label carries the weekday: "2026-09-22 周二 14:35".
+      formatDate: ({ dateTimeFormat, timestamp, template, type }) => {
+        const text = klineUtils.formatDate(dateTimeFormat, timestamp, template);
+        if (type !== 'crosshair' || !template.includes('DD')) return text;
+        const dateLen = template.indexOf('DD') + 2;
+        return `${text.slice(0, dateLen)} ${crosshairWeekday(dateTimeFormat, timestamp)}${text.slice(dateLen)}`;
+      },
       formatExtendText: ({ data, index }) => {
         if (!data) return '';
         if (isAreaChartRef.current && areaDayOffsetRef.current > 0) return '';

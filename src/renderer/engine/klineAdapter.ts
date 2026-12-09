@@ -274,13 +274,20 @@ export function buildChartStyles(
   const crosshairPriceSize = overrides?.crosshairPriceSize ?? yAxisSize;
   const crosshairPriceWeight = overrides?.crosshairPriceWeight ?? 'normal';
 
-  const crosshairTimeBg = overrides?.crosshairTimeBg ?? defaultCrosshairBg;
-  const crosshairTimeColor = overrides?.crosshairTimeColor ?? defaultCrosshairColor;
+  const crosshairTimeBg =
+    overrides?.crosshairTimeBg ??
+    overrides?.crosshairTextBg ??
+    (isDark ? '#52525b' : '#8e8e93');
+  const crosshairTimeColor =
+    overrides?.crosshairTimeColor ??
+    overrides?.crosshairTextColor ??
+    '#ffffff';
   const crosshairTimeFont = overrides?.crosshairTimeFont ?? xAxisFont;
-  const crosshairTimeSize = overrides?.crosshairTimeSize ?? xAxisSize;
+  const crosshairTimeSize = overrides?.crosshairTimeSize ?? 12.5;
   const crosshairTimeWeight = overrides?.crosshairTimeWeight ?? 'normal';
-  const overlayTagBg = overrides?.overlayTagBg ?? crosshairTimeBg;
-  const overlayTagColor = overrides?.overlayTagColor ?? crosshairTimeColor;
+  const overlayTagBg = overrides?.overlayTagBg ?? overrides?.crosshairTimeBg ?? defaultCrosshairBg;
+  const overlayTagColor =
+    overrides?.overlayTagColor ?? overrides?.crosshairTimeColor ?? defaultCrosshairColor;
 
   const lastLineColor =
     overrides?.lastLineMode === 'follow'
@@ -646,11 +653,11 @@ export function buildChartStyles(
           backgroundColor: crosshairTimeBg,
           borderSize: 0,
           borderColor: 'transparent',
-          borderRadius: 4,
-          paddingLeft: 5,
-          paddingRight: 5,
-          paddingTop: 2,
-          paddingBottom: 2,
+          borderRadius: 0,
+          paddingLeft: 6,
+          paddingRight: 6,
+          paddingTop: 3,
+          paddingBottom: 3,
         },
       },
     },

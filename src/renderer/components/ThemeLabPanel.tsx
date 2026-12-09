@@ -973,7 +973,7 @@ export const ThemeLabPanel: React.FC = () => {
       crosshairLineColor: isDark ? '#535353' : '#a2a2a2',
       crosshairPriceBg: crossBg,
       crosshairPriceColor: '#ffffff',
-      crosshairTimeBg: crossBg,
+      crosshairTimeBg: isDark ? '#52525b' : '#8e8e93',
       crosshairTimeColor: '#ffffff',
       overlayTagBg: crossBg,
       overlayTagColor: '#ffffff',
@@ -1086,7 +1086,7 @@ export const ThemeLabPanel: React.FC = () => {
       xWeight: labState.fonts.xAxisWeight ?? 'normal',
       xColor: layer.chart.xAxisTickTextColor ?? layer.chart.tickTextColor ?? chartDefaults.xAxisTickTextColor,
       crossTimeFont,
-      crossTimeSize: labState.fonts.crosshairTimeSize ?? labState.fonts.xAxisSize ?? globalAxisSize,
+      crossTimeSize: labState.fonts.crosshairTimeSize ?? 12.5,
       crossTimeWeight: labState.fonts.crosshairTimeWeight ?? 'normal',
       crossTimeBg: layer.chart.crosshairTimeBg ?? layer.chart.crosshairTextBg ?? chartDefaults.crosshairTimeBg,
       crossTimeColor: layer.chart.crosshairTimeColor ?? layer.chart.crosshairTextColor ?? chartDefaults.crosshairTimeColor,
@@ -1384,7 +1384,7 @@ export const ThemeLabPanel: React.FC = () => {
                         fontWeight: specimenStyles.crossTimeWeight,
                         background: specimenStyles.crossTimeBg,
                         color: specimenStyles.crossTimeColor,
-                        borderRadius: 4,
+                        borderRadius: 0,
                       }}
                     >
                       14:35
