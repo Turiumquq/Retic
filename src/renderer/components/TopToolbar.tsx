@@ -574,6 +574,8 @@ export const TopToolbar: React.FC = () => {
               className={`tf-btn ${layout === l.value ? 'active' : ''}`}
               style={{ display: 'inline-flex', alignItems: 'center', padding: '0 6px' }}
               onClick={() => setLayout(l.value)}
+              aria-label={l.label}
+              aria-pressed={layout === l.value}
             >
               {l.icon}
             </button>
@@ -583,6 +585,7 @@ export const TopToolbar: React.FC = () => {
         <button
           className="tb-btn"
           onClick={() => dispatchScreenshot(activeSlot.slotId)}
+          aria-label="截图"
         >
           <CameraIcon />
         </button>
@@ -592,6 +595,7 @@ export const TopToolbar: React.FC = () => {
           onClick={() =>
             updateSettings({ theme: resolvedTheme === 'dark' ? 'light' : 'dark' })
           }
+          aria-label={resolvedTheme === 'dark' ? '浅色主题' : '深色主题'}
         >
           {resolvedTheme === 'dark' ? <SunIcon /> : <MoonIcon />}
         </button>
@@ -599,6 +603,8 @@ export const TopToolbar: React.FC = () => {
         <button
           className={`tb-btn ${uiState.focusMode ? 'active' : ''}`}
           onClick={toggleFocusMode}
+          aria-label="专注模式"
+          aria-pressed={uiState.focusMode}
           data-tip="专注模式 (Ctrl+Shift+F)"
         >
           {uiState.focusMode ? <FocusExitIcon /> : <FocusIcon />}
@@ -608,6 +614,8 @@ export const TopToolbar: React.FC = () => {
           <button
             className={`tb-btn ${uiState.watchlistOpen ? 'active' : ''}`}
             onClick={() => setWatchlistOpen(!uiState.watchlistOpen)}
+            aria-label="自选栏"
+            aria-pressed={uiState.watchlistOpen}
           >
             <SidebarIcon />
           </button>
@@ -616,6 +624,7 @@ export const TopToolbar: React.FC = () => {
         <button
           className="tb-btn"
           onClick={() => setSettingsOpen(true)}
+          aria-label="设置"
         >
           <SettingsIcon />
         </button>

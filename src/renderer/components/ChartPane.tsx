@@ -2138,6 +2138,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       if (document.querySelector('.modal-backdrop')) return;
       let handled = true;
       if (e.key === 'Escape') {
+        // An armed drawing tool takes Esc first; the next Esc leaves replay.
+        if (useAppStore.getState().activeDrawingTool) return;
         useAppStore.getState().setReplaySlotId(null);
       } else if (ui.phase !== 'run') {
         handled = false;
@@ -2660,7 +2662,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                   key={a.id}
                   className={`chart-alert-line ${settings.yAxisPosition === 'left' ? 'axis-left' : ''} ${
                     alertDrag?.id === a.id ? 'dragging' : ''
-                  }`}
+                  } ${activeDrawingTool || replay ? 'passive' : ''}`}
                   style={{ top: Math.round(y), left: pane.left, width: pane.width }}
                   onMouseDown={(e) => startAlertDrag(e, a.id)}
                   onContextMenu={(e) => {

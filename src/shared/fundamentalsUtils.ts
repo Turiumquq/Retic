@@ -348,6 +348,7 @@ export function computeSingleQuarterPeriods(
 
     singleByKey.set(key, {
       reportDate: period.reportDate,
+      noticeDate: period.noticeDate,
       label,
       periodType,
       revenue: rev,

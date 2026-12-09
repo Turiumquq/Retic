@@ -209,7 +209,16 @@ export const App: React.FC = () => {
           (targetEl.tagName === 'INPUT' ||
             targetEl.tagName === 'TEXTAREA' ||
             targetEl.isContentEditable);
-        if (!isEditable) {
+        const cur = useAppStore.getState();
+        // Behind an open dialog the chart isn't being used, so the tool stays as it is.
+        const hasOpenModal =
+          cur.searchOpen ||
+          cur.indicatorModalOpen ||
+          cur.settingsOpen ||
+          cur.fundamentalsDrawerOpen ||
+          cur.editingIndicator !== null ||
+          Boolean(document.querySelector('.modal-backdrop'));
+        if (!isEditable && !hasOpenModal) {
           const drawingShortcutMap: Record<string, string> = {
             t: 'segment',
             h: 'horizontalStraightLine',
@@ -223,8 +232,7 @@ export const App: React.FC = () => {
           const mappedTool = drawingShortcutMap[key];
           if (mappedTool) {
             e.preventDefault();
-            const curTool = useAppStore.getState().activeDrawingTool;
-            setActiveDrawingTool(curTool === mappedTool ? null : mappedTool);
+            setActiveDrawingTool(cur.activeDrawingTool === mappedTool ? null : mappedTool);
           }
         }
       } else if (
@@ -256,6 +264,7 @@ export const App: React.FC = () => {
           setQuickTfSeed(e.key);
         }
       } else if (e.key === 'Escape') {
+        // One layer per press: dialogs, then the armed drawing tool, then the maximized pane.
         const cur = useAppStore.getState();
         const hadModal =
           cur.searchOpen ||
@@ -263,18 +272,18 @@ export const App: React.FC = () => {
           cur.settingsOpen ||
           cur.fundamentalsDrawerOpen ||
           cur.editingIndicator !== null ||
-          cur.activeDrawingTool !== null ||
           Boolean(document.querySelector('.modal-backdrop'));
 
-        setSearchOpen(false);
-        setIndicatorModalOpen(false);
-        setSettingsOpen(false);
-        setFundamentalsDrawerOpen(false);
-        setEditingIndicator(null);
-        setActiveDrawingTool(null);
-        setQuickTfSeed(null);
-
-        if (!hadModal && cur.maximizedSlotId) {
+        if (hadModal) {
+          setSearchOpen(false);
+          setIndicatorModalOpen(false);
+          setSettingsOpen(false);
+          setFundamentalsDrawerOpen(false);
+          setEditingIndicator(null);
+          setQuickTfSeed(null);
+        } else if (cur.activeDrawingTool !== null) {
+          setActiveDrawingTool(null);
+        } else if (cur.maximizedSlotId) {
           setMaximizedSlotId(null);
         }
       }

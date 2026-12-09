@@ -234,16 +234,33 @@ const DAY_MS = 86_400_000;
  * When a report became public (end of that day). Some sources stamp a period
  * with the filing a year later that repeats it as a comparative, so a date
  * more than 125 days after the period end is moved back by whole years.
+ * Without a notice date (港股) the date is estimated: 90 days after a year end,
+ * 60 days after any other period end.
  */
-export function disclosureMs(p: Pick<FinancialPeriod, 'reportDate' | 'noticeDate'>): number | null {
-  if (!p.noticeDate) return null;
+export function disclosureMs(
+  p: Pick<FinancialPeriod, 'reportDate' | 'noticeDate'> & Partial<Pick<FinancialPeriod, 'periodType'>>,
+): number | null {
   const end = parseIsoDateEndMs(p.reportDate);
+  if (end === null) return null;
+  if (!p.noticeDate) {
+    const yearEnd = p.periodType === 'FY' || p.reportDate.slice(5, 7) === '12';
+    return end + (yearEnd ? 90 : 60) * DAY_MS;
+  }
   const notice = parseIsoDateEndMs(p.noticeDate);
-  if (end === null || notice === null) return null;
+  if (notice === null) return null;
   const limit = end + 125 * DAY_MS;
   const d = new Date(notice);
   while (d.getTime() > limit) d.setUTCFullYear(d.getUTCFullYear() - 1);
   return d.getTime() > end ? d.getTime() : limit;
+}
+
+/**
+ * When a period's numbers were known: its disclosure date, but never later
+ * than now (a report already in the data has been published).
+ */
+function knownFromMs(p: FinancialPeriod, periodEndMs: number): number {
+  const disclosed = disclosureMs(p) ?? periodEndMs;
+  return Math.max(periodEndMs, Math.min(disclosed, Date.now()));
 }
 
 function parseIsoDateEndMs(isoDate: string): number | null {
@@ -355,6 +372,7 @@ function computePeTtmSeries(
   }
 
   interface TtmPoint {
+    /** When this TTM value became known: its report's disclosure date. */
     endMs: number;
     ttmEps: number;
     label: string;
@@ -370,7 +388,7 @@ function computePeTtmSeries(
     const endMs = parseIsoDateEndMs(p.reportDate);
     if (endMs === null || !p.eps || p.eps <= 0) continue;
     ttmByDate.set(p.reportDate, {
-      endMs,
+      endMs: knownFromMs(p, endMs),
       ttmEps: p.eps,
       label: formatCompactPeriodLabel(p),
     });
@@ -397,7 +415,7 @@ function computePeTtmSeries(
         const sum = win.reduce((acc, w) => acc + (w.eps ?? 0), 0);
         if (sum > 0) {
           ttmByDate.set(cur.reportDate, {
-            endMs,
+            endMs: knownFromMs(cur, endMs),
             ttmEps: sum,
             label: `${formatCompactPeriodLabel(cur)} TTM`,
           });
@@ -415,7 +433,7 @@ function computePeTtmSeries(
         const sum = (prev.eps ?? 0) + (cur.eps ?? 0);
         if (sum > 0) {
           ttmByDate.set(cur.reportDate, {
-            endMs,
+            endMs: knownFromMs(cur, endMs),
             ttmEps: sum,
             label: `${formatCompactPeriodLabel(cur)} TTM`,
           });
@@ -424,7 +442,11 @@ function computePeTtmSeries(
     }
   }
 
-  const ttmPoints = Array.from(ttmByDate.values()).sort((a, b) => a.endMs - b.endMs);
+  // Reports disclosed after the last bar stay out (bar replay).
+  const lastBarMs = candles[n - 1].timestamp;
+  const ttmPoints = Array.from(ttmByDate.values())
+    .filter((pt) => pt.endMs - DAY_MS < lastBarMs)
+    .sort((a, b) => a.endMs - b.endMs);
 
   // Fallback: if no positive EPS history, derive implied TTM EPS from snapshot.pe
   if (
@@ -465,7 +487,7 @@ function computePeTtmSeries(
 
   for (let i = 0; i < n; i++) {
     const ts = candles[i].timestamp;
-    while (ptr + 1 < ttmPoints.length && ttmPoints[ptr + 1].endMs <= ts) {
+    while (ptr + 1 < ttmPoints.length && ttmPoints[ptr + 1].endMs - DAY_MS < ts) {
       ptr += 1;
     }
     const active = ptr >= 0 ? ttmPoints[ptr] : ttmPoints[0];
@@ -697,10 +719,14 @@ export function computeFundamentalSeries(
   const { list, effectiveMode } = pickPeriodList(data, requestedPeriodMode, metricName);
   // Leave out reports disclosed after the last bar (matters in bar replay).
   const lastBarMs = n > 0 ? candles[n - 1].timestamp : Infinity;
+  // A report already in the data was public by now at the latest, so an
+  // estimated date never hides it on a live chart.
+  const nowMs = Date.now();
   const parsedPeriods = list
     .filter((p) => {
       const disclosed = disclosureMs(p);
-      return disclosed === null || disclosed - DAY_MS < lastBarMs;
+      if (disclosed === null) return true;
+      return Math.min(disclosed, nowMs) - DAY_MS < lastBarMs;
     })
     .map((p) => {
       const val = extractPeriodMetric(p, metricName);

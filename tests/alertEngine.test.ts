@@ -115,6 +115,27 @@ test('closedBarsOf drops the forming bar', () => {
   assert.deepEqual(closedBarsOf(bars, '1h', 3 * h).map((b) => b.close), [1, 2, 3]);
 });
 
+test('closedBarsOf uses real period ends and market hours', () => {
+  const cn = { market: 'CN_A', symbol: '600519', secid: '1.600519' } as const;
+  const crypto = { market: 'CRYPTO', symbol: 'BTCUSDT' } as const;
+  const at = (iso: string) => Date.parse(iso);
+  // A 股日线, stamped 2025-01-08 00:00 CST: still forming at 14:00, closed at 15:05.
+  const day = [{ timestamp: at('2025-01-06T16:00:00Z'), close: 1 }, { timestamp: at('2025-01-07T16:00:00Z'), close: 2 }];
+  assert.deepEqual(closedBarsOf(day, '1d', at('2025-01-08T06:00:00Z'), cn).map((b) => b.close), [1]);
+  assert.deepEqual(closedBarsOf(day, '1d', at('2025-01-08T07:05:00Z'), cn).map((b) => b.close), [1, 2]);
+  // A 股 2025-01 月线: open on Friday 01-31 noon, closed after that day's close.
+  const jan = [{ timestamp: at('2024-11-30T16:00:00Z'), close: 1 }, { timestamp: at('2024-12-31T16:00:00Z'), close: 2 }];
+  assert.deepEqual(closedBarsOf(jan, '1M', at('2025-01-31T04:00:00Z'), cn).map((b) => b.close), [1]);
+  assert.deepEqual(closedBarsOf(jan, '1M', at('2025-01-31T07:30:00Z'), cn).map((b) => b.close), [1, 2]);
+  // 2025-02 月线 (28 days) is closed by 03-01, not left open until 03-03.
+  const feb = [{ timestamp: at('2024-12-31T16:00:00Z'), close: 1 }, { timestamp: at('2025-01-31T16:00:00Z'), close: 2 }];
+  assert.deepEqual(closedBarsOf(feb, '1M', at('2025-03-01T04:00:00Z'), cn).map((b) => b.close), [1, 2]);
+  // Crypto trades around the clock: a month closes only at its UTC end.
+  const cm = [{ timestamp: at('2024-12-01T00:00:00Z'), close: 1 }, { timestamp: at('2025-01-01T00:00:00Z'), close: 2 }];
+  assert.deepEqual(closedBarsOf(cm, '1M', at('2025-01-31T12:00:00Z'), crypto).map((b) => b.close), [1]);
+  assert.deepEqual(closedBarsOf(cm, '1M', at('2025-02-01T00:00:00Z'), crypto).map((b) => b.close), [1, 2]);
+});
+
 test('editing clears runtime state', () => {
   const a: PriceAlert = { ...make({ kind: 'price', trigger: 'gte', price: 1 }), triggeredAt: 5, lastTriggeredAt: 5, armed: false };
   const b = reviseAlert(a, { condition: { kind: 'price', trigger: 'gte', price: 2 } });

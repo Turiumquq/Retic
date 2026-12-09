@@ -213,6 +213,8 @@ export const DrawingFloatingBar: React.FC<DrawingFloatingBarProps> = ({
       <button
         className={`dfb-btn ${snapshot.lock ? 'active' : ''}`}
         onClick={onToggleLock}
+        aria-label={snapshot.lock ? '解锁' : '锁定'}
+        aria-pressed={snapshot.lock}
       >
         {snapshot.lock ? <Lock size={13} /> : <Unlock size={13} />}
       </button>
@@ -221,6 +223,7 @@ export const DrawingFloatingBar: React.FC<DrawingFloatingBarProps> = ({
         className="dfb-btn danger"
         onClick={onDelete}
         disabled={snapshot.lock}
+        aria-label="删除"
       >
         <Trash2 size={13} />
       </button>

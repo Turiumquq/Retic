@@ -7,6 +7,7 @@ import {
   formatFundamentalLegendValue,
   FUNDAMENTAL_INDICATORS,
 } from '../src/renderer/engine/fundamentalIndicators.js';
+import { computeSingleQuarterPeriods } from '../src/shared/fundamentalsUtils.js';
 import {
   detachTabSlotIndicatorIds,
   sanitizeIndicatorInstance,
@@ -29,6 +30,7 @@ const SAMPLE_FUNDAMENTALS: CompanyFundamentals = {
     {
       reportDate: '2024-03-31',
       label: '2024 Q1',
+      noticeDate: '2024-05-02',
       periodType: 'Q',
       revenue: 90_000_000_000,
       revenueYoY: -4.3,
@@ -41,6 +43,7 @@ const SAMPLE_FUNDAMENTALS: CompanyFundamentals = {
     {
       reportDate: '2024-06-30',
       label: '2024 Q2',
+      noticeDate: '2024-08-01',
       periodType: 'Q',
       revenue: 85_800_000_000,
       revenueYoY: 4.9,
@@ -53,6 +56,7 @@ const SAMPLE_FUNDAMENTALS: CompanyFundamentals = {
     {
       reportDate: '2024-09-30',
       label: '2024 Q3',
+      noticeDate: '2024-10-31',
       periodType: 'Q',
       revenue: 94_900_000_000,
       revenueYoY: 6.1,
@@ -65,6 +69,7 @@ const SAMPLE_FUNDAMENTALS: CompanyFundamentals = {
     {
       reportDate: '2024-12-31',
       label: '2024 Q4',
+      noticeDate: '2025-01-30',
       periodType: 'Q',
       revenue: 124_300_000_000,
       revenueYoY: 4.0,
@@ -79,6 +84,7 @@ const SAMPLE_FUNDAMENTALS: CompanyFundamentals = {
     {
       reportDate: '2023-12-31',
       label: '2023 年报',
+      noticeDate: '2024-02-01',
       periodType: 'FY',
       revenue: 383_000_000_000,
       netProfit: 97_000_000_000,
@@ -87,6 +93,7 @@ const SAMPLE_FUNDAMENTALS: CompanyFundamentals = {
     {
       reportDate: '2024-12-31',
       label: '2024 年报',
+      noticeDate: '2025-01-30',
       periodType: 'FY',
       revenue: 395_000_000_000,
       netProfit: 96_000_000_000,
@@ -141,7 +148,35 @@ describe('Fundamental Sub-Pane Indicators', () => {
     assert.equal(day(disclosureMs({ reportDate: '2025-07-27', noticeDate: '2026-08-26' })), '2025-08-26');
     assert.equal(day(disclosureMs({ reportDate: '2025-07-27', noticeDate: '2025-08-27' })), '2025-08-27');
     assert.equal(day(disclosureMs({ reportDate: '2024-12-31', noticeDate: '2025-04-28' })), '2025-04-28');
-    assert.equal(disclosureMs({ reportDate: '2024-12-31' }), null);
+    // No notice date (港股): 90 days after a year end, 60 days after other periods.
+    assert.equal(day(disclosureMs({ reportDate: '2024-12-31' })), '2025-03-31');
+    assert.equal(day(disclosureMs({ reportDate: '2024-06-30', periodType: 'H' })), '2024-08-29');
+    assert.equal(day(disclosureMs({ reportDate: '2024-03-31', periodType: 'FY' })), '2024-06-29');
+  });
+
+  it('keeps single quarters built from cumulative reports out until disclosed', () => {
+    const cumulative: CompanyFundamentals['periods'] = [
+      { reportDate: '2026-03-31', label: '2026年一季报', periodType: 'Q', noticeDate: '2026-04-28', revenue: 100 },
+      { reportDate: '2026-06-30', label: '2026年中报', periodType: 'H', noticeDate: '2026-08-27', revenue: 210 },
+      { reportDate: '2026-09-30', label: '2026年三季报', periodType: 'Q', noticeDate: '2026-10-31', revenue: 330 },
+    ];
+    const periods = computeSingleQuarterPeriods(cumulative);
+    assert.deepEqual(periods.map((p) => p.noticeDate), ['2026-04-28', '2026-08-27', '2026-10-31']);
+    const data: CompanyFundamentals = { ...SAMPLE_FUNDAMENTALS, periods, cumulativePeriods: cumulative };
+    const replay = makeDailyCandles(['2026-08-30', '2026-09-20', '2026-10-05']);
+    const res = computeFundamentalSeries('FUND_REVENUE', replay, { data }, 'FQ');
+    // 26Q3 (disclosed 2026-10-31) must not appear before it is public.
+    assert.ok(!res.periodLabels.includes('26Q3'));
+    assert.equal(res.values[2], 110);
+  });
+
+  it('estimates a disclosure date for periods without one (港股) in replay', () => {
+    const periods = SAMPLE_FUNDAMENTALS.periods.map(({ noticeDate: _n, ...p }) => p);
+    const data: CompanyFundamentals = { ...SAMPLE_FUNDAMENTALS, periods };
+    // 2024-09-30 quarter: estimated public 60 days later, so not yet on 2024-10-15.
+    const candles = makeDailyCandles(['2024-05-15', '2024-08-15', '2024-10-15']);
+    const res = computeFundamentalSeries('FUND_REVENUE', candles, { data }, 'FQ');
+    assert.ok(!res.blocks.some((b) => b.label === '24Q3'));
   });
 
   it('leaves out reports disclosed after the last bar (bar replay)', () => {
@@ -189,8 +224,8 @@ describe('Fundamental Sub-Pane Indicators', () => {
 
   it('computes continuous PE (TTM) curve from rolling 4-quarter EPS and annual seeds', () => {
     const candles = makeDailyCandles(
-      ['2024-05-01', '2025-01-15'],
-      [183.9, 252.0],
+      ['2024-05-01', '2025-01-15', '2025-02-03'],
+      [183.9, 252.0, 252.0],
     );
     const res = computeFundamentalSeries(
       'FUND_PE_TTM',
@@ -202,8 +237,10 @@ describe('Fundamental Sub-Pane Indicators', () => {
     assert.equal(res.status, 'ok');
     // 2024-05-01 uses 2023 FY EPS (6.13) -> 183.9 / 6.13 = 30.0
     assert.ok(Math.abs((res.values[0] ?? 0) - 30.0) < 0.01);
-    // 2025-01-15 uses 4Q sum (1.53 + 1.40 + 0.97 + 2.40 = 6.30) -> 252 / 6.30 = 40.0
-    assert.ok(Math.abs((res.values[1] ?? 0) - 40.0) < 0.01);
+    // 2025-01-15: Q4 not disclosed until 2025-01-30, still on 2023 FY EPS -> 252 / 6.13
+    assert.ok(Math.abs((res.values[1] ?? 0) - 252 / 6.13) < 0.01);
+    // 2025-02-03 uses 4Q sum (1.53 + 1.40 + 0.97 + 2.40 = 6.30) -> 252 / 6.30 = 40.0
+    assert.ok(Math.abs((res.values[2] ?? 0) - 40.0) < 0.01);
   });
 
   it('maps ex-dividend events onto matching candle indices', () => {

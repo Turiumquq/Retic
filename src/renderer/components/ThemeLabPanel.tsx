@@ -1190,7 +1190,7 @@ export const ThemeLabPanel: React.FC = () => {
           <button
             type="button"
             className={`tl-pick-btn ${picking ? 'active' : ''}`}
-            title="指哪调哪：点击界面任意位置定位对应颜色和字体 (Esc 退出)"
+            data-tip="点击界面任意位置定位颜色和字体"
             aria-label="指哪调哪"
             onClick={() => {
               setPicking((p) => !p);
@@ -1292,7 +1292,6 @@ export const ThemeLabPanel: React.FC = () => {
                       key={item.id}
                       type="button"
                       className={`tl-inspect-chip kind-${item.kind} ${isActive ? 'active' : ''}`}
-                      title={`跳转到「${item.tabLabel}」→ ${item.label}`}
                       onClick={() => jumpToInspectItem(item)}
                     >
                       <span className="tl-inspect-chip-tag">

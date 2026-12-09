@@ -11,6 +11,7 @@ import type {
   Timeframe,
 } from './types.js';
 import { parseTimeframe } from './timeframeUtils.js';
+import { isMarketTradingAt } from './marketHours.js';
 
 export const ALERT_COOLDOWN_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
   { value: 60_000, label: '1 分钟' },
@@ -343,12 +344,69 @@ export function evaluateCloseAlert(
   return { fire: true, next: fired(next, now) };
 }
 
-/** Bars whose period has fully elapsed (the forming bar is dropped). */
-export function closedBarsOf<T extends ClosedBar>(bars: T[], timeframe: Timeframe, now: number): T[] {
+const SCAN_STEP_MS = 5 * 60_000;
+
+/**
+ * Exact end of a bar stamped at its period start, or null when it can't be told
+ * from the bar alone (multi-day / multi-week bars grouped by trading days).
+ */
+function barPeriodEnd(timestamp: number, timeframe: Timeframe, crypto: boolean): number | null {
   const tf = parseTimeframe(timeframe);
-  if (!tf) return [];
-  const spanMs = tf.approxMinutes * 60_000;
-  return bars.filter((b) => b.timestamp + spanMs <= now);
+  if (!tf) return null;
+  switch (tf.unit) {
+    case 'm':
+      return timestamp + tf.span * 60_000;
+    case 'h':
+      return timestamp + tf.span * 3_600_000;
+    case 'd':
+      return tf.span === 1 || crypto ? timestamp + tf.span * DAY_MS : null;
+    case 'w':
+      return tf.span === 1 || crypto ? timestamp + tf.span * 7 * DAY_MS : null;
+    case 'M': {
+      // Stamped at local midnight (within 14h of UTC midnight), so +14h gives the local date.
+      const d = new Date(timestamp + 14 * 3_600_000);
+      const y = d.getUTCFullYear();
+      const m = d.getUTCMonth();
+      const days = (Date.UTC(y, m + tf.span, 1) - Date.UTC(y, m, 1)) / DAY_MS;
+      return timestamp + days * DAY_MS;
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Bars whose period has finished; the forming bar is dropped. Every bar but the
+ * newest is finished. The newest is finished once its period end has passed or,
+ * for markets with known hours, once no trading is left before that end (A 股日线
+ * after 15:00, 周线 on Friday evening).
+ */
+export function closedBarsOf<T extends ClosedBar>(
+  bars: T[],
+  timeframe: Timeframe,
+  now: number,
+  instrument?: Pick<Instrument, 'market' | 'symbol' | 'secid'>,
+): T[] {
+  const tf = parseTimeframe(timeframe);
+  if (!tf || bars.length === 0) return [];
+  const sorted = [...bars].sort((a, b) => a.timestamp - b.timestamp);
+  const last = sorted[sorted.length - 1];
+  const crypto = instrument?.market === 'CRYPTO';
+  const end = barPeriodEnd(last.timestamp, timeframe, crypto);
+  let lastClosed = end !== null && end <= now;
+  if (!lastClosed && end !== null && instrument && !crypto && now >= last.timestamp) {
+    const usRegularOnly = tf.unit === 'd' || tf.unit === 'w' || tf.unit === 'M';
+    let tradingLeft: boolean | null = false;
+    for (let t = now; t < end; t += SCAN_STEP_MS) {
+      const open = isMarketTradingAt(instrument, t, { usRegularOnly });
+      if (open !== false) {
+        tradingLeft = open;
+        break;
+      }
+    }
+    lastClosed = tradingLeft === false;
+  }
+  return lastClosed ? sorted : sorted.slice(0, -1);
 }
 
 /** How often a close alert's timeframe is polled. */

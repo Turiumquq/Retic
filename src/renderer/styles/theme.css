@@ -8902,6 +8902,11 @@ html[data-motion='reduced'] .app-tooltip {
   border-top: 1px dashed var(--amber);
 }
 
+/* A drawing tool or bar replay owns the canvas clicks: the line stays visible only. */
+.chart-alert-line.passive {
+  pointer-events: none;
+}
+
 .chart-alert-line:hover::before,
 .chart-alert-line.dragging::before {
   border-top-style: solid;
@@ -9905,7 +9910,7 @@ body.alert-line-dragging * {
 }
 
 .tl-inspect-chip-tag {
-  font-size: 10px;
+  font-size: 11px;
   padding: 0 4px;
   border-radius: 3px;
   background: var(--bg-subtle);
@@ -10009,7 +10014,7 @@ body.tl-picking-active .theme-lab-panel button * {
 }
 
 .tl-picker-tooltip-hint {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-muted);
   white-space: nowrap;
   flex-shrink: 0;
@@ -10022,7 +10027,7 @@ body.tl-picking-active .theme-lab-panel button * {
 }
 
 .tl-picker-tag {
-  font-size: 10px;
+  font-size: 11px;
   padding: 1px 5px;
   border-radius: 3px;
   background: var(--bg-subtle);

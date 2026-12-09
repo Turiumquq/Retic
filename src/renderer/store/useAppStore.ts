@@ -1035,6 +1035,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
     for (const key of SHARED_STATE_KEYS) {
       if (patch[key] !== undefined) lastSyncedShared[key] = applied[key];
     }
+    // Alerts made or edited in another window are judged here at once, as local ones are.
+    if (patch.alerts && isMainWindow()) {
+      applied.checkAlerts();
+      if (applied.alerts.some((a) => a.condition.kind === 'close')) void applied.pollAlerts(false);
+    }
   },
 
   setLayout: (layout) => {
@@ -1919,7 +1924,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
     for (const a of live) {
       if (a.condition.kind !== 'close') continue;
       const key = `${a.instrument.id}|${a.condition.timeframe}`;
-      if ((closeAlertNextPoll.get(key) ?? 0) > now) continue;
+      // A new alert records its first bar right away, even if the series was just polled.
+      if (a.lastBarTime !== undefined && (closeAlertNextPoll.get(key) ?? 0) > now) continue;
       series.set(key, { instrument: a.instrument, timeframe: a.condition.timeframe });
     }
     if (series.size === 0) return;
@@ -1938,7 +1944,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         } catch {
           continue;
         }
-        const closed = closedBarsOf(bars ?? [], s.timeframe, Date.now()).slice(-2);
+        const closed = closedBarsOf(bars ?? [], s.timeframe, Date.now(), s.instrument).slice(-2);
         const at = Date.now();
         const fired: PriceAlert[] = [];
         let changed = false;
