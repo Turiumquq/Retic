@@ -251,6 +251,8 @@ interface AppStore extends PersistedState {
   addFundamentalIndicator: (slotId: string, name: string) => void;
   addCustomIndicator: (slotId: string, scriptId: string) => void;
   toggleFavoriteIndicator: (favKey: string) => void;
+  toggleFavoriteDrawingTool: (toolName: string) => void;
+  toggleFavoriteDrawingBar: () => void;
   removeIndicator: (slotId: string, instanceId: string) => void;
   toggleIndicatorVisibility: (slotId: string, instanceId: string) => void;
   updateIndicatorParams: (
@@ -588,6 +590,16 @@ function mergeSettings(raw?: Partial<AppSettings>): AppSettings {
           ),
         )
       : [],
+    favoriteDrawingTools: Array.isArray(raw?.favoriteDrawingTools)
+      ? Array.from(
+          new Set(
+            raw.favoriteDrawingTools.filter(
+              (v): v is string => typeof v === 'string' && v.trim().length > 0,
+            ),
+          ),
+        )
+      : [],
+    showFavoriteDrawingBar: raw?.showFavoriteDrawingBar !== false,
   };
   delete (merged as unknown as Record<string, unknown>).fontPreset;
   delete (merged as unknown as Record<string, unknown>).syncIndicatorsAcrossCharts;
@@ -1320,6 +1332,33 @@ export const useAppStore = create<AppStore>((set, get) => ({
         },
       };
     });
+    schedulePersist(get);
+  },
+
+  toggleFavoriteDrawingTool: (toolName) => {
+    if (!toolName) return;
+    set((state) => {
+      const cur = state.settings.favoriteDrawingTools ?? [];
+      const exists = cur.includes(toolName);
+      return {
+        settings: {
+          ...state.settings,
+          favoriteDrawingTools: exists ? cur.filter((k) => k !== toolName) : [...cur, toolName],
+          // Starring a tool brings the favorites bar back if it was hidden.
+          showFavoriteDrawingBar: exists ? state.settings.showFavoriteDrawingBar : true,
+        },
+      };
+    });
+    schedulePersist(get);
+  },
+
+  toggleFavoriteDrawingBar: () => {
+    set((state) => ({
+      settings: {
+        ...state.settings,
+        showFavoriteDrawingBar: state.settings.showFavoriteDrawingBar === false,
+      },
+    }));
     schedulePersist(get);
   },
 
@@ -2087,6 +2126,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         favoriteTimeframes: [...DEFAULT_SETTINGS.favoriteTimeframes],
         customTimeframes: [...DEFAULT_SETTINGS.customTimeframes],
         favoriteIndicators: [],
+        favoriteDrawingTools: [],
       },
     });
     flushPersist(get);

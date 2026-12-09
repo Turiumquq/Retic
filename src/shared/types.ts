@@ -304,6 +304,10 @@ export interface AppSettings {
   volumeDisplayMode?: VolumeDisplayMode;
   /** Starred indicator keys ('builtin:MA', 'fundamental:FUND_REVENUE', 'custom:<scriptId>'). */
   favoriteIndicators?: string[];
+  /** Starred drawing tool names, in the order they were starred. */
+  favoriteDrawingTools?: string[];
+  /** Floating toolbar of starred drawing tools. */
+  showFavoriteDrawingBar?: boolean;
 }
 
 export interface ChartSlotState {

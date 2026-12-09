@@ -111,6 +111,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   areaShowVwap: true,
   volumeDisplayMode: 'sub',
   favoriteIndicators: [],
+  favoriteDrawingTools: [],
+  showFavoriteDrawingBar: true,
 };
 
 export const DEFAULT_WATCHLIST_GROUPS: string[] = ['持仓关注', '短线盯盘', '观察池'];

@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Check } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, GripVertical, Star } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { getDrawingKey, useAppStore } from '../store/useAppStore.js';
 import {
@@ -27,6 +28,7 @@ import {
   DisjointChannelIcon,
   DoubleCurveShapeIcon,
   EllipseShapeIcon,
+  FavoriteToolsIcon,
   ElliottCorrectionIcon,
   ElliottDoubleComboIcon,
   ElliottImpulseIcon,
@@ -696,6 +698,10 @@ function getGroupItems(group: ToolGroupDef): ToolItem[] {
   return group.sections.flatMap((s) => s.items);
 }
 
+const TOOL_BY_NAME: Map<string, ToolItem> = new Map(
+  TOOL_GROUPS.flatMap((g) => getGroupItems(g)).map((item) => [item.name, item]),
+);
+
 function findGroupForTool(toolName: string): GroupKey | null {
   for (const g of TOOL_GROUPS) {
     if (getGroupItems(g).some((item) => item.name === toolName)) {
@@ -722,6 +728,10 @@ export const LeftDrawingBar: React.FC = () => {
     toggleDrawingsLocked,
     toggleDrawingsVisible,
     dispatchDrawingCommand,
+    favoriteDrawingTools,
+    showFavoriteDrawingBar,
+    toggleFavoriteDrawingTool,
+    toggleFavoriteDrawingBar,
   } = useAppStore(
     useShallow((s) => ({
       slots: s.slots,
@@ -739,6 +749,10 @@ export const LeftDrawingBar: React.FC = () => {
       toggleDrawingsLocked: s.toggleDrawingsLocked,
       toggleDrawingsVisible: s.toggleDrawingsVisible,
       dispatchDrawingCommand: s.dispatchDrawingCommand,
+      favoriteDrawingTools: s.settings.favoriteDrawingTools,
+      showFavoriteDrawingBar: s.settings.showFavoriteDrawingBar !== false,
+      toggleFavoriteDrawingTool: s.toggleFavoriteDrawingTool,
+      toggleFavoriteDrawingBar: s.toggleFavoriteDrawingBar,
     })),
   );
 
@@ -789,6 +803,10 @@ export const LeftDrawingBar: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [openFlyout]);
+
+  const favoriteTools = (favoriteDrawingTools ?? [])
+    .map((name) => TOOL_BY_NAME.get(name))
+    .filter((item): item is ToolItem => Boolean(item));
 
   const activeSlot = slots.find((s) => s.slotId === activeSlotId) ?? slots[0];
   const drawingCount = activeSlot
@@ -899,18 +917,32 @@ export const LeftDrawingBar: React.FC = () => {
                 <div className="rail-flyout-section-title">{section.title}</div>
                 {section.items.map((item) => {
                   const selected = activeDrawingTool === item.name;
+                  const isFav = favoriteDrawingTools?.includes(item.name) ?? false;
                   return (
-                    <button
-                      key={item.name}
-                      className={`rail-flyout-item ${selected ? 'active' : ''}`}
-                      onClick={() => selectTool(item.name, false)}
-                    >
-                      <span className="rail-flyout-icon">{item.renderIcon(22)}</span>
-                      <span className="rail-flyout-label">{item.label}</span>
-                      {item.shortcut && (
-                        <span className="rail-flyout-kbd mono">{item.shortcut}</span>
-                      )}
-                    </button>
+                    <div key={item.name} className="rail-flyout-row">
+                      <button
+                        className={`rail-flyout-item ${selected ? 'active' : ''}`}
+                        onClick={() => selectTool(item.name, false)}
+                      >
+                        <span className="rail-flyout-icon">{item.renderIcon(22)}</span>
+                        <span className="rail-flyout-label">{item.label}</span>
+                        {item.shortcut && (
+                          <span className="rail-flyout-kbd mono">{item.shortcut}</span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className={`rail-flyout-star ${isFav ? 'is-fav' : ''}`}
+                        aria-label={isFav ? `取消收藏${item.label}` : `收藏${item.label}`}
+                        aria-pressed={isFav}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleFavoriteDrawingTool(item.name);
+                        }}
+                      >
+                        <Star size={15} strokeWidth={1.8} fill={isFav ? 'currentColor' : 'none'} />
+                      </button>
+                    </div>
                   );
                 })}
               </React.Fragment>
@@ -967,6 +999,22 @@ export const LeftDrawingBar: React.FC = () => {
       {renderGroupSlot('shapes')}
       {renderGroupSlot('annotations')}
       {renderDirectSlot(MEASURE_TOOL)}
+
+      {favoriteTools.length > 0 && (
+        <div className="rail-slot">
+          <button
+            className={`rail-btn ${showFavoriteDrawingBar ? 'active' : ''}`}
+            onClick={() => {
+              setOpenFlyout(null);
+              toggleFavoriteDrawingBar();
+            }}
+            aria-label={showFavoriteDrawingBar ? '隐藏收藏工具栏' : '显示收藏工具栏'}
+            aria-pressed={showFavoriteDrawingBar}
+          >
+            <FavoriteToolsIcon size={24} />
+          </button>
+        </div>
+      )}
 
       <div className="rail-sep" />
 
@@ -1097,6 +1145,131 @@ export const LeftDrawingBar: React.FC = () => {
           )}
         </button>
       </div>
+
+      {showFavoriteDrawingBar && favoriteTools.length > 0 &&
+        createPortal(
+          <FavoriteDrawingBar
+            tools={favoriteTools}
+            activeTool={activeDrawingTool}
+            onSelect={(name) => selectTool(name, true)}
+          />,
+          document.body,
+        )}
     </aside>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Floating toolbar of starred drawing tools
+// ---------------------------------------------------------------------------
+
+type FavBarPos = { x: number; y: number };
+const FAV_BAR_POS_KEY = 'antitrade.favoriteDrawingBarPos';
+const FAV_BAR_EDGE = 4;
+
+function loadFavBarPos(): FavBarPos | null {
+  try {
+    const raw = window.localStorage.getItem(FAV_BAR_POS_KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as { x?: unknown; y?: unknown };
+    return typeof v.x === 'number' && typeof v.y === 'number' ? { x: v.x, y: v.y } : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveFavBarPos(pos: FavBarPos | null): void {
+  try {
+    if (pos) window.localStorage.setItem(FAV_BAR_POS_KEY, JSON.stringify(pos));
+    else window.localStorage.removeItem(FAV_BAR_POS_KEY);
+  } catch {
+    // Storage unavailable: the position just won't persist.
+  }
+}
+
+/** Default spot: top centre of the chart area, below where the selection bar sits. */
+function defaultFavBarPos(bar: HTMLElement): FavBarPos {
+  const grid = document.querySelector('.chart-grid')?.getBoundingClientRect();
+  if (!grid) return { x: 80, y: 120 };
+  return { x: grid.left + (grid.width - bar.offsetWidth) / 2, y: grid.top + 52 };
+}
+
+function clampFavBarPos(pos: FavBarPos, bar: HTMLElement): FavBarPos {
+  const maxX = Math.max(FAV_BAR_EDGE, window.innerWidth - bar.offsetWidth - FAV_BAR_EDGE);
+  const maxY = Math.max(FAV_BAR_EDGE, window.innerHeight - bar.offsetHeight - FAV_BAR_EDGE);
+  return {
+    x: Math.round(Math.min(Math.max(pos.x, FAV_BAR_EDGE), maxX)),
+    y: Math.round(Math.min(Math.max(pos.y, FAV_BAR_EDGE), maxY)),
+  };
+}
+
+const FavoriteDrawingBar: React.FC<{
+  tools: ToolItem[];
+  activeTool: string | null;
+  onSelect: (toolName: string) => void;
+}> = ({ tools, activeTool, onSelect }) => {
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const [savedPos, setSavedPos] = useState<FavBarPos | null>(loadFavBarPos);
+  const [pos, setPos] = useState<FavBarPos | null>(null);
+
+  // Resolve the default / saved spot once the bar has a size, and keep it on
+  // screen when the bar grows or the window shrinks.
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    const place = () => setPos(clampFavBarPos(savedPos ?? defaultFavBarPos(bar), bar));
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [savedPos, tools.length]);
+
+  const onGripPointerDown = (e: React.PointerEvent<HTMLSpanElement>) => {
+    const bar = barRef.current;
+    if (!bar || e.button !== 0) return;
+    e.preventDefault();
+    const br = bar.getBoundingClientRect();
+    const dx = e.clientX - br.left;
+    const dy = e.clientY - br.top;
+    let last: FavBarPos = { x: br.left, y: br.top };
+    const onMove = (ev: PointerEvent) => {
+      last = clampFavBarPos({ x: ev.clientX - dx, y: ev.clientY - dy }, bar);
+      setPos(last);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      saveFavBarPos(last);
+      setSavedPos(last);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const resetPos = () => {
+    saveFavBarPos(null);
+    setSavedPos(null);
+  };
+
+  return (
+    <div
+      ref={barRef}
+      className="fav-drawing-bar"
+      style={pos ? { left: pos.x, top: pos.y } : { visibility: 'hidden' }}
+    >
+      <span className="fav-drawing-grip" onPointerDown={onGripPointerDown} onDoubleClick={resetPos}>
+        <GripVertical size={14} />
+      </span>
+      {tools.map((tool) => (
+        <button
+          key={tool.name}
+          type="button"
+          className={`fav-drawing-btn ${activeTool === tool.name ? 'active' : ''}`}
+          aria-label={tool.label}
+          onClick={() => onSelect(tool.name)}
+        >
+          {tool.renderIcon(22)}
+        </button>
+      ))}
+    </div>
   );
 };
