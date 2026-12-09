@@ -28,7 +28,6 @@ import {
   DisjointChannelIcon,
   DoubleCurveShapeIcon,
   EllipseShapeIcon,
-  FavoriteToolsIcon,
   ElliottCorrectionIcon,
   ElliottDoubleComboIcon,
   ElliottImpulseIcon,
@@ -729,9 +728,7 @@ export const LeftDrawingBar: React.FC = () => {
     toggleDrawingsVisible,
     dispatchDrawingCommand,
     favoriteDrawingTools,
-    showFavoriteDrawingBar,
     toggleFavoriteDrawingTool,
-    toggleFavoriteDrawingBar,
   } = useAppStore(
     useShallow((s) => ({
       slots: s.slots,
@@ -750,9 +747,7 @@ export const LeftDrawingBar: React.FC = () => {
       toggleDrawingsVisible: s.toggleDrawingsVisible,
       dispatchDrawingCommand: s.dispatchDrawingCommand,
       favoriteDrawingTools: s.settings.favoriteDrawingTools,
-      showFavoriteDrawingBar: s.settings.showFavoriteDrawingBar !== false,
       toggleFavoriteDrawingTool: s.toggleFavoriteDrawingTool,
-      toggleFavoriteDrawingBar: s.toggleFavoriteDrawingBar,
     })),
   );
 
@@ -1000,21 +995,6 @@ export const LeftDrawingBar: React.FC = () => {
       {renderGroupSlot('annotations')}
       {renderDirectSlot(MEASURE_TOOL)}
 
-      {favoriteTools.length > 0 && (
-        <div className="rail-slot">
-          <button
-            className={`rail-btn ${showFavoriteDrawingBar ? 'active' : ''}`}
-            onClick={() => {
-              setOpenFlyout(null);
-              toggleFavoriteDrawingBar();
-            }}
-            aria-label={showFavoriteDrawingBar ? '隐藏收藏工具栏' : '显示收藏工具栏'}
-            aria-pressed={showFavoriteDrawingBar}
-          >
-            <FavoriteToolsIcon size={24} />
-          </button>
-        </div>
-      )}
 
       <div className="rail-sep" />
 
@@ -1146,7 +1126,7 @@ export const LeftDrawingBar: React.FC = () => {
         </button>
       </div>
 
-      {showFavoriteDrawingBar && favoriteTools.length > 0 &&
+      {favoriteTools.length > 0 &&
         createPortal(
           <FavoriteDrawingBar
             tools={favoriteTools}
@@ -1194,12 +1174,21 @@ function defaultFavBarPos(bar: HTMLElement): FavBarPos {
   return { x: grid.left + (grid.width - bar.offsetWidth) / 2, y: grid.top + 52 };
 }
 
+/** Keep the bar inside the chart area, so the toolbar and side panels never cover it. */
 function clampFavBarPos(pos: FavBarPos, bar: HTMLElement): FavBarPos {
-  const maxX = Math.max(FAV_BAR_EDGE, window.innerWidth - bar.offsetWidth - FAV_BAR_EDGE);
-  const maxY = Math.max(FAV_BAR_EDGE, window.innerHeight - bar.offsetHeight - FAV_BAR_EDGE);
+  const area = document.querySelector('.chart-grid')?.getBoundingClientRect() ?? {
+    left: 0,
+    top: 0,
+    right: window.innerWidth,
+    bottom: window.innerHeight,
+  };
+  const minX = area.left + FAV_BAR_EDGE;
+  const minY = area.top + FAV_BAR_EDGE;
+  const maxX = Math.max(minX, area.right - bar.offsetWidth - FAV_BAR_EDGE);
+  const maxY = Math.max(minY, area.bottom - bar.offsetHeight - FAV_BAR_EDGE);
   return {
-    x: Math.round(Math.min(Math.max(pos.x, FAV_BAR_EDGE), maxX)),
-    y: Math.round(Math.min(Math.max(pos.y, FAV_BAR_EDGE), maxY)),
+    x: Math.round(Math.min(Math.max(pos.x, minX), maxX)),
+    y: Math.round(Math.min(Math.max(pos.y, minY), maxY)),
   };
 }
 
@@ -1213,14 +1202,20 @@ const FavoriteDrawingBar: React.FC<{
   const [pos, setPos] = useState<FavBarPos | null>(null);
 
   // Resolve the default / saved spot once the bar has a size, and keep it on
-  // screen when the bar grows or the window shrinks.
+  // chart area when the bar grows or the chart area resizes (window, side panels).
   useLayoutEffect(() => {
     const bar = barRef.current;
     if (!bar) return;
     const place = () => setPos(clampFavBarPos(savedPos ?? defaultFavBarPos(bar), bar));
     place();
+    const grid = document.querySelector('.chart-grid');
+    const ro = new ResizeObserver(place);
+    if (grid) ro.observe(grid);
     window.addEventListener('resize', place);
-    return () => window.removeEventListener('resize', place);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', place);
+    };
   }, [savedPos, tools.length]);
 
   const onGripPointerDown = (e: React.PointerEvent<HTMLSpanElement>) => {

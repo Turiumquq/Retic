@@ -252,7 +252,6 @@ interface AppStore extends PersistedState {
   addCustomIndicator: (slotId: string, scriptId: string) => void;
   toggleFavoriteIndicator: (favKey: string) => void;
   toggleFavoriteDrawingTool: (toolName: string) => void;
-  toggleFavoriteDrawingBar: () => void;
   removeIndicator: (slotId: string, instanceId: string) => void;
   toggleIndicatorVisibility: (slotId: string, instanceId: string) => void;
   updateIndicatorParams: (
@@ -599,9 +598,9 @@ function mergeSettings(raw?: Partial<AppSettings>): AppSettings {
           ),
         )
       : [],
-    showFavoriteDrawingBar: raw?.showFavoriteDrawingBar !== false,
   };
   delete (merged as unknown as Record<string, unknown>).fontPreset;
+  delete (merged as unknown as Record<string, unknown>).showFavoriteDrawingBar;
   delete (merged as unknown as Record<string, unknown>).syncIndicatorsAcrossCharts;
   return merged;
 }
@@ -1344,23 +1343,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
         settings: {
           ...state.settings,
           favoriteDrawingTools: exists ? cur.filter((k) => k !== toolName) : [...cur, toolName],
-          // Starring a tool brings the favorites bar back if it was hidden.
-          showFavoriteDrawingBar: exists ? state.settings.showFavoriteDrawingBar : true,
         },
       };
     });
     schedulePersist(get);
   },
 
-  toggleFavoriteDrawingBar: () => {
-    set((state) => ({
-      settings: {
-        ...state.settings,
-        showFavoriteDrawingBar: state.settings.showFavoriteDrawingBar === false,
-      },
-    }));
-    schedulePersist(get);
-  },
 
   removeIndicator: (slotId, instanceId) => {
     set((state) =>

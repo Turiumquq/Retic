@@ -306,8 +306,6 @@ export interface AppSettings {
   favoriteIndicators?: string[];
   /** Starred drawing tool names, in the order they were starred. */
   favoriteDrawingTools?: string[];
-  /** Floating toolbar of starred drawing tools. */
-  showFavoriteDrawingBar?: boolean;
 }
 
 export interface ChartSlotState {

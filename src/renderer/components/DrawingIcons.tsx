@@ -324,18 +324,6 @@ export const ClearDrawingsIcon: React.FC<DrawingIconProps> = ({ size = 24, class
   </PixelGridIcon>
 );
 
-/** 收藏工具栏（显示 / 隐藏） */
-export const FavoriteToolsIcon: React.FC<DrawingIconProps> = ({ size = 24, className }) => (
-  <PixelGridIcon size={size} className={className}>
-    <path
-      d="M12 3.8l2.5 5.1 5.6.8-4.05 3.95.95 5.6L12 16.6l-5 2.65.95-5.6L3.9 9.7l5.6-.8z"
-      fill="currentColor"
-      fillOpacity="0.1"
-      strokeLinejoin="round"
-    />
-  </PixelGridIcon>
-);
-
 /** 分组工具栏右侧小展开三角 */
 export const FlyoutArrowIcon: React.FC<{ size?: number; className?: string }> = ({
   size = 8,
