@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, X } from 'lucide-react';
+import { Plus, Trash2, X } from 'lucide-react';
 import type {
   IndicatorLineStyleConfig,
   IndicatorTimeframeRange,
@@ -34,7 +34,9 @@ import { executeScript, type ScriptInputDef } from '../engine/scriptEngine.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore.js';
 import { ColorPickerButton } from './ColorPickerButton.js';
-import { useBackdropDismiss } from '../utils/useDismiss.js';
+import { useBackdropDismiss, useModalEscape } from '../utils/useDismiss.js';
+import { CheckBox } from './CheckBox.js';
+import { LineStyleSelect, LineWidthSelect } from './LineStrokeSelect.js';
 import { SelectBox } from './SelectBox.js';
 
 interface ParamField {
@@ -61,7 +63,6 @@ interface InitialSnapshot {
   volumeDisplayMode?: VolumeDisplayMode;
 }
 
-const WIDTH_OPTIONS = [1, 1.5, 2, 3];
 
 const FUND_PERIOD_OPTIONS = (['FQ', 'FY', 'YTD'] as FundamentalPeriodMode[]).map((value) => ({
   value,
@@ -73,21 +74,6 @@ const FUND_DISPLAY_OPTIONS: Array<{ value: FundamentalDisplayStyle; label: strin
   { value: 'bar', label: '柱状' },
   { value: 'line', label: '折线' },
 ];
-
-const StrokeGlyph: React.FC<{ width: number; dashed?: boolean }> = ({ width, dashed }) => (
-  <svg width="18" height="12" viewBox="0 0 18 12" aria-hidden="true">
-    <line
-      x1="2"
-      y1="6"
-      x2="16"
-      y2="6"
-      stroke="currentColor"
-      strokeWidth={width}
-      strokeLinecap="round"
-      strokeDasharray={dashed ? '3 3' : undefined}
-    />
-  </svg>
-);
 
 type VisibilityMap = Record<TimeframeUnit, IndicatorTimeframeRange>;
 
@@ -383,18 +369,8 @@ export const IndicatorParamsModal: React.FC = () => {
     setEditingIndicator(null);
   };
 
-  // Esc inside modal restores initial snapshot and closes cleanly
-  useEffect(() => {
-    if (!editingIndicator) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        handleCancel();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [editingIndicator]);
+  // Esc restores the initial snapshot and closes, after any open picker inside has closed.
+  useModalEscape(Boolean(editingIndicator), handleCancel);
 
   if (!editingIndicator || !slot || !indicator) return null;
 
@@ -643,53 +619,19 @@ export const IndicatorParamsModal: React.FC = () => {
     presetPeriods.length === periods.length &&
     presetPeriods.every((v, i) => v === periods[i]);
 
-  const nearestWidth = (w: number) =>
-    WIDTH_OPTIONS.reduce((best, opt) =>
-      Math.abs(opt - w) < Math.abs(best - w) ? opt : best,
-    );
-
-  const renderStrokeControls = (idx: number, ls: IndicatorLineStyleConfig, rowColor: string) => {
-    const activeW = nearestWidth(ls.size);
-    return (
-      <>
-        <ColorPickerButton
-          value={rowColor}
-          onChange={(hex) => handleLineStylePatch(idx, { color: hex })}
-        />
-        <div className="dm-seg">
-          {WIDTH_OPTIONS.map((w) => (
-            <button
-              key={w}
-              type="button"
-              className={`dm-seg-btn ${activeW === w ? 'active' : ''}`}
-              aria-label={`线宽 ${w}px`}
-              onClick={() => handleLineStylePatch(idx, { size: w })}
-            >
-              <StrokeGlyph width={w} />
-            </button>
-          ))}
-        </div>
-        <div className="dm-seg">
-          <button
-            type="button"
-            className={`dm-seg-btn ${ls.style !== 'dashed' ? 'active' : ''}`}
-            aria-label="实线"
-            onClick={() => handleLineStylePatch(idx, { style: 'solid' })}
-          >
-            <StrokeGlyph width={1.5} />
-          </button>
-          <button
-            type="button"
-            className={`dm-seg-btn ${ls.style === 'dashed' ? 'active' : ''}`}
-            aria-label="虚线"
-            onClick={() => handleLineStylePatch(idx, { style: 'dashed' })}
-          >
-            <StrokeGlyph width={1.5} dashed />
-          </button>
-        </div>
-      </>
-    );
-  };
+  const renderStrokeControls = (idx: number, ls: IndicatorLineStyleConfig, rowColor: string) => (
+    <>
+      <ColorPickerButton
+        value={rowColor}
+        onChange={(hex) => handleLineStylePatch(idx, { color: hex })}
+      />
+      <LineWidthSelect value={ls.size} onChange={(w) => handleLineStylePatch(idx, { size: w })} />
+      <LineStyleSelect
+        value={ls.style === 'dashed' ? 'dashed' : 'solid'}
+        onChange={(style) => handleLineStylePatch(idx, { style })}
+      />
+    </>
+  );
 
   const mainPanel = (
     <div className="ind-modal-section">
@@ -698,7 +640,7 @@ export const IndicatorParamsModal: React.FC = () => {
           <div className="ind-param-row">
             <label className="ind-param-label">显示位置</label>
             <SelectBox<VolumeDisplayMode>
-              className="ind-param-select"
+              fit
               options={VOLUME_DISPLAY_OPTIONS}
               value={volumeDisplayMode ?? 'sub'}
               onChange={(next) => updateSettings({ volumeDisplayMode: next })}
@@ -718,7 +660,7 @@ export const IndicatorParamsModal: React.FC = () => {
               <div className="ind-param-row">
                 <label className="ind-param-label">报告口径</label>
                 <SelectBox
-                  className="ind-param-select"
+                  fit
                   options={FUND_PERIOD_OPTIONS}
                   value={fundPeriodMode}
                   onChange={handleFundPeriodModeChange}
@@ -730,7 +672,7 @@ export const IndicatorParamsModal: React.FC = () => {
               <div className="ind-param-row">
                 <label className="ind-param-label">展示样式</label>
                 <SelectBox
-                  className="ind-param-select"
+                  fit
                   options={FUND_DISPLAY_OPTIONS}
                   value={fundDisplayStyle}
                   onChange={handleFundDisplayStyleChange}
@@ -772,8 +714,8 @@ export const IndicatorParamsModal: React.FC = () => {
                 <button
                   key={preset.label}
                   type="button"
-                  className={`pill-btn ${presetsMatch(preset.periods) ? 'active' : ''}`}
-                  style={{ padding: '2px 8px', fontSize: 'var(--ui-font-xs)' }}
+                  className={`pill-btn ind-preset-btn ${presetsMatch(preset.periods) ? 'active' : ''}`}
+                  aria-pressed={presetsMatch(preset.periods)}
                   onClick={() => handleApplyPreset(preset.periods)}
                 >
                   {preset.label}
@@ -804,23 +746,22 @@ export const IndicatorParamsModal: React.FC = () => {
                       className="mono ind-period-input"
                       value={periodStrs[idx] ?? String(periodVal)}
                       onChange={(e) => handlePeriodChange(idx, e.target.value)}
+                      onBlur={() =>
+                        setPeriodStrs((prev) => prev.map((v, i) => (i === idx ? String(periodVal) : v)))
+                      }
+                      aria-label={`周期 ${idx + 1}`}
                     />
 
                     {renderStrokeControls(idx, ls, rowColor)}
 
                     <button
                       type="button"
-                      className="fib-level-del"
+                      className="row-del-btn"
                       onClick={() => handleRemovePeriod(idx)}
                       disabled={periods.length <= minPeriods}
-                      aria-label="移除"
-                      data-tip={
-                        periods.length <= minPeriods
-                          ? `至少保留 ${minPeriods} 条线`
-                          : undefined
-                      }
+                      aria-label="删除周期"
                     >
-                      <X size={13} />
+                      <Trash2 size={13} />
                     </button>
                   </div>
                 );
@@ -829,13 +770,7 @@ export const IndicatorParamsModal: React.FC = () => {
           )}
 
           <div>
-            <button
-              type="button"
-              className="pill-btn"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-              onClick={handleAddPeriod}
-              aria-label="添加周期"
-            >
+            <button type="button" className="dm-icon-btn" onClick={handleAddPeriod} aria-label="添加周期">
               <Plus size={14} />
             </button>
           </div>
@@ -856,7 +791,14 @@ export const IndicatorParamsModal: React.FC = () => {
                     max={f.max}
                     step={f.step ?? 1}
                     className="mono ind-param-input"
+                    aria-label={f.label}
                     onChange={(e) => handleFixedParamChange(f, e.target.value)}
+                    onBlur={() =>
+                      setParamStrs((prev) => ({
+                        ...prev,
+                        [f.key]: String(paramDraft[f.key] ?? f.defaultValue),
+                      }))
+                    }
                   />
                 </div>
               ))}
@@ -899,8 +841,8 @@ export const IndicatorParamsModal: React.FC = () => {
           <button
             key={preset.key}
             type="button"
-            className={`pill-btn ${visibilityMatchesPreset(visibility, preset.units) ? 'active' : ''}`}
-            style={{ padding: '2px 9px', fontSize: 'var(--ui-font-xs)' }}
+            className={`pill-btn ind-preset-btn ${visibilityMatchesPreset(visibility, preset.units) ? 'active' : ''}`}
+            aria-pressed={visibilityMatchesPreset(visibility, preset.units)}
             onClick={() => handleApplyVisibilityPreset(preset.units)}
           >
             {preset.label}
@@ -918,14 +860,13 @@ export const IndicatorParamsModal: React.FC = () => {
               key={unit}
               className={`ind-vis-row ${rule.enabled ? '' : 'is-disabled'}`}
             >
-              <label className="ind-vis-check">
-                <input
-                  type="checkbox"
-                  checked={rule.enabled}
-                  onChange={(e) => handleVisibilityToggle(unit, e.target.checked)}
-                />
-                <span>{limits.label}</span>
-              </label>
+              <CheckBox
+                compact
+                checked={rule.enabled}
+                onChange={(enabled) => handleVisibilityToggle(unit, enabled)}
+              >
+                {limits.label}
+              </CheckBox>
 
               <div className="ind-vis-range">
                 <input
@@ -968,38 +909,49 @@ export const IndicatorParamsModal: React.FC = () => {
     >
       <div
         className="modal-card drawing-modal ind-params-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ind-modal-title"
         style={{ width: isVariable ? 476 : 412, maxWidth: '94vw' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <span>指标设置 — {indicator.title}</span>
+          <span id="ind-modal-title">指标设置 — {indicator.title}</span>
           <button type="button" className="tb-btn" onClick={handleCancel} aria-label="关闭">
             <X size={16} />
           </button>
         </div>
 
-        <div className="drawing-modal-tabs">
-          <button
-            type="button"
-            className={`drawing-modal-tab ${activeTab === 'main' ? 'active' : ''}`}
-            onClick={() => setActiveTab('main')}
-          >
-            参数与样式
-          </button>
-          <button
-            type="button"
-            className={`drawing-modal-tab ${activeTab === 'visibility' ? 'active' : ''}`}
-            onClick={() => setActiveTab('visibility')}
-          >
-            显示周期
-          </button>
+        <div className="drawing-modal-tabs" role="tablist">
+          {(
+            [
+              { key: 'main', label: '参数与样式' },
+              { key: 'visibility', label: '显示周期' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === t.key}
+              className={`drawing-modal-tab ${activeTab === t.key ? 'active' : ''}`}
+              onClick={() => setActiveTab(t.key)}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
 
+        {/* Both panels share one grid cell; the hidden one is inert (no focus, no reader). */}
         <div className="modal-body dm-body">
-          <div className={`dm-panel ${activeTab === 'main' ? '' : 'is-hidden'}`} aria-hidden={activeTab !== 'main'}>
+          <div role="tabpanel" className={`dm-panel ${activeTab === 'main' ? '' : 'is-hidden'}`} inert={activeTab !== 'main'}>
             {mainPanel}
           </div>
-          <div className={`dm-panel ${activeTab === 'visibility' ? '' : 'is-hidden'}`} aria-hidden={activeTab !== 'visibility'}>
+          <div
+            role="tabpanel"
+            className={`dm-panel ${activeTab === 'visibility' ? '' : 'is-hidden'}`}
+            inert={activeTab !== 'visibility'}
+          >
             {visibilityPanel}
           </div>
         </div>
@@ -1012,12 +964,12 @@ export const IndicatorParamsModal: React.FC = () => {
           >
             恢复默认
           </button>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div className="modal-footer-actions">
             <button type="button" className="pill-btn" onClick={handleCancel}>
               取消
             </button>
             <button type="button" className="tb-btn tb-btn-primary" onClick={handleConfirm}>
-              确认应用
+              确定
             </button>
           </div>
         </div>

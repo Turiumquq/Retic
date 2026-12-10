@@ -1,14 +1,17 @@
-import { registerOverlay, utils, type OverlayFigure } from 'klinecharts';
+import { utils, type OverlayFigure } from 'klinecharts';
+import { registerOverlay } from './registerDrawingOverlay.js';
 import { formatVolumeCompact } from '../../utils/chartFormat.js';
-import { normalizeDrawingConfig } from '../drawingConfig.js';
+import { fillAlpha, normalizeDrawingConfig } from '../drawingConfig.js';
 import {
   computeAnchoredVwap,
   computeArrowHeadPoints,
   computePositionMetrics,
+  computePositionSize,
   computeTrendAngleDeg,
   computeVolumeProfile,
   constrainPositionPoints,
   formatCompactDuration,
+  formatPositionQty,
   generateGhostCandles,
   hexToRgba,
   resolvePointDataIndex,
@@ -21,16 +24,92 @@ import {
  * [entry, target, stop, right edge]. Drawings saved before that have 3 points
  * [entry, target + right edge, stop] and still render the old way.
  */
+const POSITION_HANDLE_KEY = 'position_handle_';
+
+type PositionPoint = { timestamp?: number; dataIndex?: number; value?: number };
+
+/** klinecharts keeps the points from before a drag here; not part of its typings. */
+function pointsBeforeDrag(overlay: unknown): PositionPoint[] | null {
+  const prev = (overlay as { _prevPressedPoints?: PositionPoint[] })._prevPressedPoints;
+  return Array.isArray(prev) ? prev : null;
+}
+
+/** Whether klinecharts would show this overlay's handles: hovered or selected. */
+function handlesActive(chart: unknown, overlayId: string): boolean {
+  const store = (chart as {
+    getChartStore?: () => {
+      getHoverOverlayInfo: () => { overlay: { id: string } | null; figureType: string };
+      getClickOverlayInfo: () => { overlay: { id: string } | null; figureType: string };
+    };
+  }).getChartStore?.();
+  if (!store) return true;
+  const hit = (info: { overlay: { id: string } | null; figureType: string }) =>
+    info.overlay?.id === overlayId && info.figureType !== 'none';
+  return hit(store.getHoverOverlayInfo()) || hit(store.getClickOverlayInfo());
+}
+
 function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
   const isLong = name === 'longPosition';
   registerOverlay({
     name,
     totalStep: 2,
-    needDefaultPointFigure: true,
+    // Handles on two corners and the entry line's ends (drawn below), which
+    // aren't where the points are, so the default ones are off.
+    needDefaultPointFigure: false,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
     performEventPressedMove: ({ points, performPointIndex }) => {
       constrainPositionPoints(points, performPointIndex);
+    },
+    // Handles are ordinary figures, so klinecharts moves the whole box by the
+    // drag. Keep only what the dragged handle owns: the top-left corner sets the
+    // left edge and the upper level, the bottom-right one the right edge and the
+    // lower level. Levels can't cross the entry.
+    onPressedMoving: ({ overlay, figure }) => {
+      const key = figure?.key ?? '';
+      if (!key.startsWith(POSITION_HANDLE_KEY)) return;
+      const prev = pointsBeforeDrag(overlay);
+      const moved = overlay.points as PositionPoint[];
+      if (!prev || prev.length !== moved.length) return;
+      const next = prev.map((p) => ({ ...p }));
+      const which = key.slice(POSITION_HANDLE_KEY.length);
+      const setTime = (i: number) => {
+        next[i].timestamp = moved[i].timestamp;
+        next[i].dataIndex = moved[i].dataIndex;
+      };
+      if (which === 'tl' || which === 'br') {
+        const entry = prev[0].value ?? 0;
+        const upper = (prev[1].value ?? 0) >= (prev[2].value ?? 0) ? 1 : 2;
+        const level = which === 'tl' ? upper : 3 - upper;
+        const v = moved[level].value ?? entry;
+        next[level].value = which === 'tl' ? Math.max(entry, v) : Math.min(entry, v);
+        if (which === 'tl') {
+          setTime(0);
+        } else {
+          setTime(3);
+          constrainPositionPoints(next, 3);
+        }
+      } else if (which === 'el' || which === 'er') {
+        // Entry-line ends: the entry price (kept between stop and target) and
+        // that side's edge.
+        const lo = Math.min(prev[1].value ?? 0, prev[2].value ?? 0);
+        const hi = Math.max(prev[1].value ?? 0, prev[2].value ?? 0);
+        const v = Math.max(lo, Math.min(hi, moved[0].value ?? prev[0].value ?? 0));
+        next[0].value = v;
+        next[3].value = v;
+        if (which === 'el') {
+          setTime(0);
+        } else {
+          setTime(3);
+          constrainPositionPoints(next, 3);
+        }
+      } else {
+        // Older 3-point drawings: each handle moves its own point.
+        const i = Number(which);
+        if (!next[i]) return;
+        next[i] = { ...moved[i] };
+      }
+      (overlay as { points: PositionPoint[] }).points = next;
     },
     createPointFigures: ({ chart, coordinates, overlay, xAxis, yAxis }) => {
       if (coordinates.length < 2) return [];
@@ -48,7 +127,7 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
 
       const defaultColor = isLong ? '#12b886' : '#f23645';
       const cfg = normalizeDrawingConfig(name, overlay.extendData, defaultColor);
-      const fillOpacity = cfg.fillOpacity ?? 0.18;
+      const fillOpacity = fillAlpha(cfg) ?? 0.18;
       const precision = chart.getSymbol()?.pricePrecision ?? 2;
 
       const leftX = boxed ? c0.x : Math.min(c0.x, c1.x, c2.x);
@@ -69,16 +148,6 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
         targetVal,
         stopVal,
       );
-
-      const dataList = chart.getDataList();
-      const idx0 = resolvePointDataIndex(overlay.points[0], c0, xAxis, dataList);
-      const idxEnd = resolvePointDataIndex(
-        overlay.points[boxed ? 3 : 1],
-        { x: rightX, y: entryY },
-        xAxis,
-        dataList,
-      );
-      const barCount = Math.max(1, Math.abs(idxEnd - idx0));
 
       const figures: OverlayFigure[] = [];
 
@@ -123,9 +192,35 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
       });
 
       const midX = leftX + width / 2;
-      const targetText = `止盈 ${targetVal.toFixed(precision)} (${metrics.profitPct >= 0 ? '+' : ''}${metrics.profitPct.toFixed(2)}%)`;
-      const stopText = `止损 ${stopVal.toFixed(precision)} (${metrics.riskPct >= 0 ? '-' : '+'}${Math.abs(metrics.riskPct).toFixed(2)}%)`;
-      const rrText = `${isLong ? '多头' : '空头'} · 盈亏比 ${metrics.rr.toFixed(2)} · ${barCount}根${cfg.text ? ` · ${cfg.text}` : ''}`;
+      const size = computePositionSize({
+        account: cfg.posAccount ?? 0,
+        risk: cfg.posRisk ?? 0,
+        riskUnit: cfg.posRiskUnit ?? 'percent',
+        leverage: cfg.posLeverage ?? 1,
+        entry: entryVal,
+        target: targetVal,
+        stop: stopVal,
+      });
+      const money = (v: number) =>
+        v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const targetText = `止盈 ${targetVal.toFixed(precision)} (${metrics.profitPct >= 0 ? '+' : ''}${metrics.profitPct.toFixed(2)}%) · ${metrics.profitDiff >= 0 ? '+' : '-'}${money(size.profitAmount)}`;
+      const stopText = `止损 ${stopVal.toFixed(precision)} (${metrics.riskPct >= 0 ? '-' : '+'}${Math.abs(metrics.riskPct).toFixed(2)}%) · ${metrics.riskDiff >= 0 ? '-' : '+'}${money(size.lossAmount)}`;
+      const infoLines = [
+        `${isLong ? '多头' : '空头'} · 数量 ${formatPositionQty(size.qty)}`,
+        `盈亏比 ${metrics.rr.toFixed(2)}${cfg.text ? ` · ${cfg.text}` : ''}`,
+      ];
+
+      const labelStyles = (bg: string) => ({
+        style: 'fill' as const,
+        color: '#ffffff',
+        backgroundColor: hexToRgba(bg, 0.9),
+        borderRadius: 4,
+        size: 11,
+        paddingLeft: 6,
+        paddingRight: 6,
+        paddingTop: 2,
+        paddingBottom: 2,
+      });
 
       figures.push(
         {
@@ -138,17 +233,7 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
             align: 'center',
             baseline: targetY <= entryY ? 'bottom' : 'top',
           },
-          styles: {
-            style: 'fill',
-            color: '#ffffff',
-            backgroundColor: hexToRgba(profitColor, 0.9),
-            borderRadius: 4,
-            size: 10.5,
-            paddingLeft: 6,
-            paddingRight: 6,
-            paddingTop: 2,
-            paddingBottom: 2,
-          },
+          styles: labelStyles(profitColor),
         },
         {
           type: 'text',
@@ -160,43 +245,87 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
             align: 'center',
             baseline: stopY >= entryY ? 'top' : 'bottom',
           },
-          styles: {
-            style: 'fill',
-            color: '#ffffff',
-            backgroundColor: hexToRgba(lossColor, 0.9),
-            borderRadius: 4,
-            size: 10.5,
-            paddingLeft: 6,
-            paddingRight: 6,
-            paddingTop: 2,
-            paddingBottom: 2,
-          },
+          styles: labelStyles(lossColor),
         },
-        {
+      );
+
+      // Two-line card inside the profit zone, just off the entry line, so the
+      // entry line and the candles on it stay visible.
+      const family = chart.getStyles()?.overlay?.text?.family || 'sans-serif';
+      const lineHeight = 15;
+      const padX = 6;
+      const padY = 3;
+      const cardW =
+        Math.ceil(Math.max(...infoLines.map((t) => utils.calcTextWidth(t, 11, '500', family)))) + padX * 2;
+      const cardH = infoLines.length * lineHeight + padY * 2;
+      const gap = 4;
+      const cardX = midX - cardW / 2;
+      const cardY = targetY <= entryY ? entryY - gap - cardH : entryY + gap;
+      figures.push({
+        type: 'rect',
+        ignoreEvent: true,
+        attrs: { x: cardX, y: cardY, width: cardW, height: cardH },
+        // The side's own color: green for long, red for short.
+        styles: { style: 'fill', color: hexToRgba(isLong ? profitColor : lossColor, 0.9), borderRadius: 4 },
+      });
+      infoLines.forEach((text, i) => {
+        figures.push({
           type: 'text',
           ignoreEvent: true,
           attrs: {
             x: midX,
-            y: entryY,
-            text: rrText,
+            y: cardY + padY + i * lineHeight + lineHeight / 2,
+            text,
             align: 'center',
             baseline: 'middle',
           },
           styles: {
             style: 'fill',
             color: '#ffffff',
-            backgroundColor: hexToRgba('#18181b', 0.88),
-            borderColor: hexToRgba('#787b86', 0.6),
-            borderSize: 1,
-            borderRadius: 4,
-            size: 10.5,
-            paddingLeft: 6,
-            paddingRight: 6,
-            paddingTop: 2,
-            paddingBottom: 2,
+            backgroundColor: 'transparent',
+            size: 11,
+            weight: '500',
+            family,
+            paddingLeft: 0,
+            paddingRight: 0,
+            paddingTop: 0,
+            paddingBottom: 0,
           },
-        },
-      );
+        });
+      });
+
+      const drawing = (overlay as { isDrawing?: () => boolean }).isDrawing?.() ?? false;
+      if (!drawing && handlesActive(chart, overlay.id)) {
+        const point = chart.getStyles().overlay.point;
+        const topY = Math.min(targetY, stopY);
+        const bottomY = Math.max(targetY, stopY);
+        // Boxes: top-left and bottom-right corners plus both ends of the entry line.
+        // Older 3-point drawings: every point.
+        const handles: Array<{ id: string; x: number; y: number }> = boxed
+          ? [
+              { id: 'tl', x: leftX, y: topY },
+              { id: 'br', x: rightX, y: bottomY },
+              { id: 'el', x: leftX, y: entryY },
+              { id: 'er', x: rightX, y: entryY },
+            ]
+          : coordinates.map((c, i) => ({ id: String(i), x: c.x, y: c.y }));
+        for (const h of handles) {
+          figures.push(
+            {
+              key: `${POSITION_HANDLE_KEY}${h.id}`,
+              type: 'circle',
+              attrs: { x: h.x, y: h.y, r: point.radius + point.borderSize },
+              styles: { style: 'fill', color: point.borderColor },
+            },
+            {
+              type: 'circle',
+              ignoreEvent: true,
+              attrs: { x: h.x, y: h.y, r: point.radius },
+              styles: { style: 'fill', color: point.color },
+            },
+          );
+        }
+      }
 
       return figures;
     },
@@ -226,7 +355,7 @@ export function registerPredictionOverlays(): void {
       const defaultColor = isUp ? '#12b886' : '#f23645';
       const cfg = normalizeDrawingConfig('forecast', overlay.extendData, defaultColor);
       const accent = cfg.color || defaultColor;
-      const fillOpacity = cfg.fillOpacity ?? 0.14;
+      const fillOpacity = fillAlpha(cfg) ?? 0.14;
       const precision = chart.getSymbol()?.pricePrecision ?? 2;
 
       const dataList = chart.getDataList();
@@ -470,7 +599,7 @@ export function registerPredictionOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.5;
       const lineStyle = cfg.lineStyle ?? 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.14;
+      const fillOpacity = fillAlpha(cfg) ?? 0.14;
 
       if (coordinates.length === 2) {
         return [
@@ -605,7 +734,7 @@ export function registerPredictionOverlays(): void {
       }
 
       const figures: OverlayFigure[] = [];
-      const fillOpacity = cfg.fillOpacity ?? 0.08;
+      const fillOpacity = fillAlpha(cfg) ?? 0.08;
       if (fillOpacity > 0 && upperCoords.length >= 2) {
         figures.push({
           type: 'polygon',
@@ -872,7 +1001,7 @@ export function registerPredictionOverlays(): void {
       const barObj = typeof barColors === 'object' && barColors !== null ? barColors : undefined;
       const accent = isUp ? barObj?.upColor || '#12b886' : barObj?.downColor || '#f23645';
       const cfg = normalizeDrawingConfig('priceRange', overlay.extendData, accent);
-      const fill = hexToRgba(accent, cfg.fillOpacity ?? 0.14);
+      const fill = hexToRgba(accent, fillAlpha(cfg) ?? 0.14);
       const precision = chart.getSymbol()?.pricePrecision ?? 2;
 
       const left = Math.min(c0.x, c1.x);
@@ -943,7 +1072,7 @@ export function registerPredictionOverlays(): void {
       const defaultColor = '#5e8bff';
       const cfg = normalizeDrawingConfig('dateRange', overlay.extendData, defaultColor);
       const accent = cfg.color || defaultColor;
-      const fill = hexToRgba(accent, cfg.fillOpacity ?? 0.14);
+      const fill = hexToRgba(accent, fillAlpha(cfg) ?? 0.14);
 
       const dataList = chart.getDataList();
       const idx0 = resolvePointDataIndex(overlay.points[0], c0, xAxis, dataList);

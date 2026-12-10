@@ -1,5 +1,6 @@
-import { registerOverlay, type OverlayFigure } from 'klinecharts';
-import { normalizeDrawingConfig } from '../drawingConfig.js';
+import type { OverlayFigure } from 'klinecharts';
+import { registerOverlay } from './registerDrawingOverlay.js';
+import { fillAlpha, normalizeDrawingConfig } from '../drawingConfig.js';
 import {
   clipLineToBounding,
   clipRayToBounding,
@@ -139,7 +140,7 @@ function registerBoundedChannelOverlay(
       }
 
       const figures: OverlayFigure[] = [];
-      const fillOpacity = cfg.fillOpacity ?? 0.13;
+      const fillOpacity = fillAlpha(cfg) ?? 0.13;
       if (fillOpacity > 0) {
         figures.push({
           type: 'polygon',
@@ -269,7 +270,7 @@ function registerPitchforkVariant(
         ) ?? lowerAnchor;
 
       const figures: OverlayFigure[] = [];
-      const fillOpacity = cfg.fillOpacity ?? 0.08;
+      const fillOpacity = fillAlpha(cfg) ?? 0.08;
       if (fillOpacity > 0) {
         figures.push({
           type: 'polygon',
@@ -293,7 +294,12 @@ function registerPitchforkVariant(
         {
           type: 'line',
           attrs: { coordinates: [origin, medEnd] },
-          styles: { style: lineStyle, dashedValue: [4, 4], color: lineColor, size: lineSize },
+          styles: {
+            style: cfg.medianStyle ?? lineStyle,
+            dashedValue: [4, 4],
+            color: cfg.medianColor || lineColor,
+            size: cfg.medianWidth ?? lineSize,
+          },
         },
         {
           type: 'line',
@@ -813,7 +819,7 @@ export function registerLineOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.5;
       const lineStyle = cfg.lineStyle ?? 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.11;
+      const fillOpacity = fillAlpha(cfg) ?? 0.11;
 
       const dataList = chart.getDataList();
       const rawIdx0 = resolvePointDataIndex(overlay.points[0], c0, xAxis, dataList);
@@ -865,12 +871,22 @@ export function registerLineOverlays(): void {
       const pMidStart = { x: xStart, y: yMidStart };
       const pMidEnd = { x: drawRightX, y: drawMidEndY };
 
+      const showUpper = cfg.showUpper !== false;
+      const showLower = cfg.showLower !== false;
       const figures: OverlayFigure[] = [];
-      if (fillOpacity > 0) {
+      // The band spans the shown lines; a hidden side falls back to the base line.
+      if (fillOpacity > 0 && (showUpper || showLower)) {
         figures.push({
           type: 'polygon',
           ignoreEvent: true,
-          attrs: { coordinates: [pUpStart, pUpEnd, pLoEnd, pLoStart] },
+          attrs: {
+            coordinates: [
+              showUpper ? pUpStart : pMidStart,
+              showUpper ? pUpEnd : pMidEnd,
+              showLower ? pLoEnd : pMidEnd,
+              showLower ? pLoStart : pMidStart,
+            ],
+          },
           styles: {
             style: 'fill',
             color: hexToRgba(lineColor, fillOpacity),
@@ -879,18 +895,20 @@ export function registerLineOverlays(): void {
         });
       }
 
-      figures.push(
-        {
+      if (showUpper) {
+        figures.push({
           type: 'line',
           attrs: { coordinates: [pUpStart, pUpEnd] },
           styles: { style: lineStyle, dashedValue: [4, 4], color: lineColor, size: lineSize },
-        },
-        {
+        });
+      }
+      if (showLower) {
+        figures.push({
           type: 'line',
           attrs: { coordinates: [pLoStart, pLoEnd] },
           styles: { style: lineStyle, dashedValue: [4, 4], color: lineColor, size: lineSize },
-        },
-      );
+        });
+      }
 
       if (cfg.showMidline !== false) {
         figures.push({
@@ -905,8 +923,12 @@ export function registerLineOverlays(): void {
         });
       }
 
-      const rLabel = `R=${reg.pearsonR.toFixed(2)}${cfg.text ? ` · ${cfg.text}` : ''}`;
-      figures.push(makeBadgeLabel(xStart + 6, Math.min(yUp2Start, yLo2Start) - 6, rLabel, hexToRgba(lineColor, 0.88), 'left'));
+      const rParts = [
+        ...(cfg.showPearson !== false ? [`R=${reg.pearsonR.toFixed(2)}`] : []),
+        ...(cfg.text ? [cfg.text] : []),
+      ];
+      const rLabel = rParts.join(' · ');
+      if (rLabel) figures.push(makeBadgeLabel(xStart + 6, Math.min(yUp2Start, yLo2Start) - 6, rLabel, hexToRgba(lineColor, 0.88), 'left'));
       return figures;
     },
   });
@@ -959,7 +981,7 @@ export function registerLineOverlays(): void {
       const pC: Point2D = { x: pB.x, y: c2.y };
 
       const figures: OverlayFigure[] = [];
-      const fillOpacity = cfg.fillOpacity ?? 0.12;
+      const fillOpacity = fillAlpha(cfg) ?? 0.12;
       if (fillOpacity > 0) {
         figures.push({
           type: 'polygon',
@@ -1056,7 +1078,7 @@ export function registerLineOverlays(): void {
       }
 
       const figures: OverlayFigure[] = [];
-      const fillOpacity = cfg.fillOpacity ?? 0.12;
+      const fillOpacity = fillAlpha(cfg) ?? 0.12;
       if (fillOpacity > 0) {
         figures.push({
           type: 'polygon',

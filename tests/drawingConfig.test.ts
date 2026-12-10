@@ -8,6 +8,8 @@ import {
   DEFAULT_FIB_EXT_LEVELS,
   DEFAULT_FIB_LEVELS,
   DRAWING_TOOL_META,
+  fibLevelColor,
+  fillAlpha,
   normalizeDrawingConfig,
   type FibLevelItem,
 } from '../src/renderer/engine/drawingConfig.js';
@@ -188,5 +190,103 @@ describe('getPointEditFields', () => {
   it('leaves older 3-point positions and other tools fully editable', () => {
     assert.deepEqual(getPointEditFields('longPosition', 3), ['both', 'both', 'both']);
     assert.deepEqual(getPointEditFields('segment', 2), ['both', 'both']);
+  });
+});
+
+describe('background on/off', () => {
+  it('defaults on and keeps the opacity while switched off', () => {
+    const on = normalizeDrawingConfig('fibonacciLine', {});
+    assert.equal(on.showFill, true);
+    assert.equal(fillAlpha(on), 0.1);
+    const off = normalizeDrawingConfig('fibonacciLine', { showFill: false, fillOpacity: 0.2 });
+    assert.equal(off.fillOpacity, 0.2);
+    assert.equal(fillAlpha(off), 0);
+  });
+
+  it('reads an old zero-opacity drawing as background off', () => {
+    const cfg = normalizeDrawingConfig('rectBox', { fillOpacity: 0 });
+    assert.equal(cfg.showFill, false);
+    assert.equal(cfg.fillOpacity, 0.13);
+  });
+
+  it('gives volume profiles no switch', () => {
+    const cfg = normalizeDrawingConfig('fixedRangeVolumeProfile', {});
+    assert.equal(cfg.showFill, undefined);
+    assert.equal(fillAlpha(cfg), 0.35);
+  });
+});
+
+describe('fib style options', () => {
+  it('fills defaults for label, trend line and log levels', () => {
+    const cfg = normalizeDrawingConfig('fibonacciLine', {});
+    assert.equal(cfg.fibLabelAlign, 'left');
+    assert.equal(cfg.fibLabelVAlign, 'top');
+    assert.equal(cfg.fibFontSize, 11);
+    assert.equal(cfg.fibTrendWidth, 1);
+    assert.equal(cfg.fibTrendStyle, 'dashed');
+    assert.equal(cfg.fibLogScale, false);
+    assert.equal(cfg.fibOneColor, undefined);
+  });
+
+  it('keeps saved values', () => {
+    const cfg = normalizeDrawingConfig('fibExtension', {
+      fibLabelAlign: 'center',
+      fibLabelVAlign: 'bottom',
+      fibFontSize: 14,
+      fibOneColor: '#123456',
+      fibTrendStyle: 'solid',
+      fibLogScale: true,
+    });
+    assert.equal(cfg.fibLabelAlign, 'center');
+    assert.equal(cfg.fibLabelVAlign, 'bottom');
+    assert.equal(cfg.fibFontSize, 14);
+    assert.equal(fibLevelColor(cfg, '#ff0000'), '#123456');
+    assert.equal(cfg.fibTrendStyle, 'solid');
+    assert.equal(cfg.fibLogScale, true);
+  });
+
+  it('spaces retracement levels by log price when asked', () => {
+    const levels: FibLevelItem[] = [
+      { value: 0, color: '#000', enabled: true },
+      { value: 0.5, color: '#000', enabled: true },
+      { value: 1, color: '#000', enabled: true },
+    ];
+    const lin = computeFibLevelPrices(100, 400, levels, false);
+    const log = computeFibLevelPrices(100, 400, levels, false, true);
+    assert.equal(lin[1].price, 250);
+    assert.ok(Math.abs(log[1].price - 200) < 1e-9);
+    assert.ok(Math.abs(log[0].price - 400) < 1e-9);
+    assert.ok(Math.abs(log[2].price - 100) < 1e-9);
+  });
+});
+
+describe('gann box, pitchfork and regression options', () => {
+  it('defaults gann box levels and labels on, not reversed', () => {
+    const cfg = normalizeDrawingConfig('gannBox', {});
+    assert.equal(cfg.gannShowPrice, true);
+    assert.equal(cfg.gannShowTime, true);
+    assert.equal(cfg.gannShowLabels, true);
+    assert.equal(cfg.gannReverse, false);
+    assert.equal(normalizeDrawingConfig('gannBox', { gannShowTime: false }).gannShowTime, false);
+  });
+
+  it('keeps a pitchfork median stroke only when set', () => {
+    assert.equal(normalizeDrawingConfig('pitchfork', {}).medianColor, undefined);
+    const cfg = normalizeDrawingConfig('schiffPitchfork', {
+      medianColor: '#ff0000',
+      medianWidth: 3,
+      medianStyle: 'dashed',
+    });
+    assert.equal(cfg.medianColor, '#ff0000');
+    assert.equal(cfg.medianWidth, 3);
+    assert.equal(cfg.medianStyle, 'dashed');
+    assert.equal(normalizeDrawingConfig('rectBox', { medianColor: '#ff0000' }).medianColor, undefined);
+  });
+
+  it('defaults regression rails and Pearson R on', () => {
+    const cfg = normalizeDrawingConfig('regressionTrend', { showLower: false });
+    assert.equal(cfg.showUpper, true);
+    assert.equal(cfg.showLower, false);
+    assert.equal(cfg.showPearson, true);
   });
 });

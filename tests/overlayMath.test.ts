@@ -10,6 +10,8 @@ import {
   computeLinearRegression,
   computePitchforkLines,
   computePositionMetrics,
+  computePositionSize,
+  formatPositionQty,
   computeRotatedRectCorners,
   computeTrendAngleDeg,
   computeVolumeProfile,
@@ -157,6 +159,28 @@ describe('Overlay Geometry & Quantitative Math Helpers', () => {
     assert.equal(shortM.profitDiff, 30);
     assert.equal(shortM.riskDiff, 15);
     assert.ok(Math.abs(shortM.rr - 2) < 1e-9);
+  });
+
+  it('sizes a position from account, risk and leverage', () => {
+    // 1% of 10000 = 100 at risk, stop 10 away -> 10 units.
+    const pct = computePositionSize({
+      account: 10000, risk: 1, riskUnit: 'percent', leverage: 1, entry: 100, target: 130, stop: 90,
+    });
+    assert.ok(Math.abs(pct.qty - 10) < 1e-9);
+    assert.ok(Math.abs(pct.profitAmount - 300) < 1e-9);
+    assert.ok(Math.abs(pct.lossAmount - 100) < 1e-9);
+    assert.equal(pct.capped, false);
+
+    // 500 at risk with stop 1 away wants 500 units, but 10000 × 2 buys only 200.
+    const capped = computePositionSize({
+      account: 10000, risk: 500, riskUnit: 'amount', leverage: 2, entry: 100, target: 98, stop: 101,
+    });
+    assert.ok(Math.abs(capped.qty - 200) < 1e-9);
+    assert.ok(Math.abs(capped.lossAmount - 200) < 1e-9);
+    assert.equal(capped.capped, true);
+
+    assert.equal(formatPositionQty(2.6874), '2.687');
+    assert.equal(formatPositionQty(1234.5), '1,235');
   });
 
   it('samples curves, ellipses, spirals, sine waves, rotated rects, arrows, ghost bars, and indices', () => {

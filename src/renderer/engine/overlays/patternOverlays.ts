@@ -1,5 +1,6 @@
-import { registerOverlay, type OverlayFigure } from 'klinecharts';
-import { normalizeDrawingConfig } from '../drawingConfig.js';
+import type { OverlayFigure } from 'klinecharts';
+import { registerOverlay } from './registerDrawingOverlay.js';
+import { fillAlpha, normalizeDrawingConfig } from '../drawingConfig.js';
 import {
   clipLineToBounding,
   computeHarmonicRatio,
@@ -156,7 +157,7 @@ export function registerPatternOverlays(): void {
         const lineColor = cfg.color || defaultColor;
         const lineSize = cfg.lineWidth ?? 1.5;
         const lineStyle = cfg.lineStyle ?? 'solid';
-        const fillOpacity = cfg.fillOpacity ?? 0.14;
+        const fillOpacity = fillAlpha(cfg) ?? 0.14;
 
         const figures: OverlayFigure[] = [];
         if (fillOpacity > 0 && coordinates.length >= 3) {
@@ -255,7 +256,7 @@ export function registerPatternOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.5;
       const lineStyle = cfg.lineStyle ?? 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.12;
+      const fillOpacity = fillAlpha(cfg) ?? 0.12;
 
       const figures: OverlayFigure[] = [];
       if (fillOpacity > 0 && coordinates.length === 4) {
@@ -329,7 +330,7 @@ export function registerPatternOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.5;
       const lineStyle = cfg.lineStyle ?? 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.14;
+      const fillOpacity = fillAlpha(cfg) ?? 0.14;
 
       const figures: OverlayFigure[] = [];
       if (fillOpacity > 0 && coordinates.length >= 3) {
@@ -390,7 +391,7 @@ export function registerPatternOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.5;
       const lineStyle = cfg.lineStyle ?? 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.12;
+      const fillOpacity = fillAlpha(cfg) ?? 0.12;
 
       const figures: OverlayFigure[] = [];
       if (fillOpacity > 0) {
@@ -442,7 +443,7 @@ export function registerPatternOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.5;
       const lineStyle = cfg.lineStyle ?? 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.14;
+      const fillOpacity = fillAlpha(cfg) ?? 0.14;
 
       const figures: OverlayFigure[] = [];
       if (fillOpacity > 0) {

@@ -1,5 +1,6 @@
-import { registerOverlay, type OverlayFigure } from 'klinecharts';
-import { normalizeDrawingConfig } from '../drawingConfig.js';
+import type { OverlayFigure } from 'klinecharts';
+import { registerOverlay } from './registerDrawingOverlay.js';
+import { fillAlpha, normalizeDrawingConfig } from '../drawingConfig.js';
 import {
   computeArrowHeadPoints,
   computeRotatedRectCorners,
@@ -128,7 +129,7 @@ export function registerShapeAnnotationOverlays(): void {
         overlay.styles?.line?.color || chart.getStyles()?.overlay?.line?.color || '#5e8bff';
       const cfg = normalizeDrawingConfig('arrowMarker', overlay.extendData, defaultColor);
       const lineColor = cfg.color || defaultColor;
-      const fillOpacity = cfg.fillOpacity ?? 0.28;
+      const fillOpacity = fillAlpha(cfg) ?? 0.28;
 
       const dx = c1.x - c0.x;
       const dy = c1.y - c0.y;
@@ -277,12 +278,12 @@ export function registerShapeAnnotationOverlays(): void {
       if (coordinates.length < 2) return [];
       const [c0, c1] = coordinates;
       const defaultColor =
-        overlay.styles?.line?.color || chart.getStyles()?.overlay?.line?.color || '#e0a629';
+        overlay.styles?.line?.color || chart.getStyles()?.overlay?.line?.color || '#2962ff';
       const cfg = normalizeDrawingConfig('rectBox', overlay.extendData, defaultColor);
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.25;
       const borderStyle = cfg.lineStyle === 'dashed' ? 'dashed' : 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.13;
+      const fillOpacity = fillAlpha(cfg) ?? 0.13;
 
       const x = Math.min(c0.x, c1.x);
       const y = Math.min(c0.y, c1.y);
@@ -354,7 +355,7 @@ export function registerShapeAnnotationOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.5;
       const borderStyle = cfg.lineStyle === 'dashed' ? 'dashed' : 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.13;
+      const fillOpacity = fillAlpha(cfg) ?? 0.13;
 
       if (coordinates.length === 2) {
         return [
@@ -466,7 +467,7 @@ export function registerShapeAnnotationOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.5;
       const borderStyle = cfg.lineStyle === 'dashed' ? 'dashed' : 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.13;
+      const fillOpacity = fillAlpha(cfg) ?? 0.13;
       const r = Math.hypot(c1.x - c0.x, c1.y - c0.y);
       if (!Number.isFinite(r) || r < 0.5) return [];
 
@@ -512,7 +513,7 @@ export function registerShapeAnnotationOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.5;
       const borderStyle = cfg.lineStyle === 'dashed' ? 'dashed' : 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.13;
+      const fillOpacity = fillAlpha(cfg) ?? 0.13;
 
       const cx = (c0.x + c1.x) / 2;
       const cy = (c0.y + c1.y) / 2;
@@ -572,7 +573,7 @@ export function registerShapeAnnotationOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.5;
       const borderStyle = cfg.lineStyle === 'dashed' ? 'dashed' : 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.13;
+      const fillOpacity = fillAlpha(cfg) ?? 0.13;
 
       if (coordinates.length < 3) {
         return [
@@ -625,7 +626,7 @@ export function registerShapeAnnotationOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.5;
       const borderStyle = cfg.lineStyle === 'dashed' ? 'dashed' : 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.13;
+      const fillOpacity = fillAlpha(cfg) ?? 0.13;
 
       if (coordinates.length === 2) {
         return [
@@ -681,7 +682,7 @@ export function registerShapeAnnotationOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.5;
       const lineStyle = cfg.lineStyle ?? 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.08;
+      const fillOpacity = fillAlpha(cfg) ?? 0.08;
 
       if (coordinates.length === 2) {
         return [
@@ -954,7 +955,7 @@ export function registerShapeAnnotationOverlays(): void {
       if (coordinates.length === 0) return [];
       const [c0] = coordinates;
       const defaultColor =
-        overlay.styles?.line?.color || chart.getStyles()?.overlay?.line?.color || '#e0a629';
+        overlay.styles?.line?.color || chart.getStyles()?.overlay?.line?.color || '#2962ff';
       const cfg = normalizeDrawingConfig('notePin', overlay.extendData, defaultColor);
       const color = cfg.color || defaultColor;
       return [

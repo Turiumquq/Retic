@@ -467,12 +467,19 @@ export function computeFibExtensionPrices(
   p2: number,
   levels: FibRatioItem[],
   reverse: boolean,
+  logScale = false,
 ): Array<FibRatioItem & { price: number }> {
   const delta = p1 - p0;
+  // Log spacing: the move is a ratio (p1 / p0) applied from p2.
+  const useLog = logScale && p0 > 0 && p1 > 0 && p2 > 0;
+  const logDelta = useLog ? Math.log(p1 / p0) : 0;
   const result: Array<FibRatioItem & { price: number }> = [];
   for (const lv of levels) {
     if (!lv.enabled || !Number.isFinite(lv.value)) continue;
-    const price = reverse ? p2 - delta * lv.value : p2 + delta * lv.value;
+    const sign = reverse ? -1 : 1;
+    const price = useLog
+      ? p2 * Math.exp(sign * logDelta * lv.value)
+      : p2 + sign * delta * lv.value;
     result.push({
       value: lv.value,
       color: lv.color,
@@ -684,6 +691,44 @@ export function computePositionMetrics(
   return { profitDiff, profitPct, riskDiff, riskPct, rr };
 }
 
+/**
+ * Position size from account size and risk: the quantity whose loss at the
+ * stop equals the risk budget, capped by what account × leverage can buy.
+ * Amounts are in the account's currency; loss is positive.
+ */
+export function computePositionSize(input: {
+  account: number;
+  risk: number;
+  riskUnit: 'percent' | 'amount';
+  leverage: number;
+  entry: number;
+  target: number;
+  stop: number;
+}): { qty: number; riskAmount: number; profitAmount: number; lossAmount: number; capped: boolean } {
+  const { account, risk, riskUnit, entry, target, stop } = input;
+  const leverage = input.leverage > 0 ? input.leverage : 1;
+  const riskAmount = Math.max(0, riskUnit === 'percent' ? (account * risk) / 100 : risk);
+  const stopDist = Math.abs(entry - stop);
+  let qty = stopDist > 1e-12 ? riskAmount / stopDist : 0;
+  const maxQty = Math.abs(entry) > 1e-12 ? (account * leverage) / Math.abs(entry) : Infinity;
+  const capped = qty > maxQty;
+  if (capped) qty = Math.max(0, maxQty);
+  return {
+    qty,
+    riskAmount,
+    profitAmount: qty * Math.abs(target - entry),
+    lossAmount: qty * stopDist,
+    capped,
+  };
+}
+
+/** Quantity text: whole units from 100 up, otherwise up to 4 significant digits. */
+export function formatPositionQty(qty: number): string {
+  if (!Number.isFinite(qty) || qty <= 0) return '0';
+  if (qty >= 100) return Math.round(qty).toLocaleString('en-US');
+  return String(Number(qty.toPrecision(4)));
+}
+
 /** Share of the visible price span used as the default stop distance. */
 export const POSITION_DEFAULT_RISK_RATIO = 0.08;
 /** Default reward : risk. */
@@ -691,8 +736,8 @@ export const POSITION_DEFAULT_RR = 2;
 
 /**
  * Points for a long / short position placed with one click at `entryIndex`:
- * [entry, target, stop, right edge]. Target, stop and entry share the entry's
- * time; the right edge sits on the entry price. Sizes follow the viewport:
+ * [entry, target, stop, right edge]. Target and stop sit on the right corners;
+ * the right edge sits on the entry price. Sizes follow the viewport:
  * the stop is 8% of the visible price span, the target twice that, and the
  * box is ~13% of the visible bars wide (at least 10).
  */
@@ -729,35 +774,31 @@ export function computeDefaultPositionPoints(input: {
   const rightTs = tsAt(Math.round(entryIndex) + bars);
   return [
     { timestamp: entryTs, value: entryValue },
-    { timestamp: entryTs, value: target },
-    { timestamp: entryTs, value: stop },
+    { timestamp: rightTs, value: target },
+    { timestamp: rightTs, value: stop },
     { timestamp: rightTs, value: entryValue },
   ];
 }
 
 /**
- * Keeps a 4-point position box rectangular while one anchor is dragged:
- * target / stop only move in price, the right edge only in time, and moving
- * the entry carries the other anchors' time / level with it.
+ * Keeps a 4-point position box rectangular while one anchor is dragged.
+ * Target and stop sit on the box's right corners, so dragging either one
+ * stretches the box diagonally: its price sets the level, its time sets the
+ * right edge (which the other corner and the right-edge handle follow). The
+ * right-edge handle stays on the entry line; the entry moves the left edge.
  */
 export function constrainPositionPoints(
   points: Array<{ timestamp?: number; dataIndex?: number; value?: number }>,
   movedIndex: number,
 ): void {
   if (points.length < 4) return;
-  const p0 = points[0];
-  if (movedIndex === 1 || movedIndex === 2) {
-    points[movedIndex].timestamp = p0.timestamp;
-    points[movedIndex].dataIndex = p0.dataIndex;
-  } else if (movedIndex === 3) {
-    points[3].value = p0.value;
-  } else if (movedIndex === 0) {
-    for (const i of [1, 2]) {
-      points[i].timestamp = p0.timestamp;
-      points[i].dataIndex = p0.dataIndex;
-    }
-    points[3].value = p0.value;
+  const right = movedIndex === 1 || movedIndex === 2 ? points[movedIndex] : points[3];
+  for (const i of [1, 2, 3]) {
+    if (points[i] === right) continue;
+    points[i].timestamp = right.timestamp;
+    points[i].dataIndex = right.dataIndex;
   }
+  points[3].value = points[0].value;
 }
 
 export function generateGhostCandles(

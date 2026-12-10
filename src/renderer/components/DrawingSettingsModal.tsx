@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import type { KLineData, Point } from 'klinecharts';
-import { ChevronLeft, ChevronRight, Plus, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus, Trash2, X } from 'lucide-react';
 import { ColorPickerButton } from './ColorPickerButton.js';
-import { useBackdropDismiss } from '../utils/useDismiss.js';
+import { useBackdropDismiss, useModalEscape } from '../utils/useDismiss.js';
+import { CheckBox } from './CheckBox.js';
+import { LineStyleSelect, LineWidthSelect } from './LineStrokeSelect.js';
 import {
   cloneFibLevels,
   DEFAULT_FIB_LEVELS,
@@ -10,11 +12,13 @@ import {
   getDefaultFibLevelsForTool,
   getPointEditFields,
   saveDefaultFibTemplate,
+  savePositionDefaults,
   type DrawingConfig,
   type FibLevelItem,
   type SelectedDrawingSnapshot,
 } from '../engine/drawingConfig.js';
 import { SelectBox } from './SelectBox.js';
+import { constrainPositionPoints } from '../engine/overlays/overlayMath.js';
 
 const FIB_VALUE_OPTIONS = [
   { value: 'ratio' as const, label: '0.618' },
@@ -23,13 +27,24 @@ const FIB_VALUE_OPTIONS = [
 
 const FIB_LABEL_OPTIONS = [
   { value: 'left' as const, label: '左侧' },
+  { value: 'center' as const, label: '居中' },
   { value: 'right' as const, label: '右侧' },
 ];
+
+const FIB_LABEL_V_OPTIONS = [
+  { value: 'top' as const, label: '上方' },
+  { value: 'middle' as const, label: '居中' },
+  { value: 'bottom' as const, label: '下方' },
+];
+
+const FIB_FONT_SIZE_OPTIONS = [11, 12, 14, 16, 20].map((v) => ({ value: v, label: `${v}px` }));
 
 interface DrawingSettingsModalProps {
   snapshot: SelectedDrawingSnapshot;
   precision: number;
   bars: KLineData[];
+  /** Price axis is logarithmic: offers log-spaced Fibonacci levels. */
+  logScale?: boolean;
   onPreview: (next: { extendData: DrawingConfig; points: Array<Partial<Point>> }) => void;
   onConfirm: (next: { extendData: DrawingConfig; points: Array<Partial<Point>> }) => void;
   onCancel: () => void;
@@ -46,23 +61,16 @@ function formatBarTimestamp(ts?: number): string {
   return `${md} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-const LINE_WIDTHS = [1, 1.5, 2, 3];
+const RISK_UNIT_OPTIONS = [
+  { value: 'percent' as const, label: '%' },
+  { value: 'amount' as const, label: '金额' },
+];
 
-/** Draws the option itself: a stroke of that width or dash pattern. */
-const StrokeGlyph: React.FC<{ width: number; dashed?: boolean }> = ({ width, dashed }) => (
-  <svg width="20" height="12" viewBox="0 0 20 12" aria-hidden="true">
-    <line
-      x1="2"
-      y1="6"
-      x2="18"
-      y2="6"
-      stroke="currentColor"
-      strokeWidth={width}
-      strokeLinecap="round"
-      strokeDasharray={dashed ? '3 3' : undefined}
-    />
-  </svg>
-);
+/** 0 = the tool's own size. */
+const TEXT_SIZE_OPTIONS = [0, 11, 12, 14, 16, 20, 24, 28].map((v) => ({
+  value: v,
+  label: v === 0 ? '自动' : `${v}px`,
+}));
 
 function findBarIndexForPoint(pt: Partial<Point>, bars: KLineData[]): number {
   if (bars.length === 0) return -1;
@@ -93,14 +101,20 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
   snapshot,
   precision,
   bars,
+  logScale = false,
   onPreview,
   onConfirm,
   onCancel,
   onSaveFibTemplate,
 }) => {
-  const backdropDismiss = useBackdropDismiss({ stopMouseDownPropagation: true });
+  const backdropDismiss = useBackdropDismiss({
+    stopMouseDownPropagation: true,
+  });
   const meta = DRAWING_TOOL_META[snapshot.name];
-  const [activeTab, setActiveTab] = useState<'style' | 'coords'>('style');
+  const isPosition = Boolean(meta?.isPosition);
+  const [activeTab, setActiveTab] = useState<'sizing' | 'style' | 'coords'>(
+    isPosition ? 'sizing' : 'style',
+  );
   const [draftConfig, setDraftConfig] = useState<DrawingConfig>(() => ({
     ...snapshot.extendData,
     fibLevels: snapshot.extendData.fibLevels
@@ -115,23 +129,12 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
   );
   const [priceStrs, setPriceStrs] = useState<string[]>(() =>
     snapshot.points.map((p) =>
-      typeof p.value === 'number' && Number.isFinite(p.value)
-        ? p.value.toFixed(precision)
-        : '',
+      typeof p.value === 'number' && Number.isFinite(p.value) ? p.value.toFixed(precision) : '',
     ),
   );
 
-  // Capture Esc inside settings modal so pressing Esc restores preview & closes cleanly
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onCancel]);
+  // Esc restores the preview and closes, after any open picker inside has closed.
+  useModalEscape(true, onCancel);
 
   const emitPreview = (nextCfg: DrawingConfig, nextPts: Array<Partial<Point>>) => {
     onPreview({ extendData: nextCfg, points: nextPts });
@@ -185,6 +188,43 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
     updateFibLevels(next, nextStrs);
   };
 
+  // Sizing inputs keep their raw text so a half-typed number isn't rewritten.
+  const [sizingStrs, setSizingStrs] = useState(() => ({
+    posAccount: String(snapshot.extendData.posAccount ?? ''),
+    posRisk: String(snapshot.extendData.posRisk ?? ''),
+    posLeverage: String(snapshot.extendData.posLeverage ?? ''),
+  }));
+
+  const handleSizingInput = (key: keyof typeof sizingStrs, raw: string) => {
+    setSizingStrs((prev) => ({ ...prev, [key]: raw }));
+    const parsed = Number(raw);
+    if (raw.trim() !== '' && Number.isFinite(parsed) && parsed > 0) {
+      patchConfig({ [key]: parsed });
+    }
+  };
+
+  // Position levels: one tick is the symbol's smallest price step.
+  const tick = 10 ** -precision;
+  const ticksBetween = (a?: number, b?: number) =>
+    typeof a === 'number' && typeof b === 'number'
+      ? String(Math.round(Math.abs(a - b) / tick))
+      : '';
+  const [tickStrs, setTickStrs] = useState<Record<1 | 2, string>>(() => ({
+    1: ticksBetween(snapshot.points[1]?.value, snapshot.points[0]?.value),
+    2: ticksBetween(snapshot.points[2]?.value, snapshot.points[0]?.value),
+  }));
+
+  const applyPrices = (patch: Record<number, number>) => {
+    const nextPts = draftPoints.map((pt, i) =>
+      i in patch ? { ...pt, value: patch[i] } : { ...pt },
+    );
+    // Entry price carries the right-edge handle with it.
+    if (isPosition && 0 in patch) constrainPositionPoints(nextPts, 0);
+    setDraftPoints(nextPts);
+    emitPreview(draftConfig, nextPts);
+    return nextPts;
+  };
+
   const handlePriceInput = (idx: number, raw: string) => {
     const nextStrs = [...priceStrs];
     nextStrs[idx] = raw;
@@ -192,12 +232,37 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
 
     const parsed = Number(raw);
     if (raw.trim() !== '' && Number.isFinite(parsed)) {
-      const nextPts = draftPoints.map((pt, i) =>
-        i === idx ? { ...pt, value: parsed } : pt,
-      );
-      setDraftPoints(nextPts);
-      emitPreview(draftConfig, nextPts);
+      const nextPts = applyPrices({ [idx]: parsed });
+      if (isPosition) {
+        setTickStrs({
+          1: ticksBetween(nextPts[1]?.value, nextPts[0]?.value),
+          2: ticksBetween(nextPts[2]?.value, nextPts[0]?.value),
+        });
+      }
     }
+  };
+
+  /** On blur, a cleared or invalid price field shows the price in effect again. */
+  const resetPriceStr = (idx: number) => {
+    const v = draftPoints[idx]?.value;
+    setPriceStrs((prev) =>
+      prev.map((s, i) =>
+        i === idx ? (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(precision) : '') : s,
+      ),
+    );
+  };
+
+  /** Ticks from entry: the target sits on the profit side, the stop on the other. */
+  const handleTicksInput = (idx: 1 | 2, raw: string) => {
+    setTickStrs((prev) => ({ ...prev, [idx]: raw }));
+    const ticks = Number(raw);
+    const entry = draftPoints[0]?.value;
+    if (raw.trim() === '' || !Number.isFinite(ticks) || ticks < 0 || typeof entry !== 'number')
+      return;
+    const up = (snapshot.name === 'longPosition') === (idx === 1);
+    const price = entry + (up ? 1 : -1) * ticks * tick;
+    applyPrices({ [idx]: price });
+    setPriceStrs((prev) => prev.map((v, i) => (i === idx ? price.toFixed(precision) : v)));
   };
 
   const handleNudgeBar = (idx: number, delta: number) => {
@@ -208,130 +273,230 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
     const targetIdx = Math.max(0, Math.min(bars.length - 1, curBarIdx + delta));
     const targetBar = bars[targetIdx];
     const nextPts = draftPoints.map((pt, i) =>
-      i === idx
-        ? { ...pt, timestamp: targetBar.timestamp, dataIndex: targetIdx }
-        : pt,
+      i === idx ? { ...pt, timestamp: targetBar.timestamp, dataIndex: targetIdx } : { ...pt },
     );
+    if (isPosition) constrainPositionPoints(nextPts, idx);
     setDraftPoints(nextPts);
     emitPreview(draftConfig, nextPts);
   };
 
   const fibLevels = draftConfig.fibLevels ?? DEFAULT_FIB_LEVELS;
   const activeColor = draftConfig.color || '#5e8bff';
-  // Some tools default to widths between the options (1.25, 1.4): mark the nearest one.
-  const lineWidth = LINE_WIDTHS.reduce((best, w) =>
-    Math.abs(w - (draftConfig.lineWidth ?? 1.5)) < Math.abs(best - (draftConfig.lineWidth ?? 1.5))
-      ? w
-      : best,
-  );
+  const lineWidth = draftConfig.lineWidth ?? 1.5;
   const lineStyle = draftConfig.lineStyle ?? 'solid';
   const pointFields = getPointEditFields(snapshot.name, draftPoints.length);
   const fillDefault = meta?.isFib ? 0.1 : 0.13;
   const fillMax = meta?.isFib ? 0.35 : 0.4;
-  const hasOptions =
-    !meta?.isFib && (meta?.supportsMidline || meta?.supportsExtend || meta?.supportsExtendLeft);
+  const fillOn = Boolean(meta?.fillIsBody) || draftConfig.showFill !== false;
+  // Fib channel has no trend line or price per level.
+  const fibHasTrend = Boolean(meta?.isFib) && meta?.fibPreset !== 'channel';
+  const trendOn = draftConfig.fibShowTrendline !== false;
+  const oneColorOn = Boolean(draftConfig.fibOneColor);
 
   const check = (label: string, checked: boolean, onChange: (v: boolean) => void) => (
-    <label className="drawing-check">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
-      <span>{label}</span>
-    </label>
+    <CheckBox compact checked={checked} onChange={onChange}>
+      {label}
+    </CheckBox>
   );
 
-  const segment = <T extends string | number>(
-    options: Array<{ value: T; label: React.ReactNode; aria?: string }>,
-    value: T,
-    onSelect: (v: T) => void,
-  ) => (
-    <div className="dm-seg" role="group">
-      {options.map((o) => (
-        <button
-          key={String(o.value)}
-          type="button"
-          className={`dm-seg-btn ${value === o.value ? 'active' : ''}`}
-          aria-label={o.aria}
-          onClick={() => onSelect(o.value)}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
+  const isRegression = snapshot.name === 'regressionTrend';
+  const isGannBox = snapshot.name === 'gannBox';
+  const options: React.ReactNode[] = [];
+  const addOption = (key: string, label: string, checked: boolean, onChange: (v: boolean) => void) =>
+    options.push(<React.Fragment key={key}>{check(label, checked, onChange)}</React.Fragment>);
+  if (!meta?.isFib) {
+    if (meta?.supportsMidline) {
+      addOption('mid', meta.midlineLabel ?? '中轴线', Boolean(draftConfig.showMidline), (v) =>
+        patchConfig({ showMidline: v }),
+      );
+    }
+    if (isRegression) {
+      addOption('up', '上轨', draftConfig.showUpper !== false, (v) => patchConfig({ showUpper: v }));
+      addOption('lo', '下轨', draftConfig.showLower !== false, (v) => patchConfig({ showLower: v }));
+      addOption('r', '相关系数', draftConfig.showPearson !== false, (v) =>
+        patchConfig({ showPearson: v }),
+      );
+    }
+    if (isGannBox) {
+      addOption('price', '价格层级', draftConfig.gannShowPrice !== false, (v) =>
+        patchConfig({ gannShowPrice: v }),
+      );
+      addOption('time', '时间层级', draftConfig.gannShowTime !== false, (v) =>
+        patchConfig({ gannShowTime: v }),
+      );
+      addOption('labels', '标签', draftConfig.gannShowLabels !== false, (v) =>
+        patchConfig({ gannShowLabels: v }),
+      );
+      addOption('rev', '反转方向', Boolean(draftConfig.gannReverse), (v) =>
+        patchConfig({ gannReverse: v }),
+      );
+    }
+    if (meta?.supportsExtendLeft) {
+      addOption('el', '向左延长', Boolean(draftConfig.extendLeft), (v) =>
+        patchConfig({ extendLeft: v }),
+      );
+    }
+    if (meta?.supportsExtend) {
+      addOption('er', '向右延长', Boolean(draftConfig.extendRight), (v) =>
+        patchConfig({ extendRight: v }),
+      );
+    }
+  }
 
   const stylePanel = (
     <div className="dm-rows">
-      <div className="dm-row">
-        <span className="dm-row-label">{meta?.isFib ? '趋势线' : '线条'}</span>
-        <div className="dm-row-controls">
-          <ColorPickerButton
-            value={activeColor}
-            fallback="#5e8bff"
-            onChange={(hex) => patchConfig({ color: hex })}
-          />
-          {segment(
-            LINE_WIDTHS.map((w) => ({ value: w, label: <StrokeGlyph width={w} />, aria: `${w}px` })),
-            lineWidth,
-            (w) => patchConfig({ lineWidth: w }),
-          )}
-          {segment(
-            [
-              { value: 'solid' as const, label: <StrokeGlyph width={1.5} />, aria: '实线' },
-              { value: 'dashed' as const, label: <StrokeGlyph width={1.5} dashed />, aria: '虚线' },
-            ],
-            lineStyle,
-            (v) => patchConfig({ lineStyle: v }),
+      {fibHasTrend && (
+        <div className="dm-row">
+          <span className="dm-row-label">
+            <CheckBox
+              compact
+              checked={trendOn}
+              onChange={(v) => patchConfig({ fibShowTrendline: v })}
+            >
+              趋势线
+            </CheckBox>
+          </span>
+          {trendOn && (
+            <div className="dm-row-controls">
+              <ColorPickerButton
+                value={activeColor}
+                fallback="#5e8bff"
+                onChange={(hex) => patchConfig({ color: hex })}
+              />
+              <LineWidthSelect
+                value={draftConfig.fibTrendWidth ?? 1}
+                onChange={(w) => patchConfig({ fibTrendWidth: w })}
+              />
+              <LineStyleSelect
+                value={draftConfig.fibTrendStyle ?? 'dashed'}
+                onChange={(v) => patchConfig({ fibTrendStyle: v })}
+              />
+            </div>
           )}
         </div>
-      </div>
+      )}
 
-      {(meta?.supportsFill || meta?.isFib) && (
+      {!meta?.textOnly && (
         <div className="dm-row">
-          <span className="dm-row-label">填充</span>
-          <div className="dm-row-controls dm-slider">
-            <input
-              type="range"
-              min={0}
-              max={fillMax}
-              step={0.01}
-              value={draftConfig.fillOpacity ?? fillDefault}
-              onChange={(e) => patchConfig({ fillOpacity: Number(e.target.value) })}
-              aria-label="填充透明度"
-            />
-            <span className="mono dm-slider-value">
-              {Math.round((draftConfig.fillOpacity ?? fillDefault) * 100)}%
-            </span>
+          <span className="dm-row-label">{meta?.isFib ? '层级线' : '线条'}</span>
+          <div className="dm-row-controls">
+            {!meta?.isFib && (
+              <ColorPickerButton
+                value={activeColor}
+                fallback="#5e8bff"
+                onChange={(hex) => patchConfig({ color: hex })}
+              />
+            )}
+            <LineWidthSelect value={lineWidth} onChange={(w) => patchConfig({ lineWidth: w })} />
+            <LineStyleSelect value={lineStyle} onChange={(v) => patchConfig({ lineStyle: v })} />
           </div>
         </div>
       )}
 
-      {hasOptions && (
+      {meta?.isPitchfork && (
         <div className="dm-row">
+          <span className="dm-row-label">中线</span>
+          <div className="dm-row-controls">
+            <ColorPickerButton
+              value={draftConfig.medianColor || activeColor}
+              fallback={activeColor}
+              ariaLabel="中线颜色"
+              onChange={(hex) => patchConfig({ medianColor: hex })}
+            />
+            <LineWidthSelect
+              value={draftConfig.medianWidth ?? lineWidth}
+              onChange={(w) => patchConfig({ medianWidth: w })}
+            />
+            <LineStyleSelect
+              value={draftConfig.medianStyle ?? lineStyle}
+              onChange={(v) => patchConfig({ medianStyle: v })}
+            />
+          </div>
+        </div>
+      )}
+
+      {(meta?.supportsFill || meta?.isFib) && (
+        <div className="dm-row">
+          {meta?.fillIsBody ? (
+            <span className="dm-row-label">填充</span>
+          ) : (
+            <span className="dm-row-label">
+              <CheckBox
+                compact
+                checked={fillOn}
+                onChange={(v) => patchConfig({ showFill: v })}
+              >
+                背景
+              </CheckBox>
+            </span>
+          )}
+          {fillOn && (
+            <div className="dm-row-controls dm-slider">
+              <input
+                type="range"
+                min={0.01}
+                max={fillMax}
+                step={0.01}
+                value={draftConfig.fillOpacity ?? fillDefault}
+                onChange={(e) => patchConfig({ fillOpacity: Number(e.target.value) })}
+                aria-label={meta?.fillIsBody ? '填充不透明度' : '背景不透明度'}
+              />
+              <span className="mono dm-slider-value">
+                {Math.round((draftConfig.fillOpacity ?? fillDefault) * 100)}%
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {options.length > 0 && (
+        <div className={`dm-row ${options.length > 3 ? 'dm-row-top' : ''}`}>
           <span className="dm-row-label">选项</span>
-          <div className="dm-row-controls dm-checks">
-            {meta?.supportsMidline &&
-              check('中轴线', Boolean(draftConfig.showMidline), (v) => patchConfig({ showMidline: v }))}
-            {meta?.supportsExtendLeft &&
-              check('向左延长', Boolean(draftConfig.extendLeft), (v) => patchConfig({ extendLeft: v }))}
-            {meta?.supportsExtend &&
-              check('向右延长', Boolean(draftConfig.extendRight), (v) => patchConfig({ extendRight: v }))}
+          <div
+            className={`dm-row-controls dm-checks ${options.length > 3 ? 'dm-checks-grid' : ''}`}
+          >
+            {options}
           </div>
         </div>
       )}
 
       {meta?.isFib && (
         <>
+          <div className="dm-row">
+            <span className="dm-row-label">
+              <CheckBox
+                compact
+                checked={oneColorOn}
+                onChange={(v) => patchConfig({ fibOneColor: v ? activeColor : undefined })}
+              >
+                单色
+              </CheckBox>
+            </span>
+            {oneColorOn && (
+              <div className="dm-row-controls">
+                <ColorPickerButton
+                  value={draftConfig.fibOneColor || activeColor}
+                  fallback={activeColor}
+                  ariaLabel="层级颜色"
+                  onChange={(hex) => patchConfig({ fibOneColor: hex })}
+                />
+              </div>
+            )}
+          </div>
+
           <div className="dm-row dm-row-top">
             <span className="dm-row-label">层级</span>
             <div className="dm-fib">
               <div className="fib-levels-grid">
                 {fibLevels.map((lv, idx) => (
                   <div key={idx} className="fib-level-row">
-                    <input
-                      type="checkbox"
+                    <CheckBox
+                      compact
                       checked={lv.enabled}
-                      onChange={(e) => {
+                      ariaLabel="显示层级"
+                      onChange={(enabled) => {
                         const next = fibLevels.map((item, i) =>
-                          i === idx ? { ...item, enabled: e.target.checked } : item,
+                          i === idx ? { ...item, enabled } : item,
                         );
                         updateFibLevels(next);
                       }}
@@ -354,32 +519,44 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
                           updateFibLevels(next);
                         }
                       }}
+                      onBlur={() =>
+                        setFibInputStrs((prev) =>
+                          prev.map((v, i) => (i === idx ? String(lv.value) : v)),
+                        )
+                      }
+                      aria-label="层级数值"
                     />
-                    <ColorPickerButton
-                      className="fib-level-color"
-                      value={lv.color}
-                      fallback="#787b86"
-                      onChange={(hex) => {
-                        const next = fibLevels.map((item, i) =>
-                          i === idx ? { ...item, color: hex } : item,
-                        );
-                        updateFibLevels(next);
-                      }}
-                    />
+                    {!oneColorOn && (
+                      <ColorPickerButton
+                        value={lv.color}
+                        fallback="#787b86"
+                        onChange={(hex) => {
+                          const next = fibLevels.map((item, i) =>
+                            i === idx ? { ...item, color: hex } : item,
+                          );
+                          updateFibLevels(next);
+                        }}
+                      />
+                    )}
                     <button
                       type="button"
-                      className="fib-level-del"
+                      className="row-del-btn"
                       onClick={() => handleRemoveFibLevel(idx)}
                       disabled={fibLevels.length <= 1}
                       aria-label="删除层级"
                     >
-                      <X size={12} />
+                      <Trash2 size={13} />
                     </button>
                   </div>
                 ))}
               </div>
               <div className="dm-fib-actions">
-                <button type="button" className="dm-icon-btn" onClick={handleAddFibLevel} aria-label="添加层级">
+                <button
+                  type="button"
+                  className="dm-icon-btn"
+                  onClick={handleAddFibLevel}
+                  aria-label="添加层级"
+                >
                   <Plus size={14} />
                 </button>
                 <button type="button" className="dm-text-btn" onClick={handleResetFibLevels}>
@@ -392,16 +569,27 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
           <div className="dm-row dm-row-top">
             <span className="dm-row-label">显示</span>
             <div className="dm-row-controls dm-checks dm-checks-grid">
-              {check('向左延长', Boolean(draftConfig.extendLeft), (v) => patchConfig({ extendLeft: v }))}
-              {check('向右延长', Boolean(draftConfig.extendRight), (v) => patchConfig({ extendRight: v }))}
-              {check('反转方向', Boolean(draftConfig.fibReverse), (v) => patchConfig({ fibReverse: v }))}
-              {check('趋势斜线', draftConfig.fibShowTrendline !== false, (v) =>
-                patchConfig({ fibShowTrendline: v }),
+              {check('向左延长', Boolean(draftConfig.extendLeft), (v) =>
+                patchConfig({ extendLeft: v }),
               )}
-              {check('价格', draftConfig.fibShowPrices !== false, (v) => patchConfig({ fibShowPrices: v }))}
+              {check('向右延长', Boolean(draftConfig.extendRight), (v) =>
+                patchConfig({ extendRight: v }),
+              )}
+              {check('反转方向', Boolean(draftConfig.fibReverse), (v) =>
+                patchConfig({ fibReverse: v }),
+              )}
+              {fibHasTrend &&
+                check('价格', draftConfig.fibShowPrices !== false, (v) =>
+                  patchConfig({ fibShowPrices: v }),
+                )}
               {check('数值', draftConfig.fibShowPercents !== false, (v) =>
                 patchConfig({ fibShowPercents: v }),
               )}
+              {fibHasTrend &&
+                logScale &&
+                check('对数层级', Boolean(draftConfig.fibLogScale), (v) =>
+                  patchConfig({ fibLogScale: v }),
+                )}
             </div>
           </div>
 
@@ -409,7 +597,7 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
             <span className="dm-row-label">数值</span>
             <div className="dm-row-controls">
               <SelectBox
-                className="dm-select"
+                fit
                 options={FIB_VALUE_OPTIONS}
                 value={draftConfig.fibPercentMode ?? 'ratio'}
                 onChange={(v) => patchConfig({ fibPercentMode: v })}
@@ -422,11 +610,26 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
             <span className="dm-row-label">标签</span>
             <div className="dm-row-controls">
               <SelectBox
-                className="dm-select"
+                fit
                 options={FIB_LABEL_OPTIONS}
                 value={draftConfig.fibLabelAlign ?? 'left'}
                 onChange={(v) => patchConfig({ fibLabelAlign: v })}
-                ariaLabel="标签"
+                ariaLabel="标签水平位置"
+              />
+              <SelectBox
+                fit
+                options={FIB_LABEL_V_OPTIONS}
+                value={draftConfig.fibLabelVAlign ?? 'top'}
+                onChange={(v) => patchConfig({ fibLabelVAlign: v })}
+                ariaLabel="标签垂直位置"
+              />
+              <SelectBox
+                fit
+                mono
+                options={FIB_FONT_SIZE_OPTIONS}
+                value={draftConfig.fibFontSize ?? 11}
+                onChange={(v) => patchConfig({ fibFontSize: v })}
+                ariaLabel="字号"
               />
             </div>
           </div>
@@ -434,16 +637,117 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
       )}
 
       {meta?.supportsText && (
-        <div className="dm-row">
+        <div className={`dm-row ${meta?.textOnly ? '' : 'dm-group-start'}`}>
           <span className="dm-row-label">文字</span>
-          <input
-            type="text"
-            className="dm-text-input"
-            value={draftConfig.text ?? ''}
-            onChange={(e) => patchConfig({ text: e.target.value })}
-          />
+          <div className="dm-row-controls dm-text-controls">
+            <input
+              type="text"
+              className="dm-text-input"
+              value={draftConfig.text ?? ''}
+              onChange={(e) => patchConfig({ text: e.target.value })}
+              aria-label="文字"
+            />
+            <ColorPickerButton
+              value={draftConfig.textColor || activeColor}
+              fallback={activeColor}
+              ariaLabel="文字颜色"
+              onChange={(hex) => patchConfig({ textColor: hex })}
+            />
+            <SelectBox
+              fit
+              mono
+              options={TEXT_SIZE_OPTIONS}
+              value={draftConfig.textSize ?? 0}
+              onChange={(v) => patchConfig({ textSize: v === 0 ? undefined : v })}
+              ariaLabel="字号"
+            />
+          </div>
         </div>
       )}
+    </div>
+  );
+
+  const priceInput = (idx: number, label: string) => (
+    <input
+      type="number"
+      step="any"
+      className="mono dm-num-input"
+      value={priceStrs[idx] ?? ''}
+      onChange={(e) => handlePriceInput(idx, e.target.value)}
+      onBlur={() => resetPriceStr(idx)}
+      aria-label={label}
+    />
+  );
+
+  const sizingInput = (key: keyof typeof sizingStrs, label: string) => (
+    <input
+      type="number"
+      step="any"
+      min={0}
+      className="mono dm-num-input"
+      value={sizingStrs[key]}
+      onChange={(e) => handleSizingInput(key, e.target.value)}
+      onBlur={() =>
+        setSizingStrs((prev) => ({
+          ...prev,
+          [key]: String(draftConfig[key] ?? ''),
+        }))
+      }
+      aria-label={label}
+    />
+  );
+
+  const sizingPanel = (
+    <div className="dm-rows">
+      <div className="dm-row">
+        <span className="dm-row-label">本金</span>
+        <div className="dm-row-controls">{sizingInput('posAccount', '本金')}</div>
+      </div>
+      <div className="dm-row">
+        <span className="dm-row-label">风险</span>
+        <div className="dm-row-controls">
+          {sizingInput('posRisk', '风险')}
+          <SelectBox
+            options={RISK_UNIT_OPTIONS}
+            value={draftConfig.posRiskUnit ?? 'percent'}
+            onChange={(v) => patchConfig({ posRiskUnit: v })}
+            ariaLabel="风险单位"
+            fit
+          />
+        </div>
+      </div>
+      <div className="dm-row">
+        <span className="dm-row-label">杠杆</span>
+        <div className="dm-row-controls">{sizingInput('posLeverage', '杠杆')}</div>
+      </div>
+      <div className="dm-row dm-group-start">
+        <span className="dm-row-label">进场</span>
+        <div className="dm-row-controls">{priceInput(0, '进场价格')}</div>
+      </div>
+      {([1, 2] as const).map((idx) => (
+        <div key={idx} className="dm-row">
+          <span className="dm-row-label">{idx === 1 ? '止盈' : '止损'}</span>
+          <div className="dm-row-controls">
+            {priceInput(idx, idx === 1 ? '止盈价格' : '止损价格')}
+            <input
+              type="number"
+              step={1}
+              min={0}
+              className="mono dm-num-input"
+              value={tickStrs[idx]}
+              onChange={(e) => handleTicksInput(idx, e.target.value)}
+              onBlur={() =>
+                setTickStrs((prev) => ({
+                  ...prev,
+                  [idx]: ticksBetween(draftPoints[idx]?.value, draftPoints[0]?.value),
+                }))
+              }
+              aria-label={idx === 1 ? '止盈跳数' : '止损跳数'}
+            />
+            <span className="dm-unit">跳</span>
+          </div>
+        </div>
+      ))}
     </div>
   );
 
@@ -470,10 +774,17 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
   ) : (
     <div className="dm-rows">
       {draftPoints.map((pt, idx) => {
-        const field = pointFields[idx] ?? 'both';
+        let field = pointFields[idx] ?? 'both';
+        let label = meta?.pointLabels[idx] ?? `锚点 ${idx + 1}`;
+        if (isPosition && draftPoints.length >= 4) {
+          // Prices live on the 仓位 tab; here only the box's start and end.
+          if (idx === 1 || idx === 2) return null;
+          field = 'time';
+          label = idx === 0 ? '开始' : '结束';
+        }
         return (
           <div key={idx} className="dm-row">
-            <span className="dm-row-label">{meta?.pointLabels[idx] ?? `锚点 ${idx + 1}`}</span>
+            <span className="dm-row-label">{label}</span>
             <div className="dm-row-controls dm-coord">
               {field !== 'time' && (
                 <input
@@ -482,6 +793,7 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
                   className="mono dm-price-input"
                   value={priceStrs[idx] ?? ''}
                   onChange={(e) => handlePriceInput(idx, e.target.value)}
+                  onBlur={() => resetPriceStr(idx)}
                   aria-label="价格"
                 />
               )}
@@ -513,46 +825,67 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
     </div>
   );
 
+  const tabs: Array<{ key: typeof activeTab; label: string }> = [
+    ...(isPosition ? [{ key: 'sizing' as const, label: '仓位' }] : []),
+    { key: 'style', label: '样式' },
+    { key: 'coords', label: '坐标' },
+  ];
+  // Hidden panels stay laid out (they size the card) but are inert: no focus, no reader.
+  const panel = (key: typeof activeTab, content: React.ReactNode) => (
+    <div
+      role="tabpanel"
+      className={`dm-panel ${activeTab === key ? '' : 'is-hidden'}`}
+      inert={activeTab !== key}
+    >
+      {content}
+    </div>
+  );
+
   return (
     <div className="modal-backdrop" {...backdropDismiss(onCancel)}>
       <div
         className="modal-card drawing-modal"
-        style={{ width: meta?.isFib ? 400 : 360 }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="drawing-modal-title"
+        style={{ width: meta?.isFib ? 420 : 380 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <span>{meta?.label ?? snapshot.name}</span>
-          <button className="tb-btn" onClick={onCancel} aria-label="关闭">
+          <span id="drawing-modal-title">{meta?.label ?? snapshot.name}</span>
+          <button type="button" className="tb-btn" onClick={onCancel} aria-label="关闭">
             <X size={16} />
           </button>
         </div>
 
-        <div className="drawing-modal-tabs">
-          <button
-            className={`drawing-modal-tab ${activeTab === 'style' ? 'active' : ''}`}
-            onClick={() => setActiveTab('style')}
-          >
-            样式
-          </button>
-          <button
-            className={`drawing-modal-tab ${activeTab === 'coords' ? 'active' : ''}`}
-            onClick={() => setActiveTab('coords')}
-          >
-            坐标
-          </button>
+        <div className="drawing-modal-tabs" role="tablist">
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === t.key}
+              className={`drawing-modal-tab ${activeTab === t.key ? 'active' : ''}`}
+              onClick={() => setActiveTab(t.key)}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
 
         {/* Both panels share one grid cell, so the card is as tall as the taller
             one and switching tabs never resizes it. */}
         <div className="modal-body dm-body">
-          <div className={`dm-panel ${activeTab === 'style' ? '' : 'is-hidden'}`}>{stylePanel}</div>
-          <div className={`dm-panel ${activeTab === 'coords' ? '' : 'is-hidden'}`}>{coordsPanel}</div>
+          {isPosition && panel('sizing', sizingPanel)}
+          {panel('style', stylePanel)}
+          {panel('coords', coordsPanel)}
         </div>
 
         <div className="modal-footer">
           <div>
             {meta?.isFib && (
               <button
+                type="button"
                 className="pill-btn"
                 onClick={() => {
                   saveDefaultFibTemplate(draftConfig);
@@ -563,13 +896,17 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
               </button>
             )}
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button className="pill-btn" onClick={onCancel}>
+          <div className="modal-footer-actions">
+            <button type="button" className="pill-btn" onClick={onCancel}>
               取消
             </button>
             <button
+              type="button"
               className="tb-btn tb-btn-primary"
-              onClick={() => onConfirm({ extendData: draftConfig, points: draftPoints })}
+              onClick={() => {
+                if (isPosition) savePositionDefaults(draftConfig);
+                onConfirm({ extendData: draftConfig, points: draftPoints });
+              }}
             >
               确定
             </button>

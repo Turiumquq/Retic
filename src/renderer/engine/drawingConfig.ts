@@ -11,17 +11,100 @@ export interface DrawingConfig {
   lineWidth?: number;
   lineStyle?: 'solid' | 'dashed';
   fillOpacity?: number;
+  /** Background on/off; off keeps `fillOpacity` for when it is turned back on. */
+  showFill?: boolean;
   extendLeft?: boolean;
   extendRight?: boolean;
   showMidline?: boolean;
   text?: string;
+  /** Label color / size for `text`; unset follows the line color and the tool's size. */
+  textColor?: string;
+  textSize?: number;
   fibLevels?: FibLevelItem[];
   fibReverse?: boolean;
   fibShowPrices?: boolean;
   fibShowPercents?: boolean;
   fibPercentMode?: 'ratio' | 'percent';
   fibShowTrendline?: boolean;
-  fibLabelAlign?: 'left' | 'right';
+  fibLabelAlign?: 'left' | 'center' | 'right';
+  fibLabelVAlign?: 'top' | 'middle' | 'bottom';
+  fibFontSize?: number;
+  /** One color for every level line and band; unset keeps each level's own color. */
+  fibOneColor?: string;
+  /** Trend line stroke; its color is `color`. Level lines use `lineWidth` / `lineStyle`. */
+  fibTrendWidth?: number;
+  fibTrendStyle?: 'solid' | 'dashed';
+  /** Space levels by log price; applies only while the price axis is logarithmic. */
+  fibLogScale?: boolean;
+  /** Pitchfork median line; unset follows the main line. */
+  medianColor?: string;
+  medianWidth?: number;
+  medianStyle?: 'solid' | 'dashed';
+  /** Regression trend: upper / lower deviation lines and the Pearson's R badge. */
+  showUpper?: boolean;
+  showLower?: boolean;
+  showPearson?: boolean;
+  /** Gann box: horizontal (price) and vertical (time) levels, their ratio labels, direction. */
+  gannShowPrice?: boolean;
+  gannShowTime?: boolean;
+  gannShowLabels?: boolean;
+  gannReverse?: boolean;
+  /** Long / short position: account size, risk per trade and leverage. */
+  posAccount?: number;
+  posRisk?: number;
+  posRiskUnit?: 'percent' | 'amount';
+  posLeverage?: number;
+}
+
+export type PositionSizing = Required<
+  Pick<DrawingConfig, 'posAccount' | 'posRisk' | 'posRiskUnit' | 'posLeverage'>
+>;
+
+const POSITION_DEFAULTS_STORAGE_KEY = 'antitrade:position-defaults-v1';
+const BUILTIN_POSITION_SIZING: PositionSizing = {
+  posAccount: 10000,
+  posRisk: 1,
+  posRiskUnit: 'percent',
+  posLeverage: 1,
+};
+
+function positiveOr(val: unknown, fallback: number): number {
+  return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : fallback;
+}
+
+function parsePositionSizing(obj: Record<string, unknown>, base: PositionSizing): PositionSizing {
+  return {
+    posAccount: positiveOr(obj.posAccount, base.posAccount),
+    posRisk: positiveOr(obj.posRisk, base.posRisk),
+    posRiskUnit:
+      obj.posRiskUnit === 'amount' || obj.posRiskUnit === 'percent' ? obj.posRiskUnit : base.posRiskUnit,
+    posLeverage: positiveOr(obj.posLeverage, base.posLeverage),
+  };
+}
+
+/** Last sizing confirmed in a position's settings; new positions start from it. */
+export function loadPositionDefaults(): PositionSizing {
+  if (typeof window === 'undefined' || !window.localStorage) return { ...BUILTIN_POSITION_SIZING };
+  try {
+    const raw = window.localStorage.getItem(POSITION_DEFAULTS_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ...BUILTIN_POSITION_SIZING };
+    }
+    return parsePositionSizing(parsed as Record<string, unknown>, BUILTIN_POSITION_SIZING);
+  } catch {
+    return { ...BUILTIN_POSITION_SIZING };
+  }
+}
+
+export function savePositionDefaults(cfg: DrawingConfig): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const clean = parsePositionSizing(cfg as Record<string, unknown>, loadPositionDefaults());
+    window.localStorage.setItem(POSITION_DEFAULTS_STORAGE_KEY, JSON.stringify(clean));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export interface SelectedDrawingSnapshot {
@@ -43,9 +126,18 @@ export interface DrawingToolMeta {
   isFib?: boolean;
   fibPreset?: 'retracement' | 'extension' | 'channel';
   isFreehand?: boolean;
+  isPosition?: boolean;
+  /** Has a median line with its own stroke and optional extra lines (pitchforks). */
+  isPitchfork?: boolean;
+  /** Label of the `showMidline` option when it is not a middle line. */
+  midlineLabel?: string;
+  /** Draws only its text: no line width or style to set. */
+  textOnly?: boolean;
   defaultColor?: string;
   defaultLineWidth?: number;
   defaultFillOpacity?: number;
+  /** The fill is the drawing itself (volume profile bars), not a background: no on/off. */
+  fillIsBody?: boolean;
   defaultShowMidline?: boolean;
   defaultText?: string;
   pointLabels: string[];
@@ -224,6 +316,8 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     pointLabels: ['边界 1 起点', '边界 1 终点', '边界 2 锚点'],
   },
   pitchfork: {
+    isPitchfork: true,
+    midlineLabel: '附加线',
     label: '干草叉',
     supportsFill: true,
     supportsMidline: true,
@@ -233,6 +327,8 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     pointLabels: ['枢纽原点', '上轨锚点', '下轨锚点'],
   },
   schiffPitchfork: {
+    isPitchfork: true,
+    midlineLabel: '附加线',
     label: '希夫干草叉',
     supportsFill: true,
     supportsMidline: true,
@@ -242,6 +338,8 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     pointLabels: ['枢纽原点', '上轨锚点', '下轨锚点'],
   },
   modifiedSchiffPitchfork: {
+    isPitchfork: true,
+    midlineLabel: '附加线',
     label: '调整希夫干草叉',
     supportsFill: true,
     supportsMidline: true,
@@ -251,6 +349,8 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     pointLabels: ['枢纽原点', '上轨锚点', '下轨锚点'],
   },
   insidePitchfork: {
+    isPitchfork: true,
+    midlineLabel: '附加线',
     label: '内部分叉线',
     supportsFill: true,
     supportsMidline: true,
@@ -475,6 +575,7 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
   // ===== 4. Prediction, Volume & Measurement =====
   longPosition: {
     label: '多头仓位',
+    isPosition: true,
     supportsFill: true,
     supportsText: true,
     defaultColor: '#12b886',
@@ -483,6 +584,7 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
   },
   shortPosition: {
     label: '空头仓位',
+    isPosition: true,
     supportsFill: true,
     supportsText: true,
     defaultColor: '#f23645',
@@ -524,6 +626,7 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     pointLabels: ['锚定起始K线'],
   },
   fixedRangeVolumeProfile: {
+    fillIsBody: true,
     label: '固定范围成交量分布图',
     supportsFill: true,
     supportsText: true,
@@ -531,6 +634,7 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     pointLabels: ['范围起点', '范围终点'],
   },
   anchoredVolumeProfile: {
+    fillIsBody: true,
     label: '锚定成交量分布图',
     supportsFill: true,
     supportsText: true,
@@ -681,6 +785,7 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
   textNote: {
     label: '文字',
     supportsText: true,
+    textOnly: true,
     defaultText: '文字标注',
     pointLabels: ['文字位置'],
   },
@@ -788,6 +893,13 @@ export function normalizeDrawingConfig(
     cfg.text = meta.defaultText;
   }
 
+  if (typeof obj.textColor === 'string' && obj.textColor.trim()) {
+    cfg.textColor = obj.textColor.trim();
+  }
+  if (typeof obj.textSize === 'number' && Number.isFinite(obj.textSize) && obj.textSize > 0) {
+    cfg.textSize = obj.textSize;
+  }
+
   if (typeof obj.extendLeft === 'boolean') {
     cfg.extendLeft = obj.extendLeft;
   }
@@ -800,6 +912,14 @@ export function normalizeDrawingConfig(
       obj.fillOpacity,
       meta?.defaultFillOpacity ?? (isFib ? 0.1 : 0.13),
     );
+    if (!meta?.fillIsBody) {
+      cfg.showFill = obj.showFill !== false;
+      // Drawings saved before the on/off switch hid their background with opacity 0.
+      if (obj.showFill === undefined && cfg.fillOpacity === 0) {
+        cfg.showFill = false;
+        cfg.fillOpacity = meta?.defaultFillOpacity ?? (isFib ? 0.1 : 0.13);
+      }
+    }
   }
 
   if (meta?.supportsMidline) {
@@ -807,6 +927,33 @@ export function normalizeDrawingConfig(
       typeof obj.showMidline === 'boolean'
         ? obj.showMidline
         : Boolean(meta.defaultShowMidline);
+  }
+
+  if (meta?.isPosition) {
+    Object.assign(cfg, parsePositionSizing(obj, loadPositionDefaults()));
+  }
+
+  if (meta?.isPitchfork) {
+    if (typeof obj.medianColor === 'string' && obj.medianColor.trim()) {
+      cfg.medianColor = obj.medianColor.trim();
+    }
+    if (typeof obj.medianWidth === 'number' && Number.isFinite(obj.medianWidth) && obj.medianWidth > 0) {
+      cfg.medianWidth = obj.medianWidth;
+    }
+    if (obj.medianStyle === 'solid' || obj.medianStyle === 'dashed') cfg.medianStyle = obj.medianStyle;
+  }
+
+  if (toolName === 'regressionTrend') {
+    cfg.showUpper = obj.showUpper !== false;
+    cfg.showLower = obj.showLower !== false;
+    cfg.showPearson = obj.showPearson !== false;
+  }
+
+  if (toolName === 'gannBox') {
+    cfg.gannShowPrice = obj.gannShowPrice !== false;
+    cfg.gannShowTime = obj.gannShowTime !== false;
+    cfg.gannShowLabels = obj.gannShowLabels !== false;
+    cfg.gannReverse = obj.gannReverse === true;
   }
 
   if (isFib) {
@@ -834,10 +981,25 @@ export function normalizeDrawingConfig(
     cfg.fibShowPercents = obj.fibShowPercents !== false;
     cfg.fibPercentMode = obj.fibPercentMode === 'percent' ? 'percent' : 'ratio';
     cfg.fibShowTrendline = obj.fibShowTrendline !== false;
-    cfg.fibLabelAlign = obj.fibLabelAlign === 'right' ? 'right' : 'left';
+    cfg.fibLabelAlign =
+      obj.fibLabelAlign === 'right' || obj.fibLabelAlign === 'center' ? obj.fibLabelAlign : 'left';
+    cfg.fibLabelVAlign =
+      obj.fibLabelVAlign === 'middle' || obj.fibLabelVAlign === 'bottom' ? obj.fibLabelVAlign : 'top';
+    cfg.fibFontSize = positiveOr(obj.fibFontSize, 11);
+    if (typeof obj.fibOneColor === 'string' && obj.fibOneColor.trim()) {
+      cfg.fibOneColor = obj.fibOneColor.trim();
+    }
+    cfg.fibTrendWidth = positiveOr(obj.fibTrendWidth, 1);
+    cfg.fibTrendStyle = obj.fibTrendStyle === 'solid' ? 'solid' : 'dashed';
+    cfg.fibLogScale = obj.fibLogScale === true;
   }
 
   return cfg;
+}
+
+/** Fill alpha to draw with: 0 while the background is switched off. */
+export function fillAlpha(cfg: DrawingConfig): number | undefined {
+  return cfg.showFill === false ? 0 : cfg.fillOpacity;
 }
 
 export function computeFibLevelPrices(
@@ -845,13 +1007,17 @@ export function computeFibLevelPrices(
   p1: number,
   levels: FibLevelItem[],
   reverse: boolean,
+  logScale = false,
 ): Array<FibLevelItem & { price: number }> {
   const result: Array<FibLevelItem & { price: number }> = [];
+  // Log spacing needs positive prices; otherwise fall back to linear.
+  const useLog = logScale && p0 > 0 && p1 > 0;
+  const [from, to] = reverse ? [p0, p1] : [p1, p0];
   for (const lv of levels) {
     if (!lv.enabled || !Number.isFinite(lv.value)) continue;
-    const price = reverse
-      ? p0 + (p1 - p0) * lv.value
-      : p1 + (p0 - p1) * lv.value;
+    const price = useLog
+      ? Math.exp(Math.log(from) + (Math.log(to) - Math.log(from)) * lv.value)
+      : from + (to - from) * lv.value;
     result.push({
       value: lv.value,
       color: lv.color,
@@ -860,6 +1026,11 @@ export function computeFibLevelPrices(
     });
   }
   return result;
+}
+
+/** A level's color, or the drawing's single color when one is set. */
+export function fibLevelColor(cfg: DrawingConfig, levelColor: string): string {
+  return cfg.fibOneColor || levelColor;
 }
 
 export function loadDefaultFibTemplate(): Partial<DrawingConfig> {

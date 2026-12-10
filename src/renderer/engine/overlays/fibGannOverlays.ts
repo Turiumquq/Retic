@@ -1,9 +1,13 @@
-import { registerOverlay, type OverlayFigure } from 'klinecharts';
+import type { OverlayFigure } from 'klinecharts';
+import { registerOverlay } from './registerDrawingOverlay.js';
 import {
   computeFibLevelPrices,
   DEFAULT_FIB_EXT_LEVELS,
   DEFAULT_FIB_LEVELS,
+  fibLevelColor,
+  fillAlpha,
   normalizeDrawingConfig,
+  type DrawingConfig,
 } from '../drawingConfig.js';
 import {
   clipRayToBounding,
@@ -39,6 +43,55 @@ const GANN_FAN_SPECS = [
   { label: '4×1', ratio: 4, color: '#a855f7' },
   { label: '8×1', ratio: 8, color: '#e91e63' },
 ];
+
+/** Label for a level line from `a` to `b`, placed per the drawing's label settings. */
+function fibLabelFigure(
+  cfg: DrawingConfig,
+  text: string,
+  color: string,
+  a: Point2D,
+  b: Point2D,
+): OverlayFigure {
+  const [l, r] = a.x <= b.x ? [a, b] : [b, a];
+  const align = cfg.fibLabelAlign ?? 'left';
+  const x = align === 'right' ? r.x - 6 : align === 'center' ? (l.x + r.x) / 2 : l.x + 6;
+  const span = r.x - l.x;
+  const yOnLine = Math.abs(span) < 1e-6 ? l.y : l.y + ((r.y - l.y) * (x - l.x)) / span;
+  const vAlign = cfg.fibLabelVAlign ?? 'top';
+  return {
+    type: 'text',
+    ignoreEvent: true,
+    attrs: {
+      x,
+      y: vAlign === 'top' ? yOnLine - 2 : vAlign === 'bottom' ? yOnLine + 2 : yOnLine,
+      text,
+      align,
+      baseline: vAlign === 'top' ? 'bottom' : vAlign === 'bottom' ? 'top' : 'middle',
+    },
+    styles: {
+      style: 'fill',
+      color,
+      backgroundColor: 'transparent',
+      borderSize: 0,
+      size: cfg.fibFontSize ?? 11,
+    },
+  };
+}
+
+function fibValueText(cfg: DrawingConfig, value: number): string {
+  return cfg.fibPercentMode === 'percent'
+    ? `${Number((value * 100).toFixed(2))}%`
+    : `${Number(value.toFixed(4))}`;
+}
+
+function fibTrendStyles(cfg: DrawingConfig) {
+  return {
+    style: cfg.fibTrendStyle ?? 'dashed',
+    dashedValue: [4, 4],
+    color: cfg.color || '#787b86',
+    size: cfg.fibTrendWidth ?? 1,
+  } as const;
+}
 
 export function registerFibGannOverlays(): void {
   // 1. TradingView-style bounded 2D Fibonacci Retracement
@@ -79,15 +132,17 @@ export function registerFibGannOverlays(): void {
         p1Val,
         cfg.fibLevels ?? DEFAULT_FIB_LEVELS,
         Boolean(cfg.fibReverse),
+        Boolean(cfg.fibLogScale) && yAxis?.name === 'logarithm',
       );
 
       const withY = levelPrices.map((lv) => ({
         ...lv,
+        color: fibLevelColor(cfg, lv.color),
         y: yAxis ? yAxis.convertToPixel(lv.price) : c1.y + (c0.y - c1.y) * lv.value,
       }));
 
       const figures: OverlayFigure[] = [];
-      const fillOpacity = cfg.fillOpacity ?? 0.1;
+      const fillOpacity = fillAlpha(cfg) ?? 0.1;
 
       if (fillOpacity > 0 && withY.length >= 2) {
         const sortedByVal = [...withY].sort((a, b) => a.value - b.value);
@@ -118,12 +173,7 @@ export function registerFibGannOverlays(): void {
         figures.push({
           type: 'line',
           attrs: { coordinates: [c0, c1] },
-          styles: {
-            style: 'dashed',
-            dashedValue: [4, 4],
-            color: '#787b86',
-            size: 1,
-          },
+          styles: fibTrendStyles(cfg),
         });
       }
 
@@ -131,18 +181,13 @@ export function registerFibGannOverlays(): void {
       const lineStyle = cfg.lineStyle ?? 'solid';
       const showPrices = cfg.fibShowPrices !== false;
       const showPercents = cfg.fibShowPercents !== false;
-      const percentMode = cfg.fibPercentMode === 'percent' ? 'percent' : 'ratio';
-      const alignRight = cfg.fibLabelAlign === 'right';
 
       for (const lv of withY) {
+        const a = { x: startX, y: lv.y };
+        const b = { x: endX, y: lv.y };
         figures.push({
           type: 'line',
-          attrs: {
-            coordinates: [
-              { x: startX, y: lv.y },
-              { x: endX, y: lv.y },
-            ],
-          },
+          attrs: { coordinates: [a, b] },
           styles: {
             style: lineStyle,
             dashedValue: [4, 4],
@@ -152,39 +197,14 @@ export function registerFibGannOverlays(): void {
         });
 
         const parts: string[] = [];
-        if (showPercents) {
-          parts.push(
-            percentMode === 'percent'
-              ? `${Number((lv.value * 100).toFixed(2))}%`
-              : `${Number(lv.value.toFixed(4))}`,
-          );
-        }
+        if (showPercents) parts.push(fibValueText(cfg, lv.value));
         if (showPrices) {
           const formatted = chart
             .getDecimalFold()
             .format(chart.getThousandsSeparator().format(lv.price.toFixed(precision)));
           parts.push(parts.length > 0 ? `(${formatted})` : formatted);
         }
-        if (parts.length > 0) {
-          figures.push({
-            type: 'text',
-            ignoreEvent: true,
-            attrs: {
-              x: alignRight ? endX - 6 : startX + 6,
-              y: lv.y - 2,
-              text: parts.join(' '),
-              align: alignRight ? 'right' : 'left',
-              baseline: 'bottom',
-            },
-            styles: {
-              style: 'fill',
-              color: lv.color,
-              backgroundColor: 'transparent',
-              borderSize: 0,
-              size: 11,
-            },
-          });
-        }
+        if (parts.length > 0) figures.push(fibLabelFigure(cfg, parts.join(' '), lv.color, a, b));
       }
 
       return figures;
@@ -209,7 +229,7 @@ export function registerFibGannOverlays(): void {
           {
             type: 'line',
             attrs: { coordinates: [coordinates[0], coordinates[1]] },
-            styles: { style: 'dashed', dashedValue: [4, 4], color: '#787b86', size: 1.2 },
+            styles: fibTrendStyles(cfg),
           },
         ];
       }
@@ -240,15 +260,17 @@ export function registerFibGannOverlays(): void {
         p2Val,
         cfg.fibLevels ?? DEFAULT_FIB_EXT_LEVELS,
         Boolean(cfg.fibReverse),
+        Boolean(cfg.fibLogScale) && yAxis?.name === 'logarithm',
       );
 
       const withY = levels.map((lv) => ({
         ...lv,
+        color: fibLevelColor(cfg, lv.color),
         y: yAxis ? yAxis.convertToPixel(lv.price) : c2.y + (c1.y - c0.y) * lv.value,
       }));
 
       const figures: OverlayFigure[] = [];
-      const fillOpacity = cfg.fillOpacity ?? 0.09;
+      const fillOpacity = fillAlpha(cfg) ?? 0.09;
       if (fillOpacity > 0 && withY.length >= 2) {
         const sorted = [...withY].sort((a, b) => a.value - b.value);
         for (let i = 0; i < sorted.length - 1; i++) {
@@ -269,7 +291,7 @@ export function registerFibGannOverlays(): void {
         figures.push({
           type: 'line',
           attrs: { coordinates: [c0, c1, c2] },
-          styles: { style: 'dashed', dashedValue: [4, 4], color: '#787b86', size: 1 },
+          styles: fibTrendStyles(cfg),
         });
       }
 
@@ -277,51 +299,22 @@ export function registerFibGannOverlays(): void {
       const lineStyle = cfg.lineStyle ?? 'solid';
       const showPrices = cfg.fibShowPrices !== false;
       const showPercents = cfg.fibShowPercents !== false;
-      const percentMode = cfg.fibPercentMode === 'percent' ? 'percent' : 'ratio';
-      const alignRight = cfg.fibLabelAlign === 'right';
 
       for (const lv of withY) {
+        const a = { x: startX, y: lv.y };
+        const b = { x: endX, y: lv.y };
         figures.push({
           type: 'line',
-          attrs: {
-            coordinates: [
-              { x: startX, y: lv.y },
-              { x: endX, y: lv.y },
-            ],
-          },
+          attrs: { coordinates: [a, b] },
           styles: { style: lineStyle, dashedValue: [4, 4], color: lv.color, size: lineSize },
         });
         const parts: string[] = [];
-        if (showPercents) {
-          parts.push(
-            percentMode === 'percent'
-              ? `${Number((lv.value * 100).toFixed(2))}%`
-              : `${Number(lv.value.toFixed(4))}`,
-          );
-        }
+        if (showPercents) parts.push(fibValueText(cfg, lv.value));
         if (showPrices) {
-          parts.push(`(${lv.price.toFixed(precision)})`);
+          const formatted = lv.price.toFixed(precision);
+          parts.push(parts.length > 0 ? `(${formatted})` : formatted);
         }
-        if (parts.length > 0) {
-          figures.push({
-            type: 'text',
-            ignoreEvent: true,
-            attrs: {
-              x: alignRight ? endX - 6 : startX + 6,
-              y: lv.y - 2,
-              text: parts.join(' '),
-              align: alignRight ? 'right' : 'left',
-              baseline: 'bottom',
-            },
-            styles: {
-              style: 'fill',
-              color: lv.color,
-              backgroundColor: 'transparent',
-              borderSize: 0,
-              size: 11,
-            },
-          });
-        }
+        if (parts.length > 0) figures.push(fibLabelFigure(cfg, parts.join(' '), lv.color, a, b));
       }
 
       return figures;
@@ -352,8 +345,10 @@ export function registerFibGannOverlays(): void {
       }
 
       const [c0, c1, c2] = coordinates;
-      const levels = (cfg.fibLevels ?? DEFAULT_FIB_LEVELS).filter((lv) => lv.enabled);
-      const fillOpacity = cfg.fillOpacity ?? 0.09;
+      const levels = (cfg.fibLevels ?? DEFAULT_FIB_LEVELS)
+        .filter((lv) => lv.enabled)
+        .map((lv) => ({ ...lv, color: fibLevelColor(cfg, lv.color) }));
+      const fillOpacity = fillAlpha(cfg) ?? 0.09;
       const lineSize = cfg.lineWidth ?? 1.25;
       const lineStyle = cfg.lineStyle ?? 'solid';
 
@@ -419,24 +414,7 @@ export function registerFibGannOverlays(): void {
           styles: { style: lineStyle, dashedValue: [4, 4], color: lv.color, size: lineSize },
         });
         if (cfg.fibShowPercents !== false) {
-          figures.push({
-            type: 'text',
-            ignoreEvent: true,
-            attrs: {
-              x: span[0].x + 6,
-              y: span[0].y - 2,
-              text: `${Number(lv.value.toFixed(3))}`,
-              align: 'left',
-              baseline: 'bottom',
-            },
-            styles: {
-              style: 'fill',
-              color: lv.color,
-              backgroundColor: 'transparent',
-              borderSize: 0,
-              size: 10.5,
-            },
-          });
+          figures.push(fibLabelFigure(cfg, fibValueText(cfg, lv.value), lv.color, span[0], span[1]));
         }
       }
 
@@ -540,7 +518,7 @@ export function registerFibGannOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.2;
       const lineStyle = cfg.lineStyle ?? 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.08;
+      const fillOpacity = fillAlpha(cfg) ?? 0.08;
 
       const left = Math.min(c0.x, c1.x);
       const top = Math.min(c0.y, c1.y);
@@ -689,7 +667,7 @@ export function registerFibGannOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.2;
       const lineStyle = cfg.lineStyle ?? 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.06;
+      const fillOpacity = fillAlpha(cfg) ?? 0.06;
 
       const baseR = Math.hypot(c1.x - c0.x, c1.y - c0.y);
       const figures: OverlayFigure[] = [
@@ -933,7 +911,7 @@ export function registerFibGannOverlays(): void {
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.2;
       const lineStyle = cfg.lineStyle ?? 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.08;
+      const fillOpacity = fillAlpha(cfg) ?? 0.08;
 
       if (coordinates.length === 2) {
         return [
@@ -1003,7 +981,7 @@ export function registerFibGannOverlays(): void {
       const cfg = normalizeDrawingConfig('gannBox', overlay.extendData, defaultColor);
       const lineColor = cfg.color || defaultColor;
       const lineSize = cfg.lineWidth ?? 1.15;
-      const fillOpacity = cfg.fillOpacity ?? 0.09;
+      const fillOpacity = fillAlpha(cfg) ?? 0.09;
 
       const x0 = Math.min(c0.x, c1.x);
       const y0 = Math.min(c0.y, c1.y);
@@ -1023,41 +1001,61 @@ export function registerFibGannOverlays(): void {
         },
       ];
 
+      const reverse = Boolean(cfg.gannReverse);
+      const gridStyle = (r: number) =>
+        ({
+          style: r === 0.5 ? 'solid' : 'dashed',
+          dashedValue: [3, 3],
+          color: hexToRgba(lineColor, 0.65),
+          size: 1,
+        }) as const;
+      const labelStyle = {
+        style: 'fill',
+        color: lineColor,
+        backgroundColor: 'transparent',
+        borderSize: 0,
+        size: 11,
+      } as const;
       for (const r of GANN_GRID_RATIOS) {
-        if (r > 0 && r < 1) {
-          const gy = y0 + h * r;
-          const gx = x0 + w * r;
-          figures.push(
-            {
+        // Price levels: 0 at the bottom (top when reversed). Time levels: 0 at the left (right).
+        const gy = y0 + h * (reverse ? r : 1 - r);
+        const gx = x0 + w * (reverse ? 1 - r : r);
+        if (cfg.gannShowPrice !== false) {
+          if (r > 0 && r < 1) {
+            figures.push({
               type: 'line',
               ignoreEvent: true,
-              attrs: {
-                coordinates: [
-                  { x: x0, y: gy },
-                  { x: x0 + w, y: gy },
-                ],
-              },
-              styles: { style: r === 0.5 ? 'solid' : 'dashed', dashedValue: [3, 3], color: hexToRgba(lineColor, 0.65), size: 1 },
-            },
-            {
-              type: 'line',
+              attrs: { coordinates: [{ x: x0, y: gy }, { x: x0 + w, y: gy }] },
+              styles: gridStyle(r),
+            });
+          }
+          if (cfg.gannShowLabels !== false) {
+            figures.push({
+              type: 'text',
               ignoreEvent: true,
-              attrs: {
-                coordinates: [
-                  { x: gx, y: y0 },
-                  { x: gx, y: y0 + h },
-                ],
-              },
-              styles: { style: r === 0.5 ? 'solid' : 'dashed', dashedValue: [3, 3], color: hexToRgba(lineColor, 0.65), size: 1 },
-            },
-          );
+              attrs: { x: x0 - 4, y: gy, text: String(r), align: 'right', baseline: 'middle' },
+              styles: labelStyle,
+            });
+          }
         }
-        figures.push({
-          type: 'text',
-          ignoreEvent: true,
-          attrs: { x: x0 - 4, y: y0 + h * (1 - r), text: String(r), align: 'right', baseline: 'middle' },
-          styles: { style: 'fill', color: lineColor, backgroundColor: 'transparent', borderSize: 0, size: 10 },
-        });
+        if (cfg.gannShowTime !== false) {
+          if (r > 0 && r < 1) {
+            figures.push({
+              type: 'line',
+              ignoreEvent: true,
+              attrs: { coordinates: [{ x: gx, y: y0 }, { x: gx, y: y0 + h }] },
+              styles: gridStyle(r),
+            });
+          }
+          if (cfg.gannShowLabels !== false) {
+            figures.push({
+              type: 'text',
+              ignoreEvent: true,
+              attrs: { x: gx, y: y0 + h + 4, text: String(r), align: 'center', baseline: 'top' },
+              styles: labelStyle,
+            });
+          }
+        }
       }
 
       // Diagonals
@@ -1106,7 +1104,7 @@ export function registerFibGannOverlays(): void {
         const cfg = normalizeDrawingConfig(name, overlay.extendData, defaultColor);
         const lineColor = cfg.color || defaultColor;
         const lineSize = cfg.lineWidth ?? 1.15;
-        const fillOpacity = cfg.fillOpacity ?? 0.08;
+        const fillOpacity = fillAlpha(cfg) ?? 0.08;
 
         const rawW = Math.abs(c1.x - c0.x);
         const rawH = Math.abs(c1.y - c0.y);
@@ -1190,7 +1188,7 @@ export function registerFibGannOverlays(): void {
       const cfg = normalizeDrawingConfig('gannFan', overlay.extendData, defaultColor);
       const lineSize = cfg.lineWidth ?? 1.2;
       const lineStyle = cfg.lineStyle ?? 'solid';
-      const fillOpacity = cfg.fillOpacity ?? 0.06;
+      const fillOpacity = fillAlpha(cfg) ?? 0.06;
 
       const dx = c1.x - c0.x;
       const dy = c1.y - c0.y;
