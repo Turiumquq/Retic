@@ -10,21 +10,48 @@ export type WatchlistTextEntry =
   | { kind: 'section'; name: string }
   | { kind: 'symbol'; exchange?: string; symbol: string };
 
-/** Our exchange code → the code TradingView files use. */
-const EXPORT_EXCHANGE: Record<string, string> = {
-  SH: 'SSE',
-  SZ: 'SZSE',
-  BJ: 'BSE',
+/** Index symbols whose TradingView ticker differs from ours. */
+const TV_INDEX: Record<string, [string, string]> = {
+  SPX: ['SP', 'SPX'],
+  NDX: ['NASDAQ', 'NDX'],
+  IXIC: ['NASDAQ', 'IXIC'],
+  DJIA: ['DJ', 'DJI'],
+  DJI: ['DJ', 'DJI'],
+  UDI: ['TVC', 'DXY'],
+  HSI: ['HSI', 'HSI'],
+  HSTECH: ['HSI', 'HSTECH'],
+  N225: ['TVC', 'NI225'],
+  VIX: ['TVC', 'VIX'],
 };
 
-const IMPORT_EXCHANGE: Record<string, string> = Object.fromEntries(
-  Object.entries(EXPORT_EXCHANGE).map(([ours, tv]) => [tv, ours]),
-);
+/** MT5 CFD symbols → the OANDA tickers TradingView lists for them. */
+const TV_MT5: Record<string, [string, string]> = {
+  NAS100: ['OANDA', 'NAS100USD'],
+  US30: ['OANDA', 'US30USD'],
+  US500: ['OANDA', 'SPX500USD'],
+  SPX500: ['OANDA', 'SPX500USD'],
+  XAUUSD: ['OANDA', 'XAUUSD'],
+  XAGUSD: ['OANDA', 'XAGUSD'],
+};
 
-function normalizeExchange(exchange: string | undefined): string | undefined {
-  if (!exchange) return undefined;
-  const up = exchange.trim().toUpperCase();
-  return IMPORT_EXCHANGE[up] ?? up;
+const CN_FUTURES: Record<string, string> = {
+  SHFE: 'SHFE',
+  DCE: 'DCE',
+  CZCE: 'ZCE',
+  INE: 'INE',
+  GFEX: 'GFEX',
+  CFFEX: 'CFFEX',
+};
+const INTL_FUTURES = new Set(['COMEX', 'NYMEX', 'CME', 'CBOT']);
+
+const CRYPTO_EXCHANGE: Record<string, string> = {
+  BINANCE: 'BINANCE',
+  'GATE.IO': 'GATEIO',
+};
+
+interface TvSymbol {
+  exchange?: string;
+  symbol: string;
 }
 
 /** Numeric codes compare without leading zeros (HKEX:700 ≡ 00700). */
@@ -33,10 +60,81 @@ function normalizeSymbol(symbol: string): string {
   return /^\d+$/.test(up) ? up.replace(/^0+(?=\d)/, '') : up;
 }
 
+function tvKey(sym: TvSymbol): string {
+  return `${(sym.exchange ?? '').trim().toUpperCase()}:${normalizeSymbol(sym.symbol)}`;
+}
+
+/** How TradingView names this instrument; no exchange when it has no TradingView equivalent. */
+export function toTradingViewSymbol(inst: Instrument): TvSymbol {
+  const symbol = inst.symbol.trim();
+  const up = symbol.toUpperCase();
+  const ex = (inst.exchange ?? '').trim();
+  const exUp = ex.toUpperCase();
+  const secMkt = inst.secid?.split('.')[0];
+
+  if (inst.source === 'mt5') {
+    const mapped = TV_MT5[up];
+    if (mapped) return { exchange: mapped[0], symbol: mapped[1] };
+    if (inst.market === 'FOREX' && /^[A-Z]{6}$/.test(up)) return { exchange: 'FX', symbol: up };
+    return { symbol };
+  }
+  if (up === 'XAUUSD' || up === 'XAGUSD') return { exchange: 'OANDA', symbol: up };
+  // Eastmoney serves global indices as QQZS / secid 100.*, sometimes tagged with the home market.
+  const isIndex = inst.market === 'INDEX' || exUp === 'QQZS' || secMkt === '100';
+  if (isIndex && TV_INDEX[up]) {
+    const [tvEx, tvSym] = TV_INDEX[up];
+    return { exchange: tvEx, symbol: tvSym };
+  }
+  if ((inst.market === 'FOREX' || exUp === 'FX' || exUp === 'FOREX') && /^[A-Z]{6}$/.test(up)) {
+    return { exchange: 'FX', symbol: up };
+  }
+  if (CN_FUTURES[exUp]) {
+    const m = /^([a-z]+)m$/i.exec(symbol);
+    if (m) return { exchange: CN_FUTURES[exUp], symbol: `${m[1].toUpperCase()}1!` };
+  }
+  if (INTL_FUTURES.has(exUp)) {
+    const m = /^([A-Z]+)00Y$/.exec(up);
+    if (m) return { exchange: exUp, symbol: `${m[1]}1!` };
+  }
+  if (CRYPTO_EXCHANGE[exUp]) return { exchange: CRYPTO_EXCHANGE[exUp], symbol: up };
+  if (/^\d+$/.test(up)) {
+    if (exUp === 'BJ' || ex === '北交所') return { exchange: 'BSE', symbol: up };
+    if (exUp === 'SH' || ex === '上交所' || (secMkt === '1' && inst.market !== 'HK')) {
+      return { exchange: 'SSE', symbol: up };
+    }
+    if (exUp === 'SZ' || ex === '深交所' || (secMkt === '0' && inst.market !== 'HK')) {
+      return { exchange: 'SZSE', symbol: up };
+    }
+    if (inst.market === 'HK' || exUp === 'HKEX' || exUp === 'HK') {
+      return { exchange: 'HKEX', symbol: normalizeSymbol(up) };
+    }
+  }
+  if (/^[A-Z][A-Z0-9_]*$/.test(exUp)) return { exchange: exUp, symbol: up };
+  return { symbol };
+}
+
+/** What to type into our symbol search to find a TradingView ticker. */
+export function searchQueryFor(entry: TvSymbol): string {
+  const ex = (entry.exchange ?? '').trim().toUpperCase();
+  const sym = entry.symbol.trim().toUpperCase();
+  for (const [ours, [tvEx, tvSym]] of Object.entries(TV_INDEX)) {
+    if (tvEx === ex && tvSym === sym) return ours;
+  }
+  for (const [ours, [tvEx, tvSym]] of Object.entries(TV_MT5)) {
+    if (tvEx === ex && tvSym === sym) return ours;
+  }
+  const cont = /^([A-Z]+)1!$/.exec(sym);
+  if (cont) {
+    if (Object.values(CN_FUTURES).includes(ex)) return `${cont[1].toLowerCase()}m`;
+    if (INTL_FUTURES.has(ex)) return `${cont[1]}00Y`;
+  }
+  if (ex === 'HKEX' && /^\d+$/.test(sym)) return sym.padStart(5, '0');
+  return entry.symbol.trim();
+}
+
 function instrumentToken(inst: Instrument): string {
-  if (!inst.exchange) return inst.symbol;
-  const ex = EXPORT_EXCHANGE[inst.exchange.toUpperCase()] ?? inst.exchange;
-  return `${ex}:${inst.symbol}`;
+  const tv = toTradingViewSymbol(inst);
+  return tv.exchange ? `${tv.exchange}:${tv.symbol}` : tv.symbol;
 }
 
 export function serializeWatchlistText(col: WatchlistCollection): string {
@@ -79,16 +177,14 @@ export function parseWatchlistText(text: string): WatchlistTextEntry[] {
   return entries;
 }
 
-/** 2 = symbol and exchange agree, 1 = symbol agrees and exchange unknown on one side, 0 = no match. */
-export function matchInstrument(
-  inst: Instrument,
-  entry: { exchange?: string; symbol: string },
-): 0 | 1 | 2 {
-  if (normalizeSymbol(inst.symbol) !== normalizeSymbol(entry.symbol)) return 0;
-  const want = normalizeExchange(entry.exchange);
-  const have = normalizeExchange(inst.exchange);
-  if (!want || !have) return 1;
-  return want === have ? 2 : 0;
+/** 2 = same TradingView ticker, 1 = same symbol with no exchange to check, 0 = no match. */
+export function matchInstrument(inst: Instrument, entry: TvSymbol): 0 | 1 | 2 {
+  const tv = toTradingViewSymbol(inst);
+  if (entry.exchange && tv.exchange) return tvKey(tv) === tvKey(entry) ? 2 : 0;
+  const sameSymbol =
+    normalizeSymbol(tv.symbol) === normalizeSymbol(entry.symbol) ||
+    normalizeSymbol(inst.symbol) === normalizeSymbol(entry.symbol);
+  return sameSymbol ? 1 : 0;
 }
 
 export function pickInstrument(
@@ -139,7 +235,7 @@ export async function resolveWatchlistText(
     let inst = pickInstrument(known, entry);
     if (!inst || matchInstrument(inst, entry) < 2) {
       try {
-        const found = pickInstrument(await search(entry.symbol), entry);
+        const found = pickInstrument(await search(searchQueryFor(entry)), entry);
         if (found && (!inst || matchInstrument(found, entry) > matchInstrument(inst, entry))) {
           inst = found;
         }
