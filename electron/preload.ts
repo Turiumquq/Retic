@@ -93,6 +93,9 @@ const api: TradingAPI = {
   exportWorkspaceJson: (state: PersistedState) =>
     ipcRenderer.invoke('workspace:export-json', state),
   importWorkspaceJson: () => ipcRenderer.invoke('workspace:import-json'),
+  exportWatchlistText: (name: string, text: string) =>
+    ipcRenderer.invoke('watchlist:export-txt', name, text),
+  importWatchlistText: () => ipcRenderer.invoke('watchlist:import-txt'),
   saveChartScreenshot: (dataUrl: string, defaultFileName: string) =>
     ipcRenderer.invoke('chart:save-screenshot', dataUrl, defaultFileName),
   searchSymbols: (query: string, market?: MarketCategory | 'ALL') =>

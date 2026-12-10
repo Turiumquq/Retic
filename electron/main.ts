@@ -812,6 +812,32 @@ function registerIpcHandlers(): void {
     return parsed as Partial<PersistedState>;
   });
 
+  ipcMain.handle('watchlist:export-txt', async (_event, name: string, text: string) => {
+    const safeName = String(name || 'watchlist').replace(/[\\/:*?"<>|]+/g, '_');
+    const res = await dialog.showSaveDialog(senderWindow(_event.sender)!, {
+      title: '导出列表',
+      defaultPath: `${safeName}.txt`,
+      filters: [{ name: '文本文件', extensions: ['txt'] }],
+    });
+    if (res.canceled || !res.filePath) return false;
+    fs.writeFileSync(res.filePath, String(text), 'utf8');
+    return true;
+  });
+
+  ipcMain.handle('watchlist:import-txt', async (_event) => {
+    const res = await dialog.showOpenDialog(senderWindow(_event.sender)!, {
+      title: '导入列表',
+      properties: ['openFile'],
+      filters: [{ name: '文本文件', extensions: ['txt'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const filePath = res.filePaths[0];
+    return {
+      name: path.basename(filePath, path.extname(filePath)),
+      text: fs.readFileSync(filePath, 'utf8'),
+    };
+  });
+
   ipcMain.handle(
     'chart:save-screenshot',
     async (_event, dataUrl: string, defaultFileName: string) => {

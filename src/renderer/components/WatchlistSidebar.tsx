@@ -70,6 +70,11 @@ import {
   sortWatchlist,
 } from '../utils/watchlistUtils.js';
 import { ContextMenu, type ContextMenuNode } from './ContextMenu.js';
+import {
+  parseWatchlistText,
+  resolveWatchlistText,
+  serializeWatchlistText,
+} from '../../shared/watchlistText.js';
 import { SymbolIcon } from './SymbolIcon.js';
 import { useDismiss } from '../utils/useDismiss.js';
 import { WatchlistItemModal } from './WatchlistItemModal.js';
@@ -94,6 +99,15 @@ const EXT_SESSION_META: Record<
 function getDisplayLabel(item: Instrument, mode: WatchlistLabelMode): string {
   return resolveInstrumentLabel(item, mode);
 }
+
+type ListInputKind = 'copy' | 'rename' | 'folder' | 'new';
+
+const LIST_INPUT_LABEL: Record<ListInputKind, string> = {
+  copy: '副本名称',
+  rename: '列表名称',
+  folder: '分组名称',
+  new: '列表名称',
+};
 
 const FLAG_ORDER: WatchlistFlag[] = ['red', 'orange', 'yellow', 'green', 'blue'];
 
@@ -156,6 +170,9 @@ export const WatchlistSidebar: React.FC = () => {
     createWatchlist,
     renameWatchlist,
     deleteWatchlist,
+    clearWatchlist,
+    importWatchlist,
+    showToast,
     addInstrumentToOtherWatchlist,
     createFolder,
     renameFolder,
@@ -195,6 +212,9 @@ export const WatchlistSidebar: React.FC = () => {
       createWatchlist: s.createWatchlist,
       renameWatchlist: s.renameWatchlist,
       deleteWatchlist: s.deleteWatchlist,
+      clearWatchlist: s.clearWatchlist,
+      importWatchlist: s.importWatchlist,
+      showToast: s.showToast,
       addInstrumentToOtherWatchlist: s.addInstrumentToOtherWatchlist,
       createFolder: s.createFolder,
       renameFolder: s.renameFolder,
@@ -223,20 +243,95 @@ export const WatchlistSidebar: React.FC = () => {
   const folders = activeCollection?.folders ?? [];
 
   const [listDropdownOpen, setListDropdownOpen] = useState(false);
-  const [newListName, setNewListName] = useState('');
-  const [renamingListId, setRenamingListId] = useState<string | null>(null);
+  /** The list-menu row currently turned into a name input. */
+  const [listInput, setListInput] = useState<{ kind: ListInputKind; text: string } | null>(null);
+  /** Destructive list-menu rows ask for a second click. */
+  const [confirmingList, setConfirmingList] = useState<'clear' | 'delete' | null>(null);
   const listAnchorRef = useRef<HTMLDivElement | null>(null);
-  useDismiss(listDropdownOpen, listAnchorRef, () => {
+  const closeListMenu = () => {
     setListDropdownOpen(false);
-    setRenamingListId(null);
-    setCreating(null);
-  });
-  const [renameListText, setRenameListText] = useState('');
+    setListInput(null);
+    setConfirmingList(null);
+  };
+  useDismiss(listDropdownOpen, listAnchorRef, closeListMenu);
+
+  const submitListInput = () => {
+    if (!listInput || !activeCollection) return;
+    const text = listInput.text.trim();
+    if (!text) return;
+    if (listInput.kind === 'copy') createWatchlist(text, activeCollection.id);
+    else if (listInput.kind === 'rename') renameWatchlist(activeCollection.id, text);
+    else if (listInput.kind === 'folder') createFolder(text);
+    else createWatchlist(text);
+    closeListMenu();
+  };
+
+  const listActionRow = (kind: ListInputKind, label: string, initialText: string) =>
+    listInput?.kind === kind ? (
+      <input
+        key={kind}
+        autoFocus
+        className="wl-menu-input"
+        value={listInput.text}
+        aria-label={LIST_INPUT_LABEL[kind]}
+        placeholder={LIST_INPUT_LABEL[kind]}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => setListInput({ kind, text: e.target.value })}
+        onBlur={() => setListInput(null)}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter') submitListInput();
+          else if (e.key === 'Escape') setListInput(null);
+        }}
+      />
+    ) : (
+      <button
+        key={kind}
+        className="dropdown-item"
+        onClick={() => {
+          setConfirmingList(null);
+          setListInput({ kind, text: initialText });
+        }}
+      >
+        {label}
+      </button>
+    );
+
+  const handleImportList = async () => {
+    closeListMenu();
+    const file = await window.tradingAPI.importWatchlistText();
+    if (!file) return;
+    const entries = parseWatchlistText(file.text);
+    if (!entries.some((e) => e.kind === 'symbol')) {
+      showToast('文件里没有品种', 'error');
+      return;
+    }
+    const known = watchlists.flatMap((w) => w.instruments);
+    const res = await resolveWatchlistText(entries, known, (q) =>
+      window.tradingAPI.searchSymbols(q, 'ALL'),
+    );
+    if (res.instruments.length === 0) {
+      showToast('没有识别出品种', 'error');
+      return;
+    }
+    importWatchlist(file.name, res);
+    if (res.missing.length > 0) {
+      const shown = res.missing.slice(0, 5).join('、');
+      const more = res.missing.length > 5 ? ` 等 ${res.missing.length} 个` : '';
+      showToast(`未识别：${shown}${more}`, 'info');
+    }
+  };
+
+  const handleExportList = async () => {
+    closeListMenu();
+    if (!activeCollection) return;
+    await window.tradingAPI.exportWatchlistText(
+      activeCollection.name,
+      serializeWatchlistText(activeCollection),
+    );
+  };
 
   const [flagFilter, setFlagFilter] = useState<WatchlistFlag | 'ALL'>('ALL');
-  /** Which "新建…" row of the list dropdown is being typed into. */
-  const [creating, setCreating] = useState<'list' | 'folder' | null>(null);
-  const [newFolderName, setNewFolderName] = useState('');
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const settingsAnchorRef = useRef<HTMLDivElement | null>(null);
   useDismiss(settingsMenuOpen, settingsAnchorRef, () => setSettingsMenuOpen(false));
@@ -728,7 +823,7 @@ export const WatchlistSidebar: React.FC = () => {
       {
         type: 'submenu',
         key: 'move-folder',
-        label: '移动到分类文件夹',
+        label: '移动到分组',
         icon: <FolderInput size={13} />,
         items: [
           ...folders.map((f) => ({
@@ -821,14 +916,14 @@ export const WatchlistSidebar: React.FC = () => {
     {
       type: 'item',
       key: 'toggle',
-      label: folder.collapsed ? '展开分类' : '收起分类',
+      label: folder.collapsed ? '展开分组' : '收起分组',
       icon: folder.collapsed ? <FolderOpen size={13} /> : <Folder size={13} />,
       onClick: () => toggleFolderCollapsed(folder.id),
     },
     {
       type: 'item',
       key: 'rename',
-      label: '重命名分类',
+      label: '重命名分组',
       icon: <Edit3 size={13} />,
       onClick: () => {
         setRenamingFolderId(folder.id);
@@ -838,7 +933,7 @@ export const WatchlistSidebar: React.FC = () => {
     {
       type: 'item',
       key: 'move-up',
-      label: '上移分类',
+      label: '上移分组',
       icon: <ChevronUp size={13} />,
       disabled: idx === 0,
       onClick: () => moveFolder(folder.id, 'up'),
@@ -846,7 +941,7 @@ export const WatchlistSidebar: React.FC = () => {
     {
       type: 'item',
       key: 'move-down',
-      label: '下移分类',
+      label: '下移分组',
       icon: <ChevronDown size={13} />,
       disabled: idx >= folders.length - 1,
       onClick: () => moveFolder(folder.id, 'down'),
@@ -855,14 +950,14 @@ export const WatchlistSidebar: React.FC = () => {
     {
       type: 'item',
       key: 'del-keep',
-      label: '解散分类',
+      label: '解散分组',
       icon: <Trash2 size={13} />,
       onClick: () => deleteFolder(folder.id, false),
     },
     {
       type: 'item',
       key: 'del-all',
-      label: '删除分类及组内品种',
+      label: '删除分组及组内品种',
       icon: <Trash2 size={13} />,
       danger: true,
       onClick: () => deleteFolder(folder.id, true),
@@ -1119,150 +1214,75 @@ export const WatchlistSidebar: React.FC = () => {
             </span>
           </button>
 
-          {listDropdownOpen && (
-            <>
-              <div className="dropdown-menu" style={{ minWidth: 236, zIndex: 120 }}>
+          {listDropdownOpen && activeCollection && (
+            <div className="dropdown-menu wl-list-menu">
+              {listActionRow('copy', '制作副本…', `${activeCollection.name} 副本`)}
+              {listActionRow('rename', '重命名', activeCollection.name)}
+              {grouping === 'custom' && listActionRow('folder', '添加分组', '')}
+              {(collectionInstruments.length > 0 || folders.length > 0) && (
+                <button
+                  className={`dropdown-item ${confirmingList === 'clear' ? 'danger-confirm' : ''}`}
+                  onClick={() => {
+                    if (confirmingList !== 'clear') {
+                      setConfirmingList('clear');
+                      return;
+                    }
+                    clearWatchlist(activeCollection.id);
+                    closeListMenu();
+                  }}
+                >
+                  {confirmingList === 'clear' ? '确认清空' : '清空列表'}
+                </button>
+              )}
+              {watchlists.length > 1 && (
+                <button
+                  className={`dropdown-item ${confirmingList === 'delete' ? 'danger-confirm' : ''}`}
+                  onClick={() => {
+                    if (confirmingList !== 'delete') {
+                      setConfirmingList('delete');
+                      return;
+                    }
+                    deleteWatchlist(activeCollection.id);
+                    closeListMenu();
+                  }}
+                >
+                  {confirmingList === 'delete' ? '确认删除' : '删除列表'}
+                </button>
+              )}
+
+              <div className="context-menu-sep" />
+
+              {listActionRow('new', '新建列表…', '')}
+              <button className="dropdown-item" onClick={() => void handleImportList()}>
+                导入列表…
+              </button>
+              <button className="dropdown-item" onClick={() => void handleExportList()}>
+                导出列表…
+              </button>
+
+              <div className="context-menu-sep" />
+
+              <div className="wl-list-switch">
                 {watchlists.map((wl) => {
-                  const isCurrent = wl.id === activeCollection?.id;
+                  const isCurrent = wl.id === activeCollection.id;
                   return (
-                    <div
+                    <button
                       key={wl.id}
-                      className={`dropdown-item ${isCurrent ? 'active' : ''}`}
-                      style={{ cursor: 'pointer', padding: '5px 8px' }}
+                      className={`dropdown-item wl-list-switch-item ${isCurrent ? 'current' : ''}`}
                       onClick={() => {
-                        if (renamingListId === wl.id) return;
                         setActiveWatchlist(wl.id);
-                        setListDropdownOpen(false);
+                        closeListMenu();
                       }}
                     >
-                      {renamingListId === wl.id ? (
-                        <input
-                          autoFocus
-                          value={renameListText}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => setRenameListText(e.target.value)}
-                          onBlur={() => {
-                            if (renameListText.trim()) renameWatchlist(wl.id, renameListText);
-                            setRenamingListId(null);
-                          }}
-                          onKeyDown={(e) => {
-                            e.stopPropagation();
-                            if (e.key === 'Enter' && renameListText.trim()) {
-                              renameWatchlist(wl.id, renameListText);
-                              setRenamingListId(null);
-                            } else if (e.key === 'Escape') {
-                              setRenamingListId(null);
-                            }
-                          }}
-                          style={{ flex: 1, padding: '2px 6px', fontSize: 'var(--ui-font-sm)' }}
-                        />
-                      ) : (
-                        <>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                            {isCurrent && <Check size={12} color="var(--accent-text)" />}
-                            <span
-                              style={{
-                                whiteSpace: 'nowrap',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                              }}
-                            >
-                              {wl.name}
-                            </span>
-                          </span>
-                          <div
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <button
-                              className="wl-icon-btn"
-                              style={{ width: 20, height: 20 }}
-                              onClick={() => {
-                                setRenamingListId(wl.id);
-                                setRenameListText(wl.name);
-                              }}
-                            >
-                              <Edit3 size={11} />
-                            </button>
-                            <button
-                              className="wl-icon-btn"
-                              style={{ width: 20, height: 20 }}
-                              data-tip="复制为新自选表"
-                              onClick={() => {
-                                createWatchlist(`${wl.name} 副本`, wl.id);
-                                setListDropdownOpen(false);
-                              }}
-                            >
-                              <Copy size={11} />
-                            </button>
-                            {watchlists.length > 1 && (
-                              <button
-                                className="wl-icon-btn danger-hover"
-                                style={{ width: 20, height: 20 }}
-                                onClick={() => deleteWatchlist(wl.id)}
-                              >
-                                <Trash2 size={11} />
-                              </button>
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </div>
+                      <span className="wl-settings-check">
+                        {isCurrent && <Check size={12} />}
+                      </span>
+                      <span className="wl-list-switch-name">{wl.name}</span>
+                    </button>
                   );
                 })}
-
-                <div className="context-menu-sep" />
-
-                {creating === 'list' ? (
-                  <input
-                    autoFocus
-                    className="wl-menu-input"
-                    value={newListName}
-                    onChange={(e) => setNewListName(e.target.value)}
-                    placeholder="自选表名称"
-                    onBlur={() => setCreating(null)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && newListName.trim()) {
-                        createWatchlist(newListName);
-                        setNewListName('');
-                        setCreating(null);
-                        setListDropdownOpen(false);
-                      } else if (e.key === 'Escape') {
-                        setCreating(null);
-                      }
-                    }}
-                  />
-                ) : (
-                  <button className="dropdown-item" onClick={() => setCreating('list')}>
-                    新建自选表
-                  </button>
-                )}
-                {creating === 'folder' ? (
-                  <input
-                    autoFocus
-                    className="wl-menu-input"
-                    value={newFolderName}
-                    onChange={(e) => setNewFolderName(e.target.value)}
-                    placeholder="分组名称"
-                    onBlur={() => setCreating(null)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && newFolderName.trim()) {
-                        createFolder(newFolderName);
-                        setNewFolderName('');
-                        setCreating(null);
-                        setListDropdownOpen(false);
-                      } else if (e.key === 'Escape') {
-                        setCreating(null);
-                      }
-                    }}
-                  />
-                ) : (
-                  <button className="dropdown-item" onClick={() => setCreating('folder')}>
-                    新建分组
-                  </button>
-                )}
               </div>
-            </>
+            </div>
           )}
         </div>
 
@@ -1602,7 +1622,7 @@ export const WatchlistSidebar: React.FC = () => {
                             borderBottom: '1px solid var(--border-row)',
                           }}
                         >
-                          空分类
+                          空分组
                         </div>
                       ) : (
                         items.map(renderRow)

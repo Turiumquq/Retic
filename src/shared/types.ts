@@ -655,6 +655,8 @@ export interface TradingAPI {
   onWindowMaximizedChange: (callback: (maximized: boolean) => void) => () => void;
   exportWorkspaceJson: (state: PersistedState) => Promise<boolean>;
   importWorkspaceJson: () => Promise<Partial<PersistedState> | null>;
+  exportWatchlistText: (name: string, text: string) => Promise<boolean>;
+  importWatchlistText: () => Promise<{ name: string; text: string } | null>;
   saveChartScreenshot: (dataUrl: string, defaultFileName: string) => Promise<boolean>;
   searchSymbols: (query: string, market?: MarketCategory | 'ALL') => Promise<Instrument[]>;
   getKlines: (params: KlineRequestParams) => Promise<Candle[]>;

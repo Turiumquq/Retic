@@ -2159,7 +2159,46 @@ body.wl-resizing * {
   color: var(--accent-text);
 }
 
-/* 自选表下拉里"新建自选表 / 新建分组"点开后的输入框 */
+/* 自选表下拉菜单：当前列表操作 / 新建与导入导出 / 切换列表 */
+.wl-list-menu {
+  min-width: 200px;
+}
+
+.wl-list-menu .dropdown-item {
+  justify-content: flex-start;
+  color: var(--text-primary);
+}
+
+.wl-list-menu .dropdown-item.danger-confirm,
+.wl-list-menu .dropdown-item.danger-confirm:hover {
+  color: var(--danger-text);
+  background: var(--danger-soft);
+}
+
+.wl-list-switch {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.wl-list-menu .dropdown-item.wl-list-switch-item {
+  gap: 6px;
+}
+
+.wl-list-switch-item.current {
+  font-weight: 600;
+}
+
+.wl-list-switch-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 自选表下拉里点"制作副本 / 重命名 / 添加分组 / 新建列表"后就地出现的输入框 */
 .wl-menu-input {
   margin: 1px 0;
   padding: 5px 8px;

@@ -331,6 +331,13 @@ interface AppStore extends PersistedState {
   createWatchlist: (name: string, duplicateFromId?: string) => string;
   renameWatchlist: (id: string, newName: string) => void;
   deleteWatchlist: (id: string) => void;
+  /** Remove every instrument and folder from a list; the list itself stays. */
+  clearWatchlist: (id: string) => void;
+  /** Create a list from imported instruments and folders, and switch to it. */
+  importWatchlist: (
+    name: string,
+    data: { instruments: Instrument[]; folders: Array<{ name: string; instrumentIds: string[] }> },
+  ) => string;
   addInstrumentToOtherWatchlist: (targetWatchlistId: string, instrument: Instrument) => void;
 
   createFolder: (name: string) => void;
@@ -1834,6 +1841,50 @@ export const useAppStore = create<AppStore>((set, get) => ({
     });
     schedulePersist(get);
     void get().refreshQuotes();
+  },
+
+  clearWatchlist: (id) => {
+    set((state) => {
+      const target = state.watchlists.find((w) => w.id === id);
+      if (!target) return state;
+      const watchlists = state.watchlists.map((w) =>
+        w.id === id ? { ...w, instruments: [], folders: [] } : w,
+      );
+      const stillUsed = new Set(watchlists.flatMap((w) => w.instruments.map((i) => i.id)));
+      const watchlistMeta = { ...state.watchlistMeta };
+      for (const inst of target.instruments) {
+        if (!stillUsed.has(inst.id)) delete watchlistMeta[inst.id];
+      }
+      return {
+        watchlists,
+        watchlistMeta,
+        watchlist: state.activeWatchlistId === id ? [] : state.watchlist,
+      };
+    });
+    schedulePersist(get);
+  },
+
+  importWatchlist: (name, data) => {
+    const id = makeInstanceId('wl');
+    const collection: WatchlistCollection = {
+      id,
+      name: name.trim() || '导入的列表',
+      instruments: [...data.instruments],
+      folders: data.folders.map((f) => ({
+        id: makeInstanceId('fld'),
+        name: f.name,
+        collapsed: false,
+        instrumentIds: [...f.instrumentIds],
+      })),
+    };
+    set((state) => ({
+      watchlists: [...state.watchlists, collection],
+      activeWatchlistId: id,
+      watchlist: collection.instruments,
+    }));
+    schedulePersist(get);
+    if (collection.instruments.length > 0) void get().refreshQuotes();
+    return id;
   },
 
   addInstrumentToOtherWatchlist: (targetWatchlistId, instrument) => {
