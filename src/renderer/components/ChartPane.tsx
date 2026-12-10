@@ -10,7 +10,6 @@ import {
   utils as klineUtils,
 } from 'klinecharts';
 import {
-  ArrowRightToLine,
   ChevronLeft,
   ChevronRight,
   Maximize2,
@@ -125,7 +124,7 @@ import {
   formatVolumeCompact,
 } from '../utils/chartFormat.js';
 import { getEffectivePrecision } from '../utils/watchlistUtils.js';
-import { LiveBarBuffer, placeOlderBar } from '../utils/liveBars.js';
+import { LiveBarBuffer, mergeFetchedBars, placeOlderBar } from '../utils/liveBars.js';
 import {
   getKlineSnapshot,
   resolveEmptyInitRetryDelayMs,
@@ -420,6 +419,23 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     timer: ReturnType<typeof setTimeout> | null;
   }>({ key: '', count: 0, timer: null });
   const lastEmptyHealAtRef = useRef(0);
+  /**
+   * Set while a reload the user did not ask for runs (provider switch, gap too large
+   * to fill): no dimming, and the view goes back to the bar it showed on the right
+   * (null: it was following the latest bar, which a reload does anyway).
+   */
+  const quietReloadRef = useRef<{ rightTs: number | null } | null>(null);
+  /** The next reload nonce bump came from the data side, not from the user. */
+  const quietNextReloadRef = useRef(false);
+  const reloadKeepingView = (chart: Chart) => {
+    const list = chart.getDataList();
+    const range = chart.getVisibleRange();
+    const following = list.length === 0 || range.realTo >= list.length;
+    quietReloadRef.current = {
+      rightTs: following ? null : list[Math.max(0, Math.min(list.length - 1, range.realTo - 1))].timestamp,
+    };
+    chart.resetData();
+  };
   const clearEmptyRetry = () => {
     if (emptyRetryRef.current.timer) {
       clearTimeout(emptyRetryRef.current.timer);
@@ -520,7 +536,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     const chart = chartRef.current;
     if (!chart) return;
     const key = getDrawingKey(slotRef.current);
-    saveDrawingsForKey(key, exportChartDrawings(chart));
+    saveDrawingsForKey(key, exportChartDrawings(chart), slotRef.current.slotId);
   };
 
   const drawingCallbacksRef = useRef<DrawingEventCallbacks>({
@@ -708,6 +724,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     // whole series rather than stitching bars from two sources.
     const offReset = window.tradingAPI.onKlineReset(({ subId: incomingId }) => {
       if (incomingId !== subId || replayDataRef.current) return;
+      quietNextReloadRef.current = true;
       setReloadNonce((n) => n + 1);
     });
 
@@ -781,6 +798,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           // A late correction of the previous day's last bar is not a new day.
           if (tickDay < activeDay) return false;
           rawAreaBarsCacheRef.current = null;
+          quietNextReloadRef.current = true;
           setReloadNonce((n) => n + 1);
           return false;
         }
@@ -908,8 +926,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
         const seq = ++loadSeqRef.current;
         const filter = effectiveSessionFilterRef.current;
+        const quiet = type === 'init' ? quietReloadRef.current : null;
         if (type === 'init') {
-          setLoading(true);
+          quietReloadRef.current = null;
+          if (!quiet) setLoading(true);
           setEmptySessionNotice(null);
           setEmptyDataNotice(null);
         }
@@ -1145,7 +1165,22 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                   chartRef.current === chart &&
                   snapshotIsBehind(snapshot, fresh)
                 ) {
-                  chart.resetData();
+                  // Merge in place: a reload would jump the view and flash the chart.
+                  const feed = liveCbRef.current;
+                  const list = chart.getDataList();
+                  const merged = feed ? mergeFetchedBars(list, fresh as KLineData[]) : null;
+                  if (!merged) {
+                    reloadKeepingView(chart);
+                    return;
+                  }
+                  const last = list[list.length - 1];
+                  if (merged.append.length > 0) {
+                    for (const bar of merged.append) feed!(bar);
+                  } else if (merged.changedOlder && last) {
+                    feed!(last);
+                  }
+                  syncLastBarHud(chart);
+                  setDataRev((n) => n + 1);
                 }
               })
               .catch(() => {
@@ -1198,6 +1233,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             setChartIndicatorWarmupBars(chart, []);
           }
           callback(bars, { forward: hasMoreOlder, backward: false });
+          if (quiet?.rightTs != null && bars.length > 0) {
+            chart.scrollToTimestamp(quiet.rightTs);
+          }
 
           if (type === 'init') {
             const retryKey = `${curSlot.instrument.id}|${curSlot.timeframe}|${filter}`;
@@ -1492,6 +1530,25 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       showHighLowAxisTags: true,
     }));
   }, [chartInstance]);
+
+  /** Where the "A" sits: bottom of the main pane's price axis, in line with its labels. */
+  const axisBox = (() => {
+    void dataRev;
+    void viewRev;
+    const chart = chartRef.current;
+    if (!chart) return null;
+    const pane = chart.getSize('candle_pane', 'main');
+    const yAxis = chart.getSize('candle_pane', 'yAxis');
+    if (!pane || !yAxis || yAxis.width < 28 || pane.height < 60) return null;
+    const size = 18;
+    const inset = 6;
+    const axisOnLeft = settings.yAxisPosition === 'left';
+    return {
+      top: pane.top + pane.height - size - inset,
+      left: axisOnLeft ? yAxis.left + yAxis.width - size - inset : yAxis.left + inset,
+      size,
+    };
+  })();
 
   const chartDataList = (() => {
     void dataRev;
@@ -1894,12 +1951,24 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     if (tfChanged) {
       chart.setPeriod(timeframeToPeriod(slot.timeframe));
     }
+    if (instChanged || tfChanged || filterChanged || areaModeChanged || dayOffsetChanged) {
+      quietReloadRef.current = null;
+      quietNextReloadRef.current = false;
+    }
     if (
       !instChanged &&
       !tfChanged &&
       (filterChanged || areaModeChanged || dayOffsetChanged || reloadTriggered)
     ) {
-      chart.resetData();
+      // A reload asked for by the data side (provider switch, unfillable gap) keeps
+      // the view; one from the user's own change starts fresh.
+      const quiet = quietNextReloadRef.current;
+      quietNextReloadRef.current = false;
+      if (quiet && reloadTriggered && !filterChanged && !areaModeChanged && !dayOffsetChanged) {
+        reloadKeepingView(chart);
+      } else {
+        chart.resetData();
+      }
     }
   }, [
     slot.instrument.id,
@@ -2028,7 +2097,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
     if (drawingCommand.action === 'clear') {
       chart.removeOverlay({ paneId: 'candle_pane' });
-      saveDrawingsForKey(getDrawingKey(slotRef.current), []);
+      saveDrawingsForKey(getDrawingKey(slotRef.current), [], slotRef.current.slotId);
       setSelectedOverlayId(null);
       setEditingOverlayId(null);
     } else if (drawingCommand.action === 'cancelTool') {
@@ -2047,6 +2116,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       return;
     }
     lastRestoreSeqRef.current = drawingRestoreCommand.seq;
+    if (drawingRestoreCommand.skipSlotId === slotRef.current.slotId) return;
     const key = getDrawingKey(slotRef.current);
     if (!drawingRestoreCommand.keys.includes(key)) return;
     restoreChartDrawings(
@@ -2574,6 +2644,14 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         handleResetYAxisAuto();
       },
     });
+    if (!isAreaChart) {
+      canvasMenuNodes.push({
+        type: 'item',
+        key: 'scroll-latest',
+        label: '回到最新 K 线',
+        onClick: () => chartRef.current?.scrollToRealTime(180),
+      });
+    }
     if (canvasMenu.price !== undefined) {
       const price = canvasMenu.price;
       const priceText = price.toFixed(effectivePrecision);
@@ -3073,39 +3151,27 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           </div>
         )}
 
-        {/* Bottom-right chart viewport actions: Auto price-scale + Scroll to latest */}
-        <div
-          className="chart-bottom-right-actions"
-          style={{ right: settings.yAxisPosition === 'left' ? 16 : 78 }}
-        >
-          {!yAxisAuto && (
-            <button
-              type="button"
-              className="chart-auto-scale-btn"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleResetYAxisAuto();
-              }}
-            >
-              自动适配
-            </button>
-          )}
-          {!isAreaChart && (
-            <button
-              type="button"
-              className="chart-scroll-latest"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                chartRef.current?.scrollToRealTime(180);
-              }}
-              data-tip="回到最新 K 线"
-            >
-              <ArrowRightToLine size={13} />
-            </button>
-          )}
-        </div>
+        {/* Price axis is scaled by hand: an "A" at its bottom restores auto. */}
+        {axisBox && !yAxisAuto && (
+          <button
+            type="button"
+            className="chart-axis-auto-btn"
+            style={{
+              top: axisBox.top,
+              left: axisBox.left,
+              width: axisBox.size,
+              height: axisBox.size,
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleResetYAxisAuto();
+            }}
+            aria-label="自动缩放价格轴"
+          >
+            A
+          </button>
+        )}
 
         {/* Floating Chart HUD */}
         <div className="chart-hud">

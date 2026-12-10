@@ -51,3 +51,33 @@ export class LiveBarBuffer<T extends Stamped> {
     return this.bars.size;
   }
 }
+
+/**
+ * Merges a freshly fetched series into the bars on screen without reloading: bars
+ * behind the last one are replaced or inserted in place, and bars after it are
+ * returned for the caller to append (through the chart, so it scrolls and redraws).
+ * The last bar on screen is left to the live stream (its price is newer than a
+ * fetch's) unless the fetch has bars after it, which means it has closed. Returns null
+ * when the fetch does not reach back to the last bar (a gap only a full reload closes).
+ */
+export function mergeFetchedBars<T extends Stamped>(
+  list: T[],
+  fetched: T[],
+): { append: T[]; changedOlder: boolean } | null {
+  if (list.length === 0 || fetched.length === 0) return null;
+  const lastTs = list[list.length - 1].timestamp;
+  if (fetched[0].timestamp > lastTs) return null;
+  let changedOlder = false;
+  const append: T[] = [];
+  let closedLast: T | null = null;
+  for (const bar of fetched) {
+    if (bar.timestamp > lastTs) append.push(bar);
+    else if (bar.timestamp === lastTs) closedLast = bar;
+    else if (placeOlderBar(list, bar)) changedOlder = true;
+  }
+  if (append.length > 0 && closedLast) {
+    list[list.length - 1] = closedLast;
+    changedOlder = true;
+  }
+  return { append, changedOlder };
+}

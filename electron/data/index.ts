@@ -144,6 +144,7 @@ const KLINE_RESET_DEBOUNCE_MS = 8000;
 const PINNED_FAILURES_BEFORE_REPIN = 3;
 const FUTU_RECONCILE_MAX_MINUTES = 240;
 const FUTU_ROLLOVER_RECONCILE_DELAY_MS = 3000;
+const FUTU_HELD_RECONCILE_DELAY_MS = 300;
 /** Wall-clock slack before a bar counts as finished (provider clocks drift a little). */
 const BAR_END_GRACE_MS = 2000;
 /** Extra wait after a bar's end before polling for the next one. */
@@ -1792,8 +1793,11 @@ export class MarketDataManager {
       let currentBucketKey: string | null = null;
       let currentBucketMaxTs = -Infinity;
       let seeding = false;
+      // The first bucket is joined midway: hold it until its earlier bars are fetched.
+      let firstSeeded = false;
 
       const emitBucket = () => {
+        if (!firstSeeded) return;
         const sorted = dedupAndSortCandles(Array.from(bucketBars.values()));
         if (sorted.length === 0) return;
         onCandle(mergeCandleGroup(sorted));
@@ -1812,21 +1816,22 @@ export class MarketDataManager {
             fqt ?? this.settings.defaultFqt,
           );
           if (stopped || currentBucketKey !== targetKey) return;
-          let added = false;
           for (const b of bars) {
             if (
               getUsRthBucketKey(b.timestamp, intervalMinutes) === targetKey &&
               !bucketBars.has(b.timestamp)
             ) {
               bucketBars.set(b.timestamp, b);
-              added = true;
             }
           }
-          if (added) emitBucket();
         } catch {
           // ignore transient seed errors; live ticks still build forward
         } finally {
           seeding = false;
+          if (!stopped) {
+            firstSeeded = true;
+            emitBucket();
+          }
         }
       };
 
@@ -1843,6 +1848,8 @@ export class MarketDataManager {
           if (currentBucketKey !== null && key !== currentBucketKey) {
             if (baseCandle.timestamp < currentBucketMaxTs) return;
             bucketBars.clear();
+            // A bucket that started while live is whole from its first bar.
+            firstSeeded = true;
           }
           currentBucketKey = key;
           currentBucketMaxTs = Math.max(currentBucketMaxTs, baseCandle.timestamp);
@@ -1926,8 +1933,11 @@ export class MarketDataManager {
       let stopped = false;
       const bucketBars = new Map<number, Candle>();
       let currentBucketKey: number | null = null;
+      // The first bucket is joined midway: hold it until the seed fetch settles.
+      let firstSeeded = false;
 
       const emitMergedBucket = () => {
+        if (!firstSeeded) return;
         const sorted = dedupAndSortCandles(Array.from(bucketBars.values()));
         if (sorted.length === 0) return;
         const merged = mergeCandleGroup(sorted);
@@ -1961,7 +1971,12 @@ export class MarketDataManager {
         this.settings.binanceRestUrl,
       )
         .then((bars) => {
-          if (stopped || bars.length === 0) return;
+          if (stopped) return;
+          firstSeeded = true;
+          if (bars.length === 0) {
+            emitMergedBucket();
+            return;
+          }
           const sorted = dedupAndSortCandles(bars);
           const latestBar = sorted[sorted.length - 1];
           const targetKey = currentBucketKey ?? getBucketKeyForBar(latestBar, plan);
@@ -1975,7 +1990,10 @@ export class MarketDataManager {
           emitMergedBucket();
         })
         .catch(() => {
-          // ignore transient seed errors; live WS ticks still build forward
+          // Transient seed error: show what the live WS has built so far.
+          if (stopped) return;
+          firstSeeded = true;
+          emitMergedBucket();
         });
 
       const unsubBase = subscribeBinanceKline(
@@ -1989,6 +2007,7 @@ export class MarketDataManager {
           if (currentBucketKey !== null && key !== currentBucketKey) {
             if (key < currentBucketKey) return;
             bucketBars.clear();
+            firstSeeded = true;
           }
           currentBucketKey = key;
           bucketBars.set(baseCandle.timestamp, baseCandle);
@@ -2036,7 +2055,7 @@ export class MarketDataManager {
             effectiveFqt,
           )
           .catch(() => [] as Candle[]);
-        emit(aggregator.ingest(bars));
+        emit(aggregator.ingest(bars, start));
       };
 
       this.subscriptions.set(subId, () => {
@@ -2047,17 +2066,24 @@ export class MarketDataManager {
         if (fallbackUnsub) fallbackUnsub();
       });
 
+      const scheduleReconcile = (delayMs: number) => {
+        if (rolloverTimer) return;
+        rolloverTimer = setTimeout(() => {
+          rolloverTimer = null;
+          if (!cancelled) void reconcile();
+        }, delayMs);
+      };
       const onMinuteBar = (bar: Candle) => {
         const before = aggregator.currentBucketStart;
         emit(aggregator.ingest([bar]));
         const after = aggregator.currentBucketStart;
-        // A new bucket started: re-fetch shortly so the finished bar gets its final
-        // minute and any bucket skipped by a dropped push is filled.
-        if (before !== null && after !== null && after > before && !rolloverTimer) {
-          rolloverTimer = setTimeout(() => {
-            rolloverTimer = null;
-            if (!cancelled) void reconcile();
-          }, FUTU_ROLLOVER_RECONCILE_DELAY_MS);
+        if (aggregator.hasHeldBars) {
+          // Joined a bar midway: fetch its earlier minutes before showing it.
+          scheduleReconcile(FUTU_HELD_RECONCILE_DELAY_MS);
+        } else if (before !== null && after !== null && after > before) {
+          // A new bucket started: re-fetch shortly so the finished bar gets its final
+          // minute and any bucket skipped by a dropped push is filled.
+          scheduleReconcile(FUTU_ROLLOVER_RECONCILE_DELAY_MS);
         }
       };
 
@@ -2316,6 +2342,27 @@ export class MarketDataManager {
     const intraday = isIntradayTimeframe(timeframe);
     const spanMs = (parseTimeframe(timeframe)?.approxMinutes ?? 0) * 60_000;
     const effectiveFqt = () => fqt ?? this.settings.defaultFqt;
+    // Price the live stream has shown on the forming bar. A poll's copy of that bar
+    // can lag it by a few seconds; taken as is, a red bar would flash green until
+    // the next tick. The poll keeps open and volume, the live stream the close.
+    let live: { ts: number; close: number; high: number; low: number; at: number } | null = null;
+    const withLivePrice = (bar: Candle): Candle => {
+      const now = Date.now();
+      if (
+        !live ||
+        live.ts !== bar.timestamp ||
+        now - live.at > pollMs * 2 ||
+        !isBarStillActiveForSse(bar.timestamp, timeframe, now)
+      ) {
+        return bar;
+      }
+      return {
+        ...bar,
+        close: live.close,
+        high: Math.max(bar.high, live.high),
+        low: Math.min(bar.low, live.low),
+      };
+    };
 
     const emitIfChanged = (bar: Candle) => {
       const sig = `${bar.timestamp}:${bar.open}:${bar.high}:${bar.low}:${bar.close}:${bar.volume}`;
@@ -2337,8 +2384,9 @@ export class MarketDataManager {
         if (!active) return true;
         if (bars.length === 0) continue;
         if (fromTs !== null && bars[0].timestamp > fromTs) continue;
-        for (const bar of bars) {
-          if (fromTs !== null && bar.timestamp < fromTs) continue;
+        for (const raw of bars) {
+          if (fromTs !== null && raw.timestamp < fromTs) continue;
+          const bar = withLivePrice(raw);
           latestBar = bar;
           emitIfChanged(bar);
         }
@@ -2369,13 +2417,14 @@ export class MarketDataManager {
         // After repeated failures of the pinned provider, let the chain pick
         // another one; a provider switch makes the chart reload from it.
         const allowRepin = failures >= PINNED_FAILURES_BEFORE_REPIN;
-        const bar = await this.fetchLatestCandleForSubscription(
+        const fetched = await this.fetchLatestCandleForSubscription(
           instrument,
           timeframe,
           effectiveFqt(),
           allowRepin,
         );
         if (!active) return;
+        const bar = fetched ? withLivePrice(fetched) : null;
         if (!bar) {
           failures += 1;
           return;
@@ -2509,6 +2558,14 @@ export class MarketDataManager {
             close: tick.price,
             high: Math.max(latestBar.high, tick.price),
             low: Math.min(latestBar.low, tick.price),
+          };
+          const same = live?.ts === latestBar.timestamp ? live : null;
+          live = {
+            ts: latestBar.timestamp,
+            close: tick.price,
+            high: Math.max(same?.high ?? tick.price, tick.price),
+            low: Math.min(same?.low ?? tick.price, tick.price),
+            at: now,
           };
           emitIfChanged(latestBar);
         }

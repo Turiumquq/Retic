@@ -29,6 +29,7 @@ import type {
   YAxisScaleMode,
 } from '../../shared/types.js';
 import { mergeLiveQuote } from '../../shared/quoteUtils.js';
+import { mergeDrawingsAcrossTimeframes } from '../utils/drawingKeys.js';
 import {
   MAIN_WINDOW_ID,
   SHARED_STATE_KEYS,
@@ -92,8 +93,8 @@ import {
   pickNextInstrumentForNewTab,
   reorderTabs as reorderTabsInList,
   resolveActiveSlotIdForLayout,
-  resolveTabsFromLoaded,
   resolveInstrumentLabel,
+  resolveTabsFromLoaded,
   togglePinTab as togglePinTabInList,
 } from '../../shared/tabUtils.js';
 import {
@@ -225,7 +226,8 @@ interface AppStore extends PersistedState {
 
   // Drawing undo / redo, per drawing key (session only)
   drawingHistory: Record<string, DrawingHistory>;
-  drawingRestoreCommand: { seq: number; keys: string[] } | null;
+  /** Panes showing one of `keys` redraw their drawings from the store (`skipSlotId` already has them). */
+  drawingRestoreCommand: { seq: number; keys: string[]; skipSlotId?: string } | null;
 
   // Actions
   initApp: () => Promise<void>;
@@ -354,7 +356,7 @@ interface AppStore extends PersistedState {
   refreshQuotes: () => Promise<void>;
   applyLiveQuote: (quote: Quote) => void;
 
-  saveDrawingsForKey: (key: string, list: SavedDrawing[]) => void;
+  saveDrawingsForKey: (key: string, list: SavedDrawing[], sourceSlotId?: string) => void;
   updateSettings: (patch: Partial<AppSettings>) => void;
   resetSettingsToDefault: () => void;
   updateUiState: (patch: Partial<PersistedUiState>) => void;
@@ -851,7 +853,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         uiState: mergedUiState,
         watchlistOpen: mergedUiState.watchlistOpen,
         scripts: loaded.scripts,
-        drawings: loaded.drawings,
+        drawings: mergeDrawingsAcrossTimeframes(loaded.drawings),
         alerts: pruneFinishedAlerts(normalizeAlerts(loaded.alerts), Date.now(), mergedSettings.alertLogRetentionDays),
         alertLog: normalizeAlertLog(loaded.alertLog, Date.now(), mergedSettings.alertLogRetentionDays),
         alertLogSeenAt: loaded.alertLogSeenAt ?? 0,
@@ -2224,7 +2226,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   closeAlertEditor: () => set({ alertEditorRequest: null }),
 
-  saveDrawingsForKey: (key, list) => {
+  saveDrawingsForKey: (key, list, sourceSlotId) => {
     set((state) => {
       const prev = state.drawings[key] ?? [];
       if (JSON.stringify(prev) === JSON.stringify(list)) {
@@ -2233,6 +2235,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const hist = state.drawingHistory[key] ?? { past: [], future: [] };
       return {
         drawings: { ...state.drawings, [key]: list },
+        // Other panes on the same symbol (any timeframe) pick up the change.
+        drawingRestoreCommand: {
+          seq: (state.drawingRestoreCommand?.seq ?? 0) + 1,
+          keys: [key],
+          skipSlotId: sourceSlotId,
+        },
         drawingHistory: {
           ...state.drawingHistory,
           [key]: {
@@ -2470,7 +2478,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       scripts: nextScripts,
       drawings:
         imported.drawings && typeof imported.drawings === 'object'
-          ? imported.drawings
+          ? mergeDrawingsAcrossTimeframes(imported.drawings)
           : {},
       settings: mergedSettings,
       activeScriptId: nextScripts[0]?.id ?? '',
@@ -2670,8 +2678,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 }));
 
+/** Drawings belong to the symbol: one set shows on every timeframe. */
 export function getDrawingKey(slot: ChartSlotState): string {
-  return `${slot.instrument.id}__${slot.timeframe}`;
+  return slot.instrument.id;
 }
 
 export function flushPendingPersist(): void {

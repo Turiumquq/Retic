@@ -47,7 +47,7 @@ describe('Futu US intraday buckets', () => {
   });
 
   it('builds the forming bar from 1m bars and rolls over to the next bucket', () => {
-    const agg = new FutuMinuteBucketAggregator('5m');
+    const agg = new FutuMinuteBucketAggregator('5m', et('2026-12-08', '09:00'));
     assert.deepEqual(agg.ingest([]), []);
     let [out] = agg.ingest([bar(et('2026-12-08', '09:30'), 10, 11, 9.5, 10.5, 100)]);
     assert.deepEqual(
@@ -76,7 +76,7 @@ describe('Futu US intraday buckets', () => {
   });
 
   it('re-emits a finished bar when its final minute arrives late', () => {
-    const agg = new FutuMinuteBucketAggregator('5m');
+    const agg = new FutuMinuteBucketAggregator('5m', et('2026-12-08', '09:00'));
     agg.ingest([bar(et('2026-12-08', '09:30'), 10, 11, 9.5, 10.5, 100)]);
     agg.ingest([bar(et('2026-12-08', '09:34'), 10.5, 10.8, 10.4, 10.6, 20)]);
     agg.ingest([bar(et('2026-12-08', '09:35'), 12, 12.5, 11.9, 12.4, 40)]);
@@ -89,7 +89,7 @@ describe('Futu US intraday buckets', () => {
   });
 
   it('fills buckets missed while the feed was down, oldest first', () => {
-    const agg = new FutuMinuteBucketAggregator('5m');
+    const agg = new FutuMinuteBucketAggregator('5m', et('2026-12-08', '09:00'));
     agg.ingest([bar(et('2026-12-08', '09:30'), 10, 10, 10, 10, 1)]);
     // Feed dropped; the first push after it is at 09:50.
     agg.ingest([bar(et('2026-12-08', '09:50'), 14, 14, 14, 14, 1)]);
@@ -106,7 +106,7 @@ describe('Futu US intraday buckets', () => {
   });
 
   it('ignores minutes older than the buckets it keeps', () => {
-    const agg = new FutuMinuteBucketAggregator('1m');
+    const agg = new FutuMinuteBucketAggregator('1m', et('2026-12-08', '09:00'));
     for (const hm of ['09:30', '09:31', '09:32', '09:33', '09:34']) {
       agg.ingest([bar(et('2026-12-08', hm), 1, 1, 1, 1, 1)]);
     }
@@ -114,7 +114,7 @@ describe('Futu US intraday buckets', () => {
   });
 
   it('fills a 1h bar from a reconciliation batch', () => {
-    const agg = new FutuMinuteBucketAggregator('1h');
+    const agg = new FutuMinuteBucketAggregator('1h', et('2026-12-08', '08:00'));
     const batch = [
       bar(et('2026-12-08', '09:28'), 1, 2, 0.5, 1.5, 10),
       bar(et('2026-12-08', '09:30'), 5, 6, 4, 5.5, 20),
@@ -126,5 +126,50 @@ describe('Futu US intraday buckets', () => {
     assert.equal(last.open, 5);
     assert.equal(last.high, 7);
     assert.equal(last.volume, 50);
+  });
+
+  it('holds a bar joined midway until a reconciliation fills its earlier minutes', () => {
+    // Chart opened at 09:32:20; the 09:30 bar had already started.
+    const agg = new FutuMinuteBucketAggregator('5m', et('2026-12-08', '09:32') + 20_000);
+    assert.deepEqual(agg.ingest([bar(et('2026-12-08', '09:32'), 10.8, 11, 10.7, 10.9, 30)]), []);
+    assert.equal(agg.hasHeldBars, true);
+    const out = agg.ingest(
+      [
+        bar(et('2026-12-08', '09:30'), 10, 10.5, 9.9, 10.4, 100),
+        bar(et('2026-12-08', '09:31'), 10.4, 10.9, 10.3, 10.8, 80),
+      ],
+      et('2026-12-08', '09:30'),
+    );
+    assert.equal(out.length, 1);
+    assert.deepEqual(
+      { open: out[0].open, low: out[0].low, high: out[0].high, close: out[0].close, volume: out[0].volume },
+      { open: 10, low: 9.9, high: 11, close: 10.9, volume: 210 },
+    );
+    assert.equal(agg.hasHeldBars, false);
+    // The next bucket started while live: shown from its first minute.
+    assert.equal(agg.ingest([bar(et('2026-12-08', '09:35'), 11, 11, 11, 11, 1)]).length, 1);
+  });
+
+  it('releases a held bar after a failed reconciliation rather than freezing', () => {
+    const agg = new FutuMinuteBucketAggregator('5m', et('2026-12-08', '09:32') + 20_000);
+    agg.ingest([bar(et('2026-12-08', '09:32'), 10.8, 11, 10.7, 10.9, 30)]);
+    const out = agg.ingest([], et('2026-12-08', '09:30'));
+    assert.equal(out.length, 1);
+    assert.equal(out[0].open, 10.8);
+  });
+
+  it('ignores minutes a reconciliation returns from before the range it asked for', () => {
+    const agg = new FutuMinuteBucketAggregator('1m', et('2026-12-08', '09:32') + 20_000);
+    agg.ingest([bar(et('2026-12-08', '09:32'), 10, 10, 10, 10, 1)]);
+    const out = agg.ingest(
+      [
+        bar(et('2026-12-08', '09:30'), 9, 9, 9, 9, 1),
+        bar(et('2026-12-08', '09:31'), 9.5, 9.5, 9.5, 9.5, 1),
+        bar(et('2026-12-08', '09:32'), 10, 10.2, 10, 10.1, 5),
+      ],
+      et('2026-12-08', '09:32'),
+    );
+    assert.deepEqual(out.map((b) => b.timestamp), [et('2026-12-08', '09:32')]);
+    assert.equal(agg.hasHeldBars, false);
   });
 });

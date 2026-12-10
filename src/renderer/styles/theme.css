@@ -1408,58 +1408,29 @@ html[data-theme='light'] .tab-bar-brand {
 }
 
 /* Floating Bottom-Right Viewport Actions (Auto Price Scale + Scroll-to-Latest) */
-.chart-bottom-right-actions {
+/* Restore auto price scale: a small square "A" at the bottom of the main price axis (positioned
+   from ChartPane). Shown only while the axis is scaled by hand. */
+.chart-axis-auto-btn {
   position: absolute;
-  right: 78px;
-  bottom: 34px;
   z-index: 14;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-}
-
-.chart-auto-scale-btn {
-  display: inline-flex;
-  align-items: center;
   justify-content: center;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--accent-border, var(--border-strong));
-  color: var(--accent-text);
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  background: var(--chart-bg, var(--bg-surface));
+  color: var(--text-secondary);
   font-size: var(--ui-font-xs);
   font-weight: 600;
-  box-shadow: var(--shadow-pop);
-  opacity: 0.92;
-  transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease, transform 0.14s ease;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease;
 }
 
-.chart-auto-scale-btn:hover {
-  opacity: 1;
-  background: var(--accent-soft);
-  transform: translateY(-1px);
-}
-
-.chart-scroll-latest {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  color: var(--text-secondary);
-  box-shadow: var(--shadow-pop);
-  opacity: 0.78;
-  transition: opacity 0.14s ease, color 0.14s ease, transform 0.14s ease;
-}
-
-.chart-scroll-latest:hover {
-  opacity: 1;
+.chart-axis-auto-btn:hover {
+  border-color: var(--text-secondary);
   color: var(--text-primary);
-  transform: translateY(-1px);
 }
 
 /* Floating Chart HUD */

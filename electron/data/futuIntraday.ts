@@ -76,19 +76,43 @@ const RETAINED_BUCKETS = 4;
  * again (live updates, reconciliation) replaces the earlier copy. The last few
  * finished buckets are kept, so a late final minute or a reconciliation batch after a
  * dropped connection still corrects or fills them.
+ *
+ * A bucket is only emitted once all its minutes are known: it started after the live
+ * feed did, or a reconciliation fetch covered it. Until then a bucket joined midway
+ * (the chart opened at 09:32 for a 09:30 bar) would show only its latest minutes, a
+ * short bar floating above where the real one starts.
  */
 export class FutuMinuteBucketAggregator {
   private readonly buckets = new Map<number, Map<number, Candle>>();
+  /** Buckets starting here or later are complete. */
+  private completeFrom: number;
 
-  constructor(private readonly timeframe: Timeframe) {}
+  constructor(
+    private readonly timeframe: Timeframe,
+    liveSinceMs = Date.now(),
+  ) {
+    // The bucket in progress when the feed starts has minutes from before it.
+    const first = futuUsBucketStartMs(liveSinceMs, timeframe);
+    this.completeFrom = first < liveSinceMs ? first + 1 : first;
+  }
 
-  /** Adds 1m bars; returns every bar that changed, oldest first. */
-  ingest(bars: Candle[]): Candle[] {
+  /**
+   * Adds 1m bars; returns every complete bar that changed, oldest first. Pass
+   * `coversFromMs` for a reconciliation batch: every minute from there on is in it
+   * (an empty batch from a failed fetch still releases held bars, rather than
+   * freezing the chart).
+   */
+  ingest(bars: Candle[], coversFromMs?: number): Candle[] {
     const changed = new Set<number>();
     const floor = this.buckets.size >= RETAINED_BUCKETS ? this.oldestBucketStart : null;
+    // A fetch returns whole pages: minutes before the range asked for may be a
+    // bucket's tail only, so they are left out.
+    const coverStart =
+      coversFromMs === undefined ? null : futuUsBucketStartMs(coversFromMs, this.timeframe);
     for (const bar of dedupAndSortCandles(bars)) {
       const start = futuUsBucketStartMs(bar.timestamp, this.timeframe);
       if (floor !== null && start < floor) continue;
+      if (coverStart !== null && start < coverStart) continue;
       let minutes = this.buckets.get(start);
       if (!minutes) {
         minutes = new Map<number, Candle>();
@@ -100,17 +124,36 @@ export class FutuMinuteBucketAggregator {
       minutes.set(bar.timestamp, bar);
       changed.add(start);
     }
+    if (coversFromMs !== undefined) {
+      const from = futuUsBucketStartMs(coversFromMs, this.timeframe);
+      if (from < this.completeFrom) {
+        // Held buckets that this batch completes are released even if unchanged.
+        for (const start of this.buckets.keys()) {
+          if (start >= from && start < this.completeFrom) changed.add(start);
+        }
+        this.completeFrom = from;
+      }
+    }
     const starts = this.sortedStarts();
     for (const start of starts.slice(0, Math.max(0, starts.length - RETAINED_BUCKETS))) {
       this.buckets.delete(start);
       changed.delete(start);
     }
     return Array.from(changed)
+      .filter((start) => start >= this.completeFrom && (this.buckets.get(start)?.size ?? 0) > 0)
       .sort((a, b) => a - b)
       .map((start) => {
         const minutes = Array.from(this.buckets.get(start)!.values());
         return { ...mergeCandleGroup(dedupAndSortCandles(minutes)), timestamp: start };
       });
+  }
+
+  /** Whether some bucket has minutes but is held until a reconciliation covers it. */
+  get hasHeldBars(): boolean {
+    for (const [start, minutes] of this.buckets) {
+      if (start < this.completeFrom && minutes.size > 0) return true;
+    }
+    return false;
   }
 
   /** Start of the bar being built, or null before the first minute. */
