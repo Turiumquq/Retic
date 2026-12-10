@@ -49,6 +49,7 @@ import {
   formatTimeframeLabel,
   getAllTimeframes,
 } from "../../shared/timeframeUtils.js";
+import { resolveInstrumentLabel } from "../../shared/tabUtils.js";
 import { useAppStore } from "../store/useAppStore.js";
 import { useBackdropDismiss, useModalEscape } from "../utils/useDismiss.js";
 import { getEffectivePrecision } from "../utils/watchlistUtils.js";
@@ -494,6 +495,7 @@ export const AlertEditorModal: React.FC = () => {
     quotes,
     scripts,
     defaultFqt,
+    labelMode,
   } = useAppStore(
     useShallow((s) => ({
       request: s.alertEditorRequest,
@@ -508,6 +510,7 @@ export const AlertEditorModal: React.FC = () => {
       quotes: s.quotes,
       scripts: s.scripts,
       defaultFqt: s.settings.defaultFqt,
+      labelMode: s.uiState.watchlistLabelMode,
     })),
   );
   const backdropDismiss = useBackdropDismiss();
@@ -807,7 +810,7 @@ export const AlertEditorModal: React.FC = () => {
   });
   const symbolOptions: SelectOption<string>[] = instrumentOptions.map((i) => ({
     value: i.id,
-    label: i.symbol,
+    label: resolveInstrumentLabel(i, labelMode),
     icon: <SymbolIcon instrument={i} size={16} />,
   }));
   const autoMessage = (() => {

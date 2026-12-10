@@ -93,6 +93,7 @@ import {
   reorderTabs as reorderTabsInList,
   resolveActiveSlotIdForLayout,
   resolveTabsFromLoaded,
+  resolveInstrumentLabel,
   togglePinTab as togglePinTabInList,
 } from '../../shared/tabUtils.js';
 import {
@@ -549,7 +550,7 @@ function announceAlert(
   }
   if (notify.sound) playAlertChime();
   if (notify.system && !document.hasFocus()) {
-    const name = alert.instrument.symbol || alert.instrument.name;
+    const name = resolveInstrumentLabel(alert.instrument, state.uiState.watchlistLabelMode);
     const tf = isBarCondition(cond) ? ` ${formatTimeframeShort(cond.timeframe)}` : '';
     const body = [title, values].filter(Boolean).join('\n');
     void window.tradingAPI?.showAlertNotification?.({ title: `${name}${tf}`, body, instrument: alert.instrument });

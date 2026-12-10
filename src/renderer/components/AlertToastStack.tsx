@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Bell, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { formatTimeframeShort } from "../../shared/timeframeUtils.js";
+import { resolveInstrumentLabel } from "../../shared/tabUtils.js";
 import { useAppStore } from "../store/useAppStore.js";
 import type { AlertSpark, AlertToastItem } from "../utils/alertToast.js";
 import { SymbolIcon } from "./SymbolIcon.js";
@@ -121,6 +122,7 @@ export const AlertToastStack: React.FC = () => {
     openAlertEditor,
     setSlotInstrument,
     activeSlotId,
+    labelMode,
   } = useAppStore(
     useShallow((s) => ({
       toasts: s.alertToasts,
@@ -130,6 +132,7 @@ export const AlertToastStack: React.FC = () => {
       openAlertEditor: s.openAlertEditor,
       setSlotInstrument: s.setSlotInstrument,
       activeSlotId: s.activeSlotId,
+      labelMode: s.uiState.watchlistLabelMode,
     })),
   );
   const [viewId, setViewId] = useState<string | null>(null);
@@ -193,7 +196,7 @@ export const AlertToastStack: React.FC = () => {
               onClick={() => setSlotInstrument(activeSlotId, cur.instrument)}
             >
               <SymbolIcon instrument={cur.instrument} size={25} />
-              <span className="alert-card-code">{cur.instrument.symbol}</span>
+              <span className="alert-card-code">{resolveInstrumentLabel(cur.instrument, labelMode)}</span>
             </button>
             {cur.timeframe && (
               <span className="alert-card-tf">

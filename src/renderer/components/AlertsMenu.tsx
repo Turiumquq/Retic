@@ -11,6 +11,7 @@ import {
   sameAlertTarget,
 } from '../../shared/alertEngine.js';
 import { formatTimeframeShort } from '../../shared/timeframeUtils.js';
+import { resolveInstrumentLabel } from '../../shared/tabUtils.js';
 import { useAppStore } from '../store/useAppStore.js';
 import { getEffectivePrecision } from '../utils/watchlistUtils.js';
 import { useDismiss } from '../utils/useDismiss.js';
@@ -25,10 +26,6 @@ interface Props {
 /** Up to this many live alerts every symbol starts expanded; past it only the current one. */
 const EXPAND_ALL_UP_TO = 8;
 
-/** A股 / 港股 read best by name; elsewhere the code is shorter (BTCUSDT.P, NVDA). */
-function shortLabel(inst: Instrument): string {
-  return inst.market === 'CN_A' || inst.market === 'HK' ? inst.name || inst.symbol : inst.symbol || inst.name;
-}
 
 /** Condition text; bar conditions lead with their timeframe ("1h 收盘站上 51000.00"). */
 function condText(a: PriceAlert, precision: number): string {
@@ -76,6 +73,7 @@ export const AlertsMenu: React.FC<Props> = ({ instrument }) => {
     alertLog,
     alertLogSeenAt,
     watchlistMeta,
+    labelMode,
     activeSlotId,
     slots,
     removeAlert,
@@ -92,6 +90,7 @@ export const AlertsMenu: React.FC<Props> = ({ instrument }) => {
       alertLog: s.alertLog,
       alertLogSeenAt: s.alertLogSeenAt,
       watchlistMeta: s.watchlistMeta,
+      labelMode: s.uiState.watchlistLabelMode,
       activeSlotId: s.activeSlotId,
       slots: s.slots,
       removeAlert: s.removeAlert,
@@ -244,7 +243,7 @@ export const AlertsMenu: React.FC<Props> = ({ instrument }) => {
             {groups.length === 0 && <div className="alerts-empty">暂无警报</div>}
             {groups.map((g) => {
               const id = g.instrument.id;
-              const label = shortLabel(g.instrument);
+              const label = resolveInstrumentLabel(g.instrument, labelMode);
               // A symbol with one alert is one row: no group to open.
               if (g.alerts.length === 1) {
                 const a = g.alerts[0];
@@ -339,7 +338,7 @@ export const AlertsMenu: React.FC<Props> = ({ instrument }) => {
                         <span className="alerts-log-main">
                           <span className="alerts-log-sym">
                             <SymbolIcon instrument={e.instrument} size={16} />
-                            <span className="alerts-row-name">{shortLabel(e.instrument)}</span>
+                            <span className="alerts-row-name">{resolveInstrumentLabel(e.instrument, labelMode)}</span>
                           </span>
                           <span className="alerts-log-cond" data-tip-overflow data-tip={e.title}>
                             {e.timeframe ? `${formatTimeframeShort(e.timeframe)} ${e.title}` : e.title}
