@@ -17,6 +17,7 @@ import {
   sampleFibSpiralPoints,
   type Point2D,
 } from './overlayMath.js';
+import { handlesActive } from './overlayInteraction.js';
 
 const FIB_TIMEZONE_SEQ = [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144];
 const FIB_TREND_TIME_RATIOS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.272, 1.618, 2.618];
@@ -169,7 +170,10 @@ export function registerFibGannOverlays(): void {
         }
       }
 
-      if (cfg.fibShowTrendline !== false) {
+      // The diagonal only marks the two anchors: shown while drawing, hovered
+      // or selected, hidden once the pointer leaves and nothing is selected.
+      const drawing = (overlay as { isDrawing?: () => boolean }).isDrawing?.() ?? false;
+      if (cfg.fibShowTrendline !== false && (drawing || handlesActive(chart, overlay.id))) {
         figures.push({
           type: 'line',
           attrs: { coordinates: [c0, c1] },

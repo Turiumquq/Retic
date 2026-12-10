@@ -17,6 +17,7 @@ import {
   resolvePointDataIndex,
   type Point2D,
 } from './overlayMath.js';
+import { handlesActive, hoveredFigureKey } from './overlayInteraction.js';
 
 /**
  * Placed with one click; the adapter then fills in the target, stop and right
@@ -32,20 +33,6 @@ type PositionPoint = { timestamp?: number; dataIndex?: number; value?: number };
 function pointsBeforeDrag(overlay: unknown): PositionPoint[] | null {
   const prev = (overlay as { _prevPressedPoints?: PositionPoint[] })._prevPressedPoints;
   return Array.isArray(prev) ? prev : null;
-}
-
-/** Whether klinecharts would show this overlay's handles: hovered or selected. */
-function handlesActive(chart: unknown, overlayId: string): boolean {
-  const store = (chart as {
-    getChartStore?: () => {
-      getHoverOverlayInfo: () => { overlay: { id: string } | null; figureType: string };
-      getClickOverlayInfo: () => { overlay: { id: string } | null; figureType: string };
-    };
-  }).getChartStore?.();
-  if (!store) return true;
-  const hit = (info: { overlay: { id: string } | null; figureType: string }) =>
-    info.overlay?.id === overlayId && info.figureType !== 'none';
-  return hit(store.getHoverOverlayInfo()) || hit(store.getClickOverlayInfo());
 }
 
 function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
@@ -365,19 +352,26 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
               { id: 'er', x: rightX, y: entryY },
             ]
           : coordinates.map((c, i) => ({ id: String(i), x: c.x, y: c.y }));
+        // Same look as klinecharts' own handles: the one under the pointer
+        // fills and gains a soft halo.
+        const hovered = hoveredFigureKey(chart, overlay.id);
         for (const h of handles) {
+          const key = `${POSITION_HANDLE_KEY}${h.id}`;
+          const active = hovered === key;
+          const r = active ? point.activeRadius : point.radius;
+          const ring = active ? point.activeBorderSize : point.borderSize;
           figures.push(
             {
-              key: `${POSITION_HANDLE_KEY}${h.id}`,
+              key,
               type: 'circle',
-              attrs: { x: h.x, y: h.y, r: point.radius + point.borderSize },
-              styles: { style: 'fill', color: point.borderColor },
+              attrs: { x: h.x, y: h.y, r: r + ring },
+              styles: { style: 'fill', color: active ? point.activeBorderColor : point.borderColor },
             },
             {
               type: 'circle',
               ignoreEvent: true,
-              attrs: { x: h.x, y: h.y, r: point.radius },
-              styles: { style: 'fill', color: point.color },
+              attrs: { x: h.x, y: h.y, r },
+              styles: { style: 'fill', color: active ? point.activeColor : point.color },
             },
           );
         }
