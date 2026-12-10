@@ -1174,21 +1174,13 @@ function defaultFavBarPos(bar: HTMLElement): FavBarPos {
   return { x: grid.left + (grid.width - bar.offsetWidth) / 2, y: grid.top + 52 };
 }
 
-/** Keep the bar inside the chart area, so the toolbar and side panels never cover it. */
+/** Anywhere in the window; the bar floats above the tab bar and toolbars. */
 function clampFavBarPos(pos: FavBarPos, bar: HTMLElement): FavBarPos {
-  const area = document.querySelector('.chart-grid')?.getBoundingClientRect() ?? {
-    left: 0,
-    top: 0,
-    right: window.innerWidth,
-    bottom: window.innerHeight,
-  };
-  const minX = area.left + FAV_BAR_EDGE;
-  const minY = area.top + FAV_BAR_EDGE;
-  const maxX = Math.max(minX, area.right - bar.offsetWidth - FAV_BAR_EDGE);
-  const maxY = Math.max(minY, area.bottom - bar.offsetHeight - FAV_BAR_EDGE);
+  const maxX = Math.max(FAV_BAR_EDGE, window.innerWidth - bar.offsetWidth - FAV_BAR_EDGE);
+  const maxY = Math.max(FAV_BAR_EDGE, window.innerHeight - bar.offsetHeight - FAV_BAR_EDGE);
   return {
-    x: Math.round(Math.min(Math.max(pos.x, minX), maxX)),
-    y: Math.round(Math.min(Math.max(pos.y, minY), maxY)),
+    x: Math.round(Math.min(Math.max(pos.x, FAV_BAR_EDGE), maxX)),
+    y: Math.round(Math.min(Math.max(pos.y, FAV_BAR_EDGE), maxY)),
   };
 }
 
@@ -1202,20 +1194,14 @@ const FavoriteDrawingBar: React.FC<{
   const [pos, setPos] = useState<FavBarPos | null>(null);
 
   // Resolve the default / saved spot once the bar has a size, and keep it on
-  // chart area when the bar grows or the chart area resizes (window, side panels).
+  // window when the bar grows or the window shrinks.
   useLayoutEffect(() => {
     const bar = barRef.current;
     if (!bar) return;
     const place = () => setPos(clampFavBarPos(savedPos ?? defaultFavBarPos(bar), bar));
     place();
-    const grid = document.querySelector('.chart-grid');
-    const ro = new ResizeObserver(place);
-    if (grid) ro.observe(grid);
     window.addEventListener('resize', place);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener('resize', place);
-    };
+    return () => window.removeEventListener('resize', place);
   }, [savedPos, tools.length]);
 
   const onGripPointerDown = (e: React.PointerEvent<HTMLSpanElement>) => {

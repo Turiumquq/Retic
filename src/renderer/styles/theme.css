@@ -1118,10 +1118,12 @@ textarea:focus {
   color: var(--amber);
 }
 
-/* Floating toolbar of starred drawing tools (draggable by its grip). */
+/* Floating toolbar of starred drawing tools (draggable by its grip). Sits above
+   the tab bar (35) and toolbars so it can be parked anywhere in the window. */
 .fav-drawing-bar {
   position: fixed;
-  z-index: 29;
+  z-index: 36;
+  -webkit-app-region: no-drag;
   display: flex;
   align-items: center;
   gap: 2px;
