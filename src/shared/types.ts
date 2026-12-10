@@ -331,8 +331,20 @@ export interface WorkspaceTab {
   pinned?: boolean;
 }
 
-/** 价格：穿越（需上一笔报价在另一侧）或到达（已满足即触发）。 */
-export type AlertPriceTrigger = 'crossUp' | 'crossDown' | 'cross' | 'gte' | 'lte';
+/**
+ * 价格：穿越（需上一笔报价在另一侧）、到达（已满足即触发），或相对一个通道
+ * （进入 / 离开需上一笔报价在另一侧；在通道内 / 外已满足即触发）。
+ */
+export type AlertPriceTrigger =
+  | 'crossUp'
+  | 'crossDown'
+  | 'cross'
+  | 'gte'
+  | 'lte'
+  | 'enter'
+  | 'exit'
+  | 'inside'
+  | 'outside';
 /** 当日涨跌幅：涨幅 ≥ X%、跌幅 ≥ X%、任一方向 ≥ X%。 */
 export type AlertChangeTrigger = 'up' | 'down' | 'either';
 /** 指定周期 K 线收盘由下向上站上 / 由上向下跌破。 */
@@ -353,29 +365,56 @@ export interface AlertIndicatorRef {
   lineTitles?: Record<string, string>;
 }
 
-/** One side of an indicator comparison: the bar close, a line of the indicator, or a number. */
+/**
+ * One side of an indicator comparison: the bar close, a line of an indicator,
+ * or a number. A line without `indicator` belongs to the condition's indicator.
+ */
 export type AlertOperand =
   | { type: 'price' }
-  | { type: 'line'; line: string }
+  | { type: 'line'; line: string; indicator?: AlertIndicatorRef }
   | { type: 'value'; value: number };
 
-/** 上穿 / 下穿 / 穿越 / 大于 / 小于 / 触碰（K 线最高最低价碰到线）. */
-export type AlertSeriesOp = 'crossUp' | 'crossDown' | 'cross' | 'gt' | 'lt' | 'touch';
+/**
+ * 上穿 / 下穿 / 穿越 / 大于 / 小于 / 触碰（K 线最高最低价碰到线）/
+ * 进入、离开通道 / 在通道内、外 / N 根 K 线内上涨、下跌（数值或 %）.
+ */
+export type AlertSeriesOp =
+  | 'crossUp'
+  | 'crossDown'
+  | 'cross'
+  | 'gt'
+  | 'lt'
+  | 'touch'
+  | 'enter'
+  | 'exit'
+  | 'inside'
+  | 'outside'
+  | 'moveUp'
+  | 'moveDown'
+  | 'moveUpPct'
+  | 'moveDownPct';
 
 /** When a bar-based condition is judged: on the closed bar, or live on the forming bar. */
 export type AlertConfirm = 'close' | 'live';
 
 export type AlertCondition =
-  | { kind: 'price'; trigger: AlertPriceTrigger; price: number }
+  /** Channel triggers: `price` is the upper bound, `lower` the lower one. */
+  | { kind: 'price'; trigger: AlertPriceTrigger; price: number; lower?: number }
   | { kind: 'change'; trigger: AlertChangeTrigger; percent: number }
   | { kind: 'close'; trigger: AlertCloseTrigger; price: number; timeframe: Timeframe }
   | {
       kind: 'indicator';
       timeframe: Timeframe;
-      indicator: AlertIndicatorRef;
+      /** Indicator of lines that carry none (alerts made before lines named their own). */
+      indicator?: AlertIndicatorRef;
       left: AlertOperand;
       op: AlertSeriesOp;
+      /** Channel ops: the upper bound. Moving ops: the amount (a value). */
       right: AlertOperand;
+      /** Channel ops: the lower bound. */
+      lower?: AlertOperand;
+      /** Moving ops: the move is measured over this many bars. */
+      bars?: number;
       confirm: AlertConfirm;
     }
   | {
@@ -396,10 +435,12 @@ export type BarAlertCondition = Extract<AlertCondition, { kind: 'close' | 'indic
 
 export type AlertFrequency = 'once' | 'every';
 
-/** Extra "且" conditions: states that must hold when the main condition fires. */
-export type AlertFilter =
-  | { kind: 'price'; op: 'gte' | 'lte'; price: number }
-  | { kind: 'change'; trigger: AlertChangeTrigger; percent: number };
+/**
+ * Extra "且" conditions: full conditions that must also hold when the main one
+ * fires. Quote kinds are judged on the latest quote, bar kinds on the latest bar
+ * of their own timeframe.
+ */
+export type AlertFilter = AlertCondition;
 
 /** How a firing is announced. */
 export interface AlertNotify {

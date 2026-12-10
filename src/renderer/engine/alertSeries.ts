@@ -2,12 +2,18 @@ import { dispose, init, type Indicator, type KLineData } from 'klinecharts';
 import type {
   AlertIndicatorRef,
   AlertOperand,
+  BarAlertCondition,
   Candle,
   CustomScript,
   Instrument,
   PriceAlert,
 } from '../../shared/types.js';
-import type { BarFrame } from '../../shared/alertEngine.js';
+import {
+  conditionIndicators,
+  indicatorRefKey,
+  operandIndicator,
+  type BarFrame,
+} from '../../shared/alertEngine.js';
 import { BUILTIN_INDICATORS } from './builtins.js';
 import { executeScript } from './scriptEngine.js';
 
@@ -158,40 +164,71 @@ export async function computeIndicator(
   return script ? computeScript(script, ref.inputs, candles, instrument) : null;
 }
 
-function operandSeries(o: AlertOperand, candles: Candle[], out: IndicatorOutput | null): Array<number | null> | undefined {
+/** Outputs of every indicator a condition reads, keyed by `indicatorRefKey`. */
+export type IndicatorOutputs = Map<string, IndicatorOutput>;
+
+function operandSeries(
+  cond: Extract<BarAlertCondition, { kind: 'indicator' }>,
+  o: AlertOperand,
+  candles: Candle[],
+  outputs: IndicatorOutputs,
+): Array<number | null> | undefined {
   if (o.type === 'price') return candles.map((c) => c.close);
   if (o.type === 'value') return candles.map(() => o.value);
-  return out?.values[o.line];
+  const ref = operandIndicator(cond, o);
+  return ref ? outputs.get(indicatorRefKey(ref))?.values[o.line] : undefined;
 }
 
-/** K lines plus the alert's series, aligned; null when the indicator / script can't run. */
-export async function buildBarFrame(
-  alert: PriceAlert,
+/** K lines plus a bar condition's series, aligned; null when an indicator / script can't run. */
+export async function buildConditionFrame(
+  cond: BarAlertCondition,
+  instrument: Instrument,
   candles: Candle[],
   scripts: CustomScript[],
-): Promise<{ frame: BarFrame; output: IndicatorOutput | null } | null> {
-  const cond = alert.condition;
+): Promise<{ frame: BarFrame; outputs: IndicatorOutputs } | null> {
   const frame: BarFrame = {
     times: candles.map((c) => c.timestamp),
     high: candles.map((c) => c.high),
     low: candles.map((c) => c.low),
     close: candles.map((c) => c.close),
   };
+  const outputs: IndicatorOutputs = new Map();
   if (cond.kind === 'indicator') {
-    const output = await computeIndicator(cond.indicator, candles, alert.instrument, scripts);
-    if (!output) return null;
-    frame.left = operandSeries(cond.left, candles, output);
-    frame.right = operandSeries(cond.right, candles, output);
+    for (const ref of conditionIndicators(cond)) {
+      const output = await computeIndicator(ref, candles, instrument, scripts);
+      if (!output) return null;
+      outputs.set(indicatorRefKey(ref), output);
+    }
+    frame.left = operandSeries(cond, cond.left, candles, outputs);
+    frame.right = operandSeries(cond, cond.right, candles, outputs);
     if (!frame.left || !frame.right) return null;
-    return { frame, output };
+    if (cond.lower) {
+      frame.lower = operandSeries(cond, cond.lower, candles, outputs);
+      if (!frame.lower) return null;
+    }
+    return { frame, outputs };
   }
   if (cond.kind === 'signal') {
     const ref: AlertIndicatorRef = { source: 'script', name: cond.scriptId, inputs: cond.inputs };
-    const output = await computeIndicator(ref, candles, alert.instrument, scripts);
+    const output = await computeIndicator(ref, candles, instrument, scripts);
     const signal = output?.signals[cond.signal];
     if (!output || !signal) return null;
     frame.signal = signal;
-    return { frame, output };
+    outputs.set(indicatorRefKey(ref), output);
+    return { frame, outputs };
   }
-  return { frame, output: null };
+  return { frame, outputs };
+}
+
+/** K lines plus the alert's main-condition series. */
+export async function buildBarFrame(
+  alert: PriceAlert,
+  candles: Candle[],
+  scripts: CustomScript[],
+): Promise<{ frame: BarFrame; outputs: IndicatorOutputs } | null> {
+  const cond = alert.condition;
+  if (cond.kind !== 'close' && cond.kind !== 'indicator' && cond.kind !== 'signal') {
+    return { frame: { times: [], high: [], low: [], close: [] }, outputs: new Map() };
+  }
+  return buildConditionFrame(cond, alert.instrument, candles, scripts);
 }

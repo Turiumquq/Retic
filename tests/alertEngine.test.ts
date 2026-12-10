@@ -176,7 +176,7 @@ test('extra conditions gate firing and are re-checked on the next quote', () => 
       condition: { kind: 'price', trigger: 'crossUp', price: 10 },
       frequency: 'once',
       cooldownMs: 0,
-      filters: [{ kind: 'price', op: 'lte', price: 10.5 }],
+      filters: [{ kind: 'price', trigger: 'lte', price: 10.5 }],
     },
     0,
   );
@@ -205,7 +205,7 @@ test('optional fields survive persistence and drag edits; full edits replace the
       condition: { kind: 'price', trigger: 'cross', price: 10 },
       frequency: 'once',
       cooldownMs: 0,
-      filters: [{ kind: 'price', op: 'gte', price: 9 }],
+      filters: [{ kind: 'price', trigger: 'gte', price: 9 }],
       expiresAt: 500,
       message: ' 突破 ',
       notify: { toast: true, system: false, sound: false },
@@ -227,7 +227,7 @@ test('optional fields survive persistence and drag edits; full edits replace the
 // ---------------------------------------------------------------------------
 // Indicator / script-signal alerts
 
-import { evaluateBarAlert, type BarFrame } from '../src/shared/alertEngine.js';
+import { evaluateBarAlert, indicatorRefKey, type BarFrame } from '../src/shared/alertEngine.js';
 import { describeBarTrigger } from '../src/renderer/utils/alertToast.js';
 
 const kdj = {
@@ -363,7 +363,7 @@ test('alert card readings list the indicator lines at the trigger bar', () => {
     ],
     values: { k: [80, 86.4], d: [78, 79.1], j: [90, 101.04] },
   };
-  const { values, spark } = describeBarTrigger(a, f, 1, 2, output);
+  const { values, spark } = describeBarTrigger(a, f, 1, 2, new Map([[indicatorRefKey(kdj), output]]));
   assert.equal(values, 'K 86.4 · D 79.1 · J 101.04');
   assert.equal(spark.level, 100);
   assert.deepEqual(spark.dot, { index: 1, value: 100 });
@@ -444,4 +444,120 @@ test('same alert target ignores key order and runtime fields', () => {
   assert.ok(sameAlertTarget(a, b));
   assert.ok(!sameAlertTarget(a, c));
   assert.ok(!sameAlertTarget(a, { ...a, instrument: { ...LOG_INST, id: 'y' } }));
+});
+
+// ---------------------------------------------------------------------------
+// TradingView-style conditions: channels, moves, cross-indicator lines, full extra conditions
+
+import { barConditionHit, filtersHold, filterKey } from '../src/shared/alertEngine.js';
+
+test('old price filters migrate to full conditions', () => {
+  const a = normalizeAlert({
+    id: 'm',
+    instrument: inst,
+    condition: { kind: 'price', trigger: 'cross', price: 10 },
+    filters: [{ kind: 'price', op: 'lte', price: 12 }, { kind: 'change', trigger: 'up', percent: 2 }],
+  });
+  assert.deepEqual(a?.filters, [
+    { kind: 'price', trigger: 'lte', price: 12 },
+    { kind: 'change', trigger: 'up', percent: 2 },
+  ]);
+});
+
+test('price channels: enter / exit need the previous quote, inside / outside are states', () => {
+  const enter = make({ kind: 'price', trigger: 'enter', price: 12, lower: 10 });
+  assert.equal(evaluateQuoteAlert(enter, undefined, { price: 11 }, 1).fire, false);
+  assert.equal(evaluateQuoteAlert(enter, 9, { price: 10.5 }, 1).fire, true);
+  assert.equal(evaluateQuoteAlert(enter, 11, { price: 11.5 }, 1).fire, false);
+  const exit = make({ kind: 'price', trigger: 'exit', price: 12, lower: 10 });
+  assert.equal(evaluateQuoteAlert(exit, 11, { price: 12.5 }, 1).fire, true);
+  const outside = make({ kind: 'price', trigger: 'outside', price: 12, lower: 10 });
+  assert.equal(evaluateQuoteAlert(outside, undefined, { price: 9 }, 1).fire, true);
+  // Bounds are stored upper / lower whichever order they were typed in.
+  const swapped = normalizeAlert({ id: 's', instrument: inst, condition: { kind: 'price', trigger: 'inside', price: 10, lower: 12 } });
+  assert.deepEqual(swapped?.condition, { kind: 'price', trigger: 'inside', price: 12, lower: 10 });
+  assert.equal(normalizeAlert({ id: 't', instrument: inst, condition: { kind: 'price', trigger: 'inside', price: 10 } }), null);
+  assert.equal(describeAlertCondition(swapped!.condition, 2), '在通道内 10.00 ~ 12.00');
+});
+
+const rsi = { source: 'builtin' as const, name: 'RSI', calcParams: [14], lineTitles: { rsi1: 'RSI14' } };
+const ma = { source: 'builtin' as const, name: 'MA', calcParams: [5, 20], lineTitles: { ma1: 'MA5', ma2: 'MA20' } };
+
+test('indicator channels and moves', () => {
+  const channel: AlertCondition = {
+    kind: 'indicator',
+    timeframe: '1h',
+    left: { type: 'line', line: 'rsi1', indicator: rsi },
+    op: 'enter',
+    right: { type: 'value', value: 70 },
+    lower: { type: 'value', value: 30 },
+    confirm: 'live',
+  };
+  const restored = normalizeAlert(JSON.parse(JSON.stringify(make(channel))));
+  assert.deepEqual(restored?.condition, channel);
+  assert.equal(describeAlertCondition(channel, 2, false), 'RSI14 进入通道 30 ~ 70');
+  const f = (left: number[]) =>
+    frame(left, left.map(() => 70), { lower: left.map(() => 30) });
+  assert.equal(barConditionHit(channel as never, f([20, 40]), 1), true);
+  assert.equal(barConditionHit(channel as never, f([40, 50]), 1), false);
+  assert.equal(barConditionHit({ ...channel, op: 'exit' } as never, f([50, 75]), 1), true);
+  assert.equal(barConditionHit({ ...channel, op: 'outside' } as never, f([50, 25]), 1), true);
+  // A channel without its second bound is not valid.
+  assert.equal(normalizeAlert({ id: 'x', instrument: inst, condition: { ...channel, lower: undefined } }), null);
+
+  const move: AlertCondition = {
+    kind: 'indicator',
+    timeframe: '1d',
+    left: { type: 'price' },
+    op: 'moveUpPct',
+    right: { type: 'value', value: 5 },
+    bars: 3,
+    confirm: 'close',
+  };
+  assert.deepEqual(normalizeAlert(JSON.parse(JSON.stringify(make(move))))?.condition, move);
+  assert.equal(describeAlertCondition(move, 2, false), '价格 3 根内上涨 5%');
+  const priceFrame = (closes: number[]) => frame(closes, closes.map(() => 5));
+  assert.equal(barConditionHit(move as never, priceFrame([100, 101, 102, 105]), 3), true);
+  assert.equal(barConditionHit(move as never, priceFrame([100, 101, 102, 104.9]), 3), false);
+  assert.equal(barConditionHit({ ...move, op: 'moveDown', right: { type: 'value', value: 2 } } as never, priceFrame([10, 9, 8, 7.5]), 3), true);
+  assert.equal(normalizeAlert({ id: 'y', instrument: inst, condition: { ...move, bars: 0 } }), null);
+});
+
+test('lines of two different indicators compare and read with both names', () => {
+  const cond: AlertCondition = {
+    kind: 'indicator',
+    timeframe: '1h',
+    left: { type: 'line', line: 'ma1', indicator: ma },
+    op: 'crossUp',
+    right: { type: 'line', line: 'rsi1', indicator: rsi },
+    confirm: 'close',
+  };
+  assert.deepEqual(normalizeAlert(JSON.parse(JSON.stringify(make(cond))))?.condition, cond);
+  assert.equal(describeAlertCondition(cond, 2, false), 'MA5 上穿 RSI14');
+});
+
+test('bar-kind extra conditions gate firing through their latest reading', () => {
+  const extra: AlertCondition = {
+    kind: 'indicator',
+    timeframe: '1d',
+    left: { type: 'line', line: 'rsi1', indicator: rsi },
+    op: 'gt',
+    right: { type: 'value', value: 50 },
+    confirm: 'close',
+  };
+  const a = createAlert(
+    'x',
+    { instrument: inst, condition: { kind: 'price', trigger: 'gte', price: 10 }, frequency: 'once', cooldownMs: 0, filters: [extra] },
+    0,
+  );
+  const hits = new Map<string, boolean>();
+  const barHit = (f: AlertCondition) => hits.get(filterKey(a.id, f));
+  assert.equal(evaluateQuoteAlert(a, undefined, { price: 11 }, 1, barHit).fire, false, 'not read yet');
+  hits.set(filterKey(a.id, extra), false);
+  const r = evaluateQuoteAlert(a, undefined, { price: 11 }, 1, barHit);
+  assert.equal(r.fire, false);
+  hits.set(filterKey(a.id, extra), true);
+  assert.equal(evaluateQuoteAlert(r.next, 11, { price: 11 }, 2, barHit).fire, true);
+  assert.equal(filtersHold([extra], {}), false);
+  assert.equal(describeAlert(a, 2, false), '大于等于 10.00 且 1D RSI14 大于 50');
 });

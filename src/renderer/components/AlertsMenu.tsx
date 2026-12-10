@@ -4,7 +4,7 @@ import { ChevronRight, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import type { AlertLogEntry, Instrument, PriceAlert } from '../../shared/types.js';
 import {
   alertStatus,
-  describeAlertCondition,
+  describeAlert,
   draftOfAlert,
   isAlertLive,
   isBarCondition,
@@ -27,9 +27,9 @@ interface Props {
 const EXPAND_ALL_UP_TO = 8;
 
 
-/** Condition text; bar conditions lead with their timeframe ("1h 收盘站上 51000.00"). */
+/** Condition text with its "且" conditions; bar conditions lead with their timeframe ("1h 收盘站上 51000.00"). */
 function condText(a: PriceAlert, precision: number): string {
-  return a.message ?? describeAlertCondition(a.condition, precision);
+  return a.message ?? describeAlert(a, precision);
 }
 
 function pad(n: number): string {
@@ -54,7 +54,7 @@ function expiredEntry(a: PriceAlert, precision: number): AlertLogEntry {
     alertId: a.id,
     instrument: a.instrument,
     timeframe: isBarCondition(a.condition) ? a.condition.timeframe : undefined,
-    title: a.message ?? describeAlertCondition(a.condition, precision, false),
+    title: a.message ?? describeAlert(a, precision, false),
     values: '',
     at: a.expiresAt ?? a.createdAt,
     draft: draftOfAlert(a),

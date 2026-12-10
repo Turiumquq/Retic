@@ -4,6 +4,7 @@ import type { AlertChangeTrigger, AlertCloseTrigger, AlertPriceTrigger } from '.
 export type TriggerShape = AlertPriceTrigger | `change-${AlertChangeTrigger}` | `close-${AlertCloseTrigger}`;
 
 const LEVEL = <path d="M1 9.5h16" strokeDasharray="2 2" opacity="0.6" />;
+const CHANNEL = <path d="M1 5h16 M1 13h16" strokeDasharray="2 2" opacity="0.6" />;
 
 const SHAPES: Record<TriggerShape, React.ReactNode> = {
   crossUp: (
@@ -36,6 +37,31 @@ const SHAPES: Record<TriggerShape, React.ReactNode> = {
     <>
       <rect x="1" y="9.5" width="16" height="7.5" fill="currentColor" stroke="none" opacity="0.18" />
       <path d="M1 9.5h16" />
+    </>
+  ),
+  enter: (
+    <>
+      {CHANNEL}
+      <path d="M2 16.5 L6 15 L9.5 9 L16 8" />
+    </>
+  ),
+  exit: (
+    <>
+      {CHANNEL}
+      <path d="M2 9 L8.5 10 L12 3 L16 1.5" />
+    </>
+  ),
+  inside: (
+    <>
+      <rect x="1" y="5" width="16" height="8" fill="currentColor" stroke="none" opacity="0.18" />
+      <path d="M1 5h16 M1 13h16" />
+    </>
+  ),
+  outside: (
+    <>
+      <rect x="1" y="1" width="16" height="4" fill="currentColor" stroke="none" opacity="0.18" />
+      <rect x="1" y="13" width="16" height="4" fill="currentColor" stroke="none" opacity="0.18" />
+      <path d="M1 5h16 M1 13h16" />
     </>
   ),
   'change-up': <path d="M4 14 L14 4 M8 4 H14 V10" />,

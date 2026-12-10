@@ -47,18 +47,24 @@ export const ALERT_EXPIRY_PRESETS: ReadonlyArray<{ value: number; label: string 
   { value: 90 * DAY_MS, label: '3 个月' },
 ];
 
-export const FILTER_PRICE_OP_LABELS: Record<'gte' | 'lte', string> = {
-  gte: '大于等于',
-  lte: '小于等于',
-};
-
 export const PRICE_TRIGGER_LABELS: Record<AlertPriceTrigger, string> = {
   crossUp: '向上穿越',
   crossDown: '向下穿越',
   cross: '任一方向穿越',
   gte: '大于等于',
   lte: '小于等于',
+  enter: '进入通道',
+  exit: '离开通道',
+  inside: '在通道内',
+  outside: '在通道外',
 };
+
+/** Price triggers that hold as a state (fire once while held), rather than happen at a crossing. */
+export const PRICE_LEVEL_TRIGGERS: ReadonlyArray<AlertPriceTrigger> = ['gte', 'lte', 'inside', 'outside'];
+
+export function isPriceChannel(trigger: AlertPriceTrigger): boolean {
+  return trigger === 'enter' || trigger === 'exit' || trigger === 'inside' || trigger === 'outside';
+}
 
 export const CHANGE_TRIGGER_LABELS: Record<AlertChangeTrigger, string> = {
   up: '涨幅达到',
@@ -78,7 +84,31 @@ export const SERIES_OP_LABELS: Record<AlertSeriesOp, string> = {
   gt: '大于',
   lt: '小于',
   touch: '触碰',
+  enter: '进入通道',
+  exit: '离开通道',
+  inside: '在通道内',
+  outside: '在通道外',
+  moveUp: '上涨',
+  moveDown: '下跌',
+  moveUpPct: '上涨 %',
+  moveDownPct: '下跌 %',
 };
+
+export function isChannelOp(op: AlertSeriesOp): boolean {
+  return op === 'enter' || op === 'exit' || op === 'inside' || op === 'outside';
+}
+
+export function isMoveOp(op: AlertSeriesOp): boolean {
+  return op === 'moveUp' || op === 'moveDown' || op === 'moveUpPct' || op === 'moveDownPct';
+}
+
+/** Series ops that hold as a state on a bar (fire once while held) rather than happen on it. */
+export function isLevelSeriesOp(op: AlertSeriesOp): boolean {
+  return op === 'gt' || op === 'lt' || op === 'inside' || op === 'outside' || isMoveOp(op);
+}
+
+/** Most bars a moving op may look back over. */
+export const MAX_MOVE_BARS = 500;
 
 export const CONFIRM_LABELS: Record<AlertConfirm, string> = {
   close: 'K 线收盘时',
@@ -135,60 +165,102 @@ function normalizeOperand(raw: unknown): AlertOperand | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
   if (o.type === 'price') return { type: 'price' };
-  if (o.type === 'line' && typeof o.line === 'string' && o.line) return { type: 'line', line: o.line };
+  if (o.type === 'line' && typeof o.line === 'string' && o.line) {
+    if (o.indicator === undefined) return { type: 'line', line: o.line };
+    const indicator = normalizeIndicatorRef(o.indicator);
+    return indicator ? { type: 'line', line: o.line, indicator } : null;
+  }
   if (o.type === 'value' && typeof o.value === 'number' && Number.isFinite(o.value)) {
     return { type: 'value', value: o.value };
   }
   return null;
 }
 
+/** Indicator conditions: each op's operands checked, every line resolvable to an indicator. */
+function normalizeIndicatorCondition(cond: Record<string, unknown>, confirm: AlertConfirm): AlertCondition | null {
+  const indicator = cond.indicator === undefined ? undefined : normalizeIndicatorRef(cond.indicator);
+  if (indicator === null) return null;
+  const left = normalizeOperand(cond.left);
+  const right = normalizeOperand(cond.right);
+  const op = SERIES_OPS.includes(cond.op as AlertSeriesOp) ? (cond.op as AlertSeriesOp) : null;
+  if (!left || !right || !op || left.type === 'value') return null;
+  const lower = isChannelOp(op) ? normalizeOperand(cond.lower) : undefined;
+  if (lower === null) return null;
+  const operands = [left, right, ...(lower ? [lower] : [])];
+  if (operands.some((o) => o.type === 'line' && !o.indicator && !indicator)) return null;
+  const out: Extract<AlertCondition, { kind: 'indicator' }> = {
+    kind: 'indicator',
+    timeframe: cond.timeframe as Timeframe,
+    ...(indicator ? { indicator } : {}),
+    left,
+    op,
+    right,
+    confirm,
+  };
+  if (isMoveOp(op)) {
+    const bars = cond.bars;
+    if (right.type !== 'value' || !(right.value > 0)) return null;
+    if (typeof bars !== 'number' || !Number.isInteger(bars) || bars < 1 || bars > MAX_MOVE_BARS) return null;
+    out.bars = bars;
+    return out;
+  }
+  if (!operands.some((o) => o.type === 'line')) return null;
+  if (op === 'touch' && !(left.type === 'price' && right.type === 'line')) return null;
+  if (lower) out.lower = lower;
+  return out;
+}
+
+/** A condition object (main or extra), or null when it is not a valid one. */
+function normalizeConditionValue(cond: Record<string, unknown>): AlertCondition | null {
+  const confirm: AlertConfirm = cond.confirm === 'live' ? 'live' : 'close';
+  if (cond.kind === 'indicator' && parseTimeframe(cond.timeframe)) {
+    return normalizeIndicatorCondition(cond, confirm);
+  }
+  if (cond.kind === 'signal' && parseTimeframe(cond.timeframe)) {
+    if (typeof cond.scriptId !== 'string' || !cond.scriptId) return null;
+    if (typeof cond.signal !== 'string' || !cond.signal) return null;
+    const inputs = normalizeInputs(cond.inputs);
+    return {
+      kind: 'signal',
+      timeframe: cond.timeframe as Timeframe,
+      scriptId: cond.scriptId,
+      ...(inputs ? { inputs } : {}),
+      ...(typeof cond.scriptTitle === 'string' && cond.scriptTitle ? { scriptTitle: cond.scriptTitle } : {}),
+      signal: cond.signal,
+      confirm,
+    };
+  }
+  if (cond.kind === 'price' && positive(cond.price)) {
+    const trigger = PRICE_TRIGGERS.includes(cond.trigger as AlertPriceTrigger)
+      ? (cond.trigger as AlertPriceTrigger)
+      : 'cross';
+    if (!isPriceChannel(trigger)) return { kind: 'price', trigger, price: cond.price };
+    if (!positive(cond.lower) || cond.lower === cond.price) return null;
+    return {
+      kind: 'price',
+      trigger,
+      price: Math.max(cond.price, cond.lower),
+      lower: Math.min(cond.price, cond.lower),
+    };
+  }
+  if (cond.kind === 'change' && positive(cond.percent)) {
+    const trigger = CHANGE_TRIGGERS.includes(cond.trigger as AlertChangeTrigger)
+      ? (cond.trigger as AlertChangeTrigger)
+      : 'either';
+    return { kind: 'change', trigger, percent: cond.percent };
+  }
+  if (cond.kind === 'close' && positive(cond.price) && parseTimeframe(cond.timeframe)) {
+    const trigger = CLOSE_TRIGGERS.includes(cond.trigger as AlertCloseTrigger)
+      ? (cond.trigger as AlertCloseTrigger)
+      : 'above';
+    return { kind: 'close', trigger, price: cond.price, timeframe: cond.timeframe as Timeframe };
+  }
+  return null;
+}
+
 function normalizeCondition(raw: Record<string, unknown>): AlertCondition | null {
   const cond = raw.condition as Record<string, unknown> | undefined;
-  if (cond && typeof cond === 'object') {
-    const confirm: AlertConfirm = cond.confirm === 'live' ? 'live' : 'close';
-    if (cond.kind === 'indicator' && parseTimeframe(cond.timeframe)) {
-      const indicator = normalizeIndicatorRef(cond.indicator);
-      const left = normalizeOperand(cond.left);
-      const right = normalizeOperand(cond.right);
-      const op = SERIES_OPS.includes(cond.op as AlertSeriesOp) ? (cond.op as AlertSeriesOp) : null;
-      if (!indicator || !left || !right || !op || left.type === 'value') return null;
-      if (left.type !== 'line' && right.type !== 'line') return null;
-      return { kind: 'indicator', timeframe: cond.timeframe as Timeframe, indicator, left, op, right, confirm };
-    }
-    if (cond.kind === 'signal' && parseTimeframe(cond.timeframe)) {
-      if (typeof cond.scriptId !== 'string' || !cond.scriptId) return null;
-      if (typeof cond.signal !== 'string' || !cond.signal) return null;
-      const inputs = normalizeInputs(cond.inputs);
-      return {
-        kind: 'signal',
-        timeframe: cond.timeframe as Timeframe,
-        scriptId: cond.scriptId,
-        ...(inputs ? { inputs } : {}),
-        ...(typeof cond.scriptTitle === 'string' && cond.scriptTitle ? { scriptTitle: cond.scriptTitle } : {}),
-        signal: cond.signal,
-        confirm,
-      };
-    }
-    if (cond.kind === 'price' && positive(cond.price)) {
-      const trigger = PRICE_TRIGGERS.includes(cond.trigger as AlertPriceTrigger)
-        ? (cond.trigger as AlertPriceTrigger)
-        : 'cross';
-      return { kind: 'price', trigger, price: cond.price };
-    }
-    if (cond.kind === 'change' && positive(cond.percent)) {
-      const trigger = CHANGE_TRIGGERS.includes(cond.trigger as AlertChangeTrigger)
-        ? (cond.trigger as AlertChangeTrigger)
-        : 'either';
-      return { kind: 'change', trigger, percent: cond.percent };
-    }
-    if (cond.kind === 'close' && positive(cond.price) && parseTimeframe(cond.timeframe)) {
-      const trigger = CLOSE_TRIGGERS.includes(cond.trigger as AlertCloseTrigger)
-        ? (cond.trigger as AlertCloseTrigger)
-        : 'above';
-      return { kind: 'close', trigger, price: cond.price, timeframe: cond.timeframe as Timeframe };
-    }
-    return null;
-  }
+  if (cond && typeof cond === 'object') return normalizeConditionValue(cond);
   // Legacy shape: { price, direction: 'up' | 'down' } fired on reaching the price.
   if (positive(raw.price)) {
     return { kind: 'price', trigger: raw.direction === 'down' ? 'lte' : 'gte', price: raw.price };
@@ -196,19 +268,14 @@ function normalizeCondition(raw: Record<string, unknown>): AlertCondition | null
   return null;
 }
 
+/** Extra conditions; the old price filter `{ kind: 'price', op }` reads as a reach trigger. */
 function normalizeFilter(raw: unknown): AlertFilter | null {
   if (!raw || typeof raw !== 'object') return null;
   const f = raw as Record<string, unknown>;
-  if (f.kind === 'price' && positive(f.price)) {
-    return { kind: 'price', op: f.op === 'lte' ? 'lte' : 'gte', price: f.price };
+  if (f.kind === 'price' && f.trigger === undefined && (f.op === 'gte' || f.op === 'lte')) {
+    return positive(f.price) ? { kind: 'price', trigger: f.op, price: f.price } : null;
   }
-  if (f.kind === 'change' && positive(f.percent)) {
-    const trigger = CHANGE_TRIGGERS.includes(f.trigger as AlertChangeTrigger)
-      ? (f.trigger as AlertChangeTrigger)
-      : 'either';
-    return { kind: 'change', trigger, percent: f.percent };
-  }
-  return null;
+  return normalizeConditionValue(f);
 }
 
 function normalizeNotify(raw: unknown): AlertNotify | undefined {
@@ -275,14 +342,55 @@ export function isBarCondition(cond: AlertCondition): cond is BarAlertCondition 
   return cond.kind === 'close' || cond.kind === 'indicator' || cond.kind === 'signal';
 }
 
-/** Price shown as a line on the chart (price and close conditions). */
+/** Price shown as a line on the chart (single-price price and close conditions). */
 export function alertLinePrice(a: PriceAlert): number | null {
   const c = a.condition;
-  return c.kind === 'price' || c.kind === 'close' ? c.price : null;
+  if (c.kind === 'price') return isPriceChannel(c.trigger) ? null : c.price;
+  return c.kind === 'close' ? c.price : null;
 }
 
 export function withAlertPrice(cond: AlertCondition, price: number): AlertCondition {
+  if (cond.kind === 'price' && isPriceChannel(cond.trigger)) return cond;
   return cond.kind === 'price' || cond.kind === 'close' ? { ...cond, price } : cond;
+}
+
+/** Stable identity of an indicator computation (title / line names left out). */
+export function indicatorRefKey(ref: AlertIndicatorRef): string {
+  return stableJson({ source: ref.source, name: ref.name, calcParams: ref.calcParams, inputs: ref.inputs });
+}
+
+/** The indicator a line operand reads. */
+export function operandIndicator(
+  cond: Extract<AlertCondition, { kind: 'indicator' }>,
+  o: AlertOperand,
+): AlertIndicatorRef | undefined {
+  return o.type === 'line' ? (o.indicator ?? cond.indicator) : undefined;
+}
+
+/** Every distinct indicator a condition reads, in operand order. */
+export function conditionIndicators(cond: AlertCondition): AlertIndicatorRef[] {
+  if (cond.kind !== 'indicator') return [];
+  const out: AlertIndicatorRef[] = [];
+  const seen = new Set<string>();
+  for (const o of [cond.left, cond.right, ...(cond.lower ? [cond.lower] : [])]) {
+    const ref = operandIndicator(cond, o);
+    if (!ref) continue;
+    const key = indicatorRefKey(ref);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(ref);
+  }
+  return out;
+}
+
+/** Bar timeframes an alert reads: its main condition's, then its extra conditions'. */
+export function alertBarConditions(a: Pick<PriceAlert, 'condition' | 'filters'>): BarAlertCondition[] {
+  return [a.condition, ...(a.filters ?? [])].filter(isBarCondition);
+}
+
+/** Identity of one extra condition of an alert, for caching its latest bar reading. */
+export function filterKey(alertId: string, f: AlertFilter): string {
+  return `${alertId}|${stableJson(f)}`;
 }
 
 /** Fresh alert from editor fields; runtime state cleared. */
@@ -412,16 +520,60 @@ export function reviseAlert(a: PriceAlert, patch: Partial<AlertDraft>): PriceAle
   };
 }
 
-/** Whether every extra condition holds for this quote (true when there are none). */
-export function filtersHold(filters: AlertFilter[] | undefined, quote: QuoteSample | undefined): boolean {
+/** What extra conditions are judged on. */
+export interface FilterContext {
+  quote?: QuoteSample;
+  /** Previous quote price, for crossing-type price conditions. */
+  prevPrice?: number;
+  /** Latest bar reading of a bar-kind extra condition; undefined while not read yet. */
+  barHit?: (f: BarAlertCondition) => boolean | undefined;
+}
+
+/** Whether a price / change condition holds or happened for this quote. `level`: it is a state. */
+export function quoteConditionHit(
+  cond: Extract<AlertCondition, { kind: 'price' | 'change' }>,
+  prevPrice: number | undefined,
+  quote: QuoteSample | undefined,
+): { hit: boolean; level: boolean } {
+  if (cond.kind === 'change') {
+    const cp = quote?.changePercent;
+    if (typeof cp !== 'number' || !Number.isFinite(cp)) return { hit: false, level: true };
+    const hit =
+      cond.trigger === 'up' ? cp >= cond.percent : cond.trigger === 'down' ? cp <= -cond.percent : Math.abs(cp) >= cond.percent;
+    return { hit, level: true };
+  }
+  const level = PRICE_LEVEL_TRIGGERS.includes(cond.trigger);
+  if (!quote || !positive(quote.price)) return { hit: false, level };
+  const p = quote.price;
+  const hi = cond.price;
+  const lo = cond.lower ?? cond.price;
+  const inside = (v: number) => v >= lo && v <= hi;
+  switch (cond.trigger) {
+    case 'gte':
+      return { hit: p >= hi, level };
+    case 'lte':
+      return { hit: p <= hi, level };
+    case 'inside':
+      return { hit: inside(p), level };
+    case 'outside':
+      return { hit: !inside(p), level };
+    default:
+      break;
+  }
+  if (!positive(prevPrice)) return { hit: false, level };
+  if (cond.trigger === 'enter') return { hit: !inside(prevPrice) && inside(p), level };
+  if (cond.trigger === 'exit') return { hit: inside(prevPrice) && !inside(p), level };
+  const up = prevPrice < hi && p >= hi;
+  const down = prevPrice > hi && p <= hi;
+  return { hit: cond.trigger === 'crossUp' ? up : cond.trigger === 'crossDown' ? down : up || down, level };
+}
+
+/** Whether every extra condition holds (true when there are none). */
+export function filtersHold(filters: AlertFilter[] | undefined, ctx: FilterContext = {}): boolean {
   if (!filters || filters.length === 0) return true;
-  if (!quote || !positive(quote.price)) return false;
-  return filters.every((f) => {
-    if (f.kind === 'price') return f.op === 'gte' ? quote.price >= f.price : quote.price <= f.price;
-    const cp = quote.changePercent;
-    if (typeof cp !== 'number' || !Number.isFinite(cp)) return false;
-    return f.trigger === 'up' ? cp >= f.percent : f.trigger === 'down' ? cp <= -f.percent : Math.abs(cp) >= f.percent;
-  });
+  return filters.every((f) =>
+    isBarCondition(f) ? ctx.barHit?.(f) === true : quoteConditionHit(f, ctx.prevPrice, ctx.quote).hit,
+  );
 }
 
 function inCooldown(a: PriceAlert, now: number): boolean {
@@ -465,33 +617,20 @@ export function evaluateQuoteAlert(
   prevPrice: number | undefined,
   quote: QuoteSample,
   now: number,
+  barHit?: FilterContext['barHit'],
 ): { fire: boolean; next: PriceAlert } {
   if (!isAlertLive(a, now) || !positive(quote.price)) return { fire: false, next: a };
   const cond = a.condition;
-  const ok = filtersHold(a.filters, quote);
-  if (cond.kind === 'price') {
-    const p = quote.price;
-    if (cond.trigger === 'gte') return evaluateLevel(a, ok && p >= cond.price, now);
-    if (cond.trigger === 'lte') return evaluateLevel(a, ok && p <= cond.price, now);
-    if (!positive(prevPrice)) return { fire: false, next: a };
-    const up = prevPrice < cond.price && p >= cond.price;
-    const down = prevPrice > cond.price && p <= cond.price;
-    const hit = cond.trigger === 'crossUp' ? up : cond.trigger === 'crossDown' ? down : up || down;
-    if (!hit || !ok || inCooldown(a, now)) return { fire: false, next: a };
-    return { fire: true, next: fired(a, now) };
-  }
+  if (cond.kind !== 'price' && cond.kind !== 'change') return { fire: false, next: a };
   if (cond.kind === 'change') {
     const cp = quote.changePercent;
     if (typeof cp !== 'number' || !Number.isFinite(cp)) return { fire: false, next: a };
-    const holds =
-      cond.trigger === 'up'
-        ? cp >= cond.percent
-        : cond.trigger === 'down'
-          ? cp <= -cond.percent
-          : Math.abs(cp) >= cond.percent;
-    return evaluateLevel(a, ok && holds, now);
   }
-  return { fire: false, next: a };
+  const ok = filtersHold(a.filters, { quote, prevPrice, barHit });
+  const { hit, level } = quoteConditionHit(cond, prevPrice, quote);
+  if (level) return evaluateLevel(a, ok && hit, now);
+  if (!hit || !ok || inCooldown(a, now)) return { fire: false, next: a };
+  return { fire: true, next: fired(a, now) };
 }
 
 export interface ClosedBar {
@@ -508,7 +647,7 @@ export function evaluateCloseAlert(
   a: PriceAlert,
   closed: ClosedBar[],
   now: number,
-  quote?: QuoteSample,
+  ctx?: FilterContext,
 ): { fire: boolean; next: PriceAlert } {
   const cond = a.condition;
   if (cond.kind !== 'close' || !isAlertLive(a, now) || closed.length < 2) {
@@ -523,7 +662,7 @@ export function evaluateCloseAlert(
     cond.trigger === 'above'
       ? prev.close <= cond.price && last.close > cond.price
       : prev.close >= cond.price && last.close < cond.price;
-  if (!hit || !filtersHold(a.filters, quote) || inCooldown(a, now)) return { fire: false, next };
+  if (!hit || !filtersHold(a.filters, ctx) || inCooldown(a, now)) return { fire: false, next };
   return { fire: true, next: fired(next, now) };
 }
 
@@ -536,6 +675,8 @@ export interface BarFrame {
   /** Resolved operands: price → close, line → the line, value → constant. */
   left?: Array<number | null>;
   right?: Array<number | null>;
+  /** Channel ops: the lower bound. */
+  lower?: Array<number | null>;
   /** Signal alerts: whether the signal is on at each bar. */
   signal?: boolean[];
 }
@@ -543,6 +684,65 @@ export interface BarFrame {
 function at(series: Array<number | null> | undefined, i: number): number | null {
   const v = series?.[i];
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/**
+ * Whether a bar condition happened (crossings, signals) or holds (levels) at bar
+ * `i` of its frame. Close conditions read `frame.close`.
+ */
+export function barConditionHit(cond: BarAlertCondition, frame: BarFrame, i: number): boolean {
+  if (i < 0 || i >= frame.times.length) return false;
+  if (cond.kind === 'signal') return frame.signal?.[i] === true;
+  if (cond.kind === 'close') {
+    if (i < 1) return false;
+    const prev = frame.close[i - 1];
+    const last = frame.close[i];
+    return cond.trigger === 'above' ? prev <= cond.price && last > cond.price : prev >= cond.price && last < cond.price;
+  }
+  const op = cond.op;
+  if (op === 'touch') {
+    const v = at(frame.right, i);
+    return v !== null && frame.low[i] <= v && v <= frame.high[i];
+  }
+  if (isMoveOp(op)) {
+    const n = cond.bars ?? 1;
+    const amount = cond.right.type === 'value' ? cond.right.value : NaN;
+    const now = at(frame.left, i);
+    const then = at(frame.left, i - n);
+    if (now === null || then === null || !(amount > 0)) return false;
+    if (op === 'moveUp') return now - then >= amount;
+    if (op === 'moveDown') return then - now >= amount;
+    if (then === 0) return false;
+    const pct = ((now - then) / Math.abs(then)) * 100;
+    return op === 'moveUpPct' ? pct >= amount : -pct >= amount;
+  }
+  if (isChannelOp(op)) {
+    const inside = (k: number): boolean | null => {
+      const v = at(frame.left, k);
+      const a = at(frame.right, k);
+      const b = at(frame.lower, k);
+      if (v === null || a === null || b === null) return null;
+      return v >= Math.min(a, b) && v <= Math.max(a, b);
+    };
+    const cur = inside(i);
+    if (cur === null) return false;
+    if (op === 'inside') return cur;
+    if (op === 'outside') return !cur;
+    const prev = inside(i - 1);
+    if (prev === null) return false;
+    return op === 'enter' ? !prev && cur : prev && !cur;
+  }
+  const l = at(frame.left, i);
+  const r = at(frame.right, i);
+  if (l === null || r === null) return false;
+  if (op === 'gt') return l > r;
+  if (op === 'lt') return l < r;
+  const lp = at(frame.left, i - 1);
+  const rp = at(frame.right, i - 1);
+  if (lp === null || rp === null) return false;
+  const up = lp <= rp && l > r;
+  const down = lp >= rp && l < r;
+  return op === 'crossUp' ? up : op === 'crossDown' ? down : up || down;
 }
 
 /**
@@ -555,7 +755,7 @@ export function evaluateBarAlert(
   a: PriceAlert,
   frame: BarFrame,
   now: number,
-  quote?: QuoteSample,
+  ctx?: FilterContext,
 ): { fire: boolean; next: PriceAlert } {
   const cond = a.condition;
   const n = frame.times.length;
@@ -564,7 +764,7 @@ export function evaluateBarAlert(
   const i = n - 1;
   const t = frame.times[i];
   const live = cond.confirm === 'live';
-  const level = cond.kind === 'indicator' && (cond.op === 'gt' || cond.op === 'lt');
+  const level = cond.kind === 'indicator' && isLevelSeriesOp(cond.op);
   let next = a;
   if (live) {
     if (a.firedBarTime === t) return none;
@@ -573,34 +773,13 @@ export function evaluateBarAlert(
     next = { ...a, lastBarTime: t };
     if (a.lastBarTime === undefined && !level) return { fire: false, next };
   }
-  const ok = filtersHold(a.filters, quote);
+  const ok = filtersHold(a.filters, ctx);
   const mark = live ? { firedBarTime: t } : {};
+  const hit = barConditionHit(cond, frame, i);
 
-  if (cond.kind === 'indicator' && level) {
-    const l = at(frame.left, i);
-    const r = at(frame.right, i);
-    const holds = l !== null && r !== null && (cond.op === 'gt' ? l > r : l < r);
-    const res = evaluateLevel(next, ok && holds, now);
+  if (level) {
+    const res = evaluateLevel(next, ok && hit, now);
     return res.fire ? { fire: true, next: { ...res.next, ...mark } } : res;
-  }
-
-  let hit = false;
-  if (cond.kind === 'signal') {
-    hit = frame.signal?.[i] === true;
-  } else if (cond.op === 'touch') {
-    const lineSide = cond.left.type === 'line' && cond.right.type === 'price' ? frame.left : frame.right;
-    const v = at(lineSide, i);
-    hit = v !== null && frame.low[i] <= v && v <= frame.high[i];
-  } else {
-    const l = at(frame.left, i);
-    const r = at(frame.right, i);
-    const lp = at(frame.left, i - 1);
-    const rp = at(frame.right, i - 1);
-    if (l !== null && r !== null && lp !== null && rp !== null) {
-      const up = lp <= rp && l > r;
-      const down = lp >= rp && l < r;
-      hit = cond.op === 'crossUp' ? up : cond.op === 'crossDown' ? down : up || down;
-    }
   }
   if (!hit || !ok || inCooldown(a, now)) return { fire: false, next };
   return { fire: true, next: fired(next, now, mark) };
@@ -706,20 +885,43 @@ function lineNamesIndicator(ref: AlertIndicatorRef, title: string): boolean {
 
 /** e.g. "KDJ(9,3,3) J 上穿 100"、"价格触碰 EMA20"、"KDJ(9,3,3) K 上穿 D". */
 function describeIndicatorCondition(cond: Extract<AlertCondition, { kind: 'indicator' }>, precision: number): string {
-  const ref = cond.indicator;
-  let prefixed = false;
+  const prefixed = new Set<string>();
   const side = (o: AlertOperand): string => {
     if (o.type === 'price') return '价格';
     if (o.type === 'value') return formatIndicatorValue(o.value);
+    const ref = operandIndicator(cond, o);
+    if (!ref) return o.line.toUpperCase();
     const title = lineTitle(ref, o.line);
-    if (prefixed || lineNamesIndicator(ref, title)) return title;
-    prefixed = true;
+    const key = indicatorRefKey(ref);
+    if (prefixed.has(key) || lineNamesIndicator(ref, title)) return title;
+    prefixed.add(key);
     return `${indicatorLabel(ref)} ${title}`;
   };
-  const op = SERIES_OP_LABELS[cond.op];
+  // Against the price, a plain number is a price: shown at price precision.
+  const bound = (o: AlertOperand): string =>
+    o.type === 'value' && cond.left.type === 'price' ? fmt(o.value, precision) : side(o);
   const left = side(cond.left);
-  const right = cond.right.type === 'value' && cond.left.type === 'price' ? fmt(cond.right.value, precision) : side(cond.right);
-  return cond.left.type === 'price' ? `价格${op} ${right}` : `${left} ${op} ${right}`;
+  const joint = cond.left.type === 'price' ? '' : ' ';
+  if (isMoveOp(cond.op)) {
+    const amount = cond.right.type === 'value' ? cond.right.value : 0;
+    const up = cond.op === 'moveUp' || cond.op === 'moveUpPct';
+    const pct = cond.op === 'moveUpPct' || cond.op === 'moveDownPct';
+    const value = pct ? `${formatIndicatorValue(amount)}%` : cond.left.type === 'price' ? fmt(amount, precision) : formatIndicatorValue(amount);
+    return `${left} ${cond.bars ?? 1} 根内${up ? '上涨' : '下跌'} ${value}`;
+  }
+  const op = SERIES_OP_LABELS[cond.op];
+  if (isChannelOp(cond.op) && cond.lower) {
+    return `${left}${joint}${op} ${bound(cond.lower)} ~ ${bound(cond.right)}`;
+  }
+  return `${left}${joint}${op} ${bound(cond.right)}`;
+}
+
+function describePriceCondition(cond: Extract<AlertCondition, { kind: 'price' }>, precision: number): string {
+  const label = PRICE_TRIGGER_LABELS[cond.trigger];
+  if (isPriceChannel(cond.trigger) && cond.lower !== undefined) {
+    return `${label} ${fmt(cond.lower, precision)} ~ ${fmt(cond.price, precision)}`;
+  }
+  return `${label} ${fmt(cond.price, precision)}`;
 }
 
 /**
@@ -727,7 +929,7 @@ function describeIndicatorCondition(cond: Extract<AlertCondition, { kind: 'indic
  * "15m KDJ(9,3,3) J 上穿 100". `withTimeframe` false drops the timeframe prefix.
  */
 export function describeAlertCondition(cond: AlertCondition, precision: number, withTimeframe = true): string {
-  if (cond.kind === 'price') return `${PRICE_TRIGGER_LABELS[cond.trigger]} ${fmt(cond.price, precision)}`;
+  if (cond.kind === 'price') return describePriceCondition(cond, precision);
   if (cond.kind === 'change') return `${CHANGE_TRIGGER_LABELS[cond.trigger]} ${cond.percent}%`;
   const tf = withTimeframe ? `${parseTimeframe(cond.timeframe)?.label ?? cond.timeframe} ` : '';
   if (cond.kind === 'close') return `${tf}${CLOSE_TRIGGER_LABELS[cond.trigger]} ${fmt(cond.price, precision)}`;
@@ -735,16 +937,21 @@ export function describeAlertCondition(cond: AlertCondition, precision: number, 
   return `${tf}${cond.scriptTitle ?? '自编指标'}：${cond.signal}`;
 }
 
-export function describeAlertFilter(f: AlertFilter, precision: number): string {
-  if (f.kind === 'price') return `价格${FILTER_PRICE_OP_LABELS[f.op]} ${fmt(f.price, precision)}`;
-  return `${CHANGE_TRIGGER_LABELS[f.trigger]} ${f.percent}%`;
+/**
+ * An extra condition's text: price ones name the price ("价格大于等于 9.00"); a bar
+ * one names its timeframe unless it shares the main condition's.
+ */
+export function describeAlertFilter(f: AlertFilter, precision: number, mainTimeframe?: Timeframe): string {
+  if (f.kind === 'price') return `价格${describePriceCondition(f, precision)}`;
+  return describeAlertCondition(f, precision, isBarCondition(f) && f.timeframe !== mainTimeframe);
 }
 
 /** Main condition plus every extra condition, joined with "且". */
 export function describeAlert(a: PriceAlert, precision: number, withTimeframe = true): string {
+  const mainTf = isBarCondition(a.condition) ? a.condition.timeframe : undefined;
   return [
     describeAlertCondition(a.condition, precision, withTimeframe),
-    ...(a.filters ?? []).map((f) => describeAlertFilter(f, precision)),
+    ...(a.filters ?? []).map((f) => describeAlertFilter(f, precision, mainTf)),
   ].join(' 且 ');
 }
 

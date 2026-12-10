@@ -9435,7 +9435,7 @@ html[data-motion='reduced'] .app-tooltip {
 
 /* Alert create / edit dialog */
 .alert-modal {
-  width: 440px;
+  width: 480px;
   max-width: 92vw;
 }
 
@@ -9477,6 +9477,12 @@ html[data-motion='reduced'] .app-tooltip {
   min-height: 28px;
 }
 
+/* Conditions are groups of rows: space them wider than the rows inside one. */
+.alert-modal-cond + .alert-modal-cond,
+.alert-modal-cond + .alert-modal-opt {
+  margin-top: 8px;
+}
+
 .alert-modal-label {
   font-size: var(--ui-font-size);
   color: var(--text-secondary);
@@ -9515,6 +9521,10 @@ html[data-motion='reduced'] .app-tooltip {
   height: 32px;
   padding: 0 10px;
   font-size: var(--ui-font-size);
+}
+
+.alert-modal-input.has-unit {
+  padding-right: 40px;
 }
 
 .alert-modal-unit {

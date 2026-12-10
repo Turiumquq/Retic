@@ -1,8 +1,13 @@
-import type { AlertSpark, Candle, Instrument, PriceAlert, Timeframe } from '../../shared/types.js';
+import type { AlertOperand, AlertSpark, Candle, Instrument, PriceAlert, Timeframe } from '../../shared/types.js';
 import {
+  conditionIndicators,
   describeAlert,
   formatIndicatorValue,
+  indicatorRefKey,
+  isChannelOp,
+  isMoveOp,
   lineTitle,
+  operandIndicator,
   type BarFrame,
 } from '../../shared/alertEngine.js';
 
@@ -35,13 +40,19 @@ function finite(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
 }
 
+/** Lines and values of one computed indicator. */
+interface OutputLike {
+  lines: Array<{ key: string; title: string; bar: boolean }>;
+  values: Record<string, Array<number | null>>;
+}
+
 /** Readings and trend picture for an indicator / signal / close alert, at bar `index` of the frame. */
 export function describeBarTrigger(
   alert: PriceAlert,
   frame: BarFrame,
   index: number,
   precision: number,
-  output: { lines: Array<{ key: string; title: string; bar: boolean }>; values: Record<string, Array<number | null>> } | null,
+  outputs: ReadonlyMap<string, OutputLike> | null,
 ): { values: string; spark: AlertSpark } {
   const cond = alert.condition;
   const close = frame.close[index];
@@ -64,28 +75,54 @@ export function describeBarTrigger(
     return { values: price ? `现价 ${price}` : '', spark: { main: tail(frame.close, index), dot: null } };
   }
 
-  const ref = cond.indicator;
-  const lines = output?.lines ?? [];
-  const usedKeys = [cond.left, cond.right].flatMap((o) => (o.type === 'line' ? [o.line] : []));
-  const shown = lines.length <= 4 ? lines : lines.filter((l) => usedKeys.includes(l.key));
-  const parts = shown
-    .map((l) => {
+  const operands = [cond.left, cond.right, ...(cond.lower ? [cond.lower] : [])];
+  const parts: string[] = [];
+  for (const ref of conditionIndicators(cond)) {
+    const key = indicatorRefKey(ref);
+    const output = outputs?.get(key);
+    const lines = output?.lines ?? [];
+    const used = operands.flatMap((o) => {
+      const r = operandIndicator(cond, o);
+      return o.type === 'line' && r && indicatorRefKey(r) === key ? [o.line] : [];
+    });
+    const shown = lines.length <= 4 ? lines : lines.filter((l) => used.includes(l.key));
+    for (const l of shown) {
       const v = output?.values[l.key]?.[index];
-      return finite(v) ? `${l.title || lineTitle(ref, l.key)} ${formatIndicatorValue(v, precision)}` : null;
-    })
-    .filter((p): p is string => p !== null);
-  if ((cond.left.type === 'price' || cond.right.type === 'price') && price) parts.unshift(`现价 ${price}`);
+      if (finite(v)) parts.push(`${l.title || lineTitle(ref, l.key)} ${formatIndicatorValue(v, precision)}`);
+    }
+  }
+  if (operands.some((o) => o.type === 'price') && price) parts.unshift(`现价 ${price}`);
 
   const leftArr = tail(frame.left, index);
   const rightArr = tail(frame.right, index);
-  const isBar = (o: typeof cond.left) => o.type === 'line' && lines.find((l) => l.key === o.line)?.bar === true;
+  const isBar = (o: AlertOperand) => {
+    if (o.type !== 'line') return false;
+    const ref = operandIndicator(cond, o);
+    const output = ref ? outputs?.get(indicatorRefKey(ref)) : undefined;
+    return output?.lines.find((l) => l.key === o.line)?.bar === true;
+  };
   const at = (arr: Array<number | null>) => {
     const v = arr[arr.length - 1];
     return finite(v) ? { index: arr.length - 1, value: v } : null;
   };
 
   let spark: AlertSpark;
-  if (cond.right.type === 'value') {
+  if (isMoveOp(cond.op)) {
+    spark = { main: leftArr, bars: isBar(cond.left), dot: at(leftArr) };
+  } else if (isChannelOp(cond.op)) {
+    // The bound nearer the value is the one it crossed or sits against.
+    const lowerArr = tail(frame.lower, index);
+    const v = leftArr[leftArr.length - 1];
+    const hi = rightArr[rightArr.length - 1];
+    const lo = lowerArr[lowerArr.length - 1];
+    const nearLower = finite(v) && finite(hi) && finite(lo) && Math.abs(v - lo) < Math.abs(v - hi);
+    const boundOp = nearLower ? cond.lower! : cond.right;
+    const boundArr = nearLower ? lowerArr : rightArr;
+    spark =
+      boundOp.type === 'value'
+        ? { main: leftArr, bars: isBar(cond.left), level: boundOp.value, dot: at(leftArr) }
+        : { main: leftArr, bars: isBar(cond.left), ref: boundArr, dot: at(leftArr) };
+  } else if (cond.right.type === 'value') {
     const level = cond.right.value;
     const crossing = cond.op === 'crossUp' || cond.op === 'crossDown' || cond.op === 'cross';
     spark = {
@@ -95,8 +132,7 @@ export function describeBarTrigger(
       dot: crossing ? { index: leftArr.length - 1, value: level } : at(leftArr),
     };
   } else if (cond.op === 'touch') {
-    const lineArr = cond.left.type === 'price' ? rightArr : leftArr;
-    spark = { main: tail(frame.close, index), ref: lineArr, dot: at(lineArr) };
+    spark = { main: tail(frame.close, index), ref: rightArr, dot: at(rightArr) };
   } else {
     spark = { main: leftArr, bars: isBar(cond.left), ref: rightArr, dot: at(leftArr) };
   }
@@ -107,7 +143,7 @@ export function describeBarTrigger(
 export function quoteSpark(alert: PriceAlert, candles: Candle[]): AlertSpark {
   const closes = candles.slice(-SPARK_BARS).map((c) => c.close);
   const cond = alert.condition;
-  const level = cond.kind === 'price' ? cond.price : undefined;
+  const level = cond.kind === 'price' && cond.lower === undefined ? cond.price : undefined;
   const last = closes[closes.length - 1];
   const dot =
     level !== undefined
