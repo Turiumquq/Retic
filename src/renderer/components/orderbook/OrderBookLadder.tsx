@@ -30,6 +30,9 @@ interface OrderBookLadderProps {
   onSpareHeight?: (px: number) => void;
 }
 
+/** Rows kept per side when scrolling; local crypto books can hold thousands of levels. */
+const MAX_SCROLL_LEVELS = 200;
+
 function getDecimalsFromStep(step: number, fallbackPrecision: number): number {
   if (!Number.isFinite(step) || step <= 0) return fallbackPrecision;
   if (step >= 1) return 0;
@@ -55,6 +58,7 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
   // last row goes to the trades section below, so there is no gap and no scrollbar.
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [fittedLevels, setFittedLevels] = useState(() => fitOrderBookLevels(0, 0, 0, fitMode));
+  const [rowHeight, setRowHeight] = useState(22);
   const spareRef = useRef(0);
   const onSpareRef = useRef(onSpareHeight);
   onSpareRef.current = onSpareHeight;
@@ -74,6 +78,7 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
         ? 5
         : fitOrderBookLevels(available, rowHeight, stripHeight, fitMode);
       setFittedLevels(levels);
+      setRowHeight(rowHeight);
       if (!onSpareRef.current) return;
       const spare = orderBookSpareHeight(available, rowHeight, stripHeight, fitMode, levels);
       if (spare !== spareRef.current) {
@@ -93,11 +98,14 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
       ? Math.max(0, Math.min(precision, getDecimalsFromStep(tickStep, precision)))
       : precision;
 
+  // L2 books keep every level: the fitted count is what shows without scrolling,
+  // and each side scrolls outward from the spread to reach the rest.
+  const isScrollable = snapshot.depthKind === 'l2';
   const { bids, asks } = useMemo(() => {
     if (snapshot.depthKind === 'l2') {
       return {
-        bids: aggregateOrderBookLevels(snapshot.bids, tickStep, 'bid', maxLevels),
-        asks: aggregateOrderBookLevels(snapshot.asks, tickStep, 'ask', maxLevels),
+        bids: aggregateOrderBookLevels(snapshot.bids, tickStep, 'bid', MAX_SCROLL_LEVELS),
+        asks: aggregateOrderBookLevels(snapshot.asks, tickStep, 'ask', MAX_SCROLL_LEVELS),
       };
     }
     return {
@@ -106,50 +114,56 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
     };
   }, [snapshot.bids, snapshot.asks, snapshot.depthKind, tickStep, maxLevels]);
 
-  const bidCum = useMemo(
-    () => computeCumulativeLevels(bids, maxLevels),
-    [bids, maxLevels],
-  );
-  const askCum = useMemo(
-    () => computeCumulativeLevels(asks, maxLevels),
-    [asks, maxLevels],
-  );
+  const bidCum = useMemo(() => computeCumulativeLevels(bids, bids.length), [bids]);
+  const askCum = useMemo(() => computeCumulativeLevels(asks, asks.length), [asks]);
   const metrics = useMemo(
-    () => computeBookMetrics(bids, asks, maxLevels),
-    [bids, asks, maxLevels],
+    () => computeBookMetrics(bids, asks, Math.max(bids.length, asks.length)),
+    [bids, asks],
   );
 
-  // Display asks highest -> lowest so Ask 1 sits right above the spread strip
-  const asksDescending = useMemo(
-    () =>
-      askCum.rows
-        .map((row, idx) => ({ row, origIdx: idx }))
-        .reverse(),
-    [askCum.rows],
-  );
-
+  // Bars scale to the levels in view before scrolling, so the default view reads
+  // the same however deep the book is; deeper rows simply fill their bar.
   const denom = useMemo(() => {
-    if (layoutMode === 'both') {
+    const inView = (rows: CumulativeBookLevel[]) => {
+      const shown = rows.slice(0, maxLevels);
+      if (shown.length === 0) return 0;
       return barMode === 'cumulative'
-        ? Math.max(bidCum.maxCumulative, askCum.maxCumulative, 1e-9)
-        : Math.max(bidCum.maxSingle, askCum.maxSingle, 1e-9);
-    }
-    if (layoutMode === 'bids') {
-      return barMode === 'cumulative'
-        ? Math.max(bidCum.maxCumulative, 1e-9)
-        : Math.max(bidCum.maxSingle, 1e-9);
-    }
-    return barMode === 'cumulative'
-      ? Math.max(askCum.maxCumulative, 1e-9)
-      : Math.max(askCum.maxSingle, 1e-9);
-  }, [layoutMode, barMode, bidCum, askCum]);
+        ? shown[shown.length - 1].cumulative
+        : Math.max(...shown.map((r) => r.volume));
+    };
+    const bidMax = layoutMode === 'asks' ? 0 : inView(bidCum.rows);
+    const askMax = layoutMode === 'bids' ? 0 : inView(askCum.rows);
+    return Math.max(bidMax, askMax, 1e-9);
+  }, [layoutMode, barMode, bidCum, askCum, maxLevels]);
+
+  // Each scrollable side fades its outer edge while more levels lie beyond it.
+  const [moreBeyond, setMoreBeyond] = useState({ bid: false, ask: false });
+  const trackMore = (side: 'bid' | 'ask') => (el: HTMLDivElement | null) => {
+    if (!el) return;
+    const update = () => {
+      const more = el.scrollHeight - el.clientHeight - Math.abs(el.scrollTop) > 1;
+      setMoreBeyond((prev) => (prev[side] === more ? prev : { ...prev, [side]: more }));
+    };
+    el.onscroll = update;
+    update();
+  };
+  const listStyle = isScrollable ? { height: maxLevels * rowHeight } : undefined;
+  const listKey = `${instrument.id}|${tickStep}`;
 
   const midPrice =
     metrics.bestBid !== null && metrics.bestAsk !== null
       ? (metrics.bestBid + metrics.bestAsk) / 2
       : metrics.bestBid ?? metrics.bestAsk ?? undefined;
 
-  const lastPrice = snapshot.lastPrice ?? activeQuote?.price ?? midPrice;
+  // A last trade outside the current best bid/ask is from an earlier session (e.g.
+  // the regular close while the overnight book trades), so the book mid stands in.
+  const rawLast = snapshot.lastPrice ?? activeQuote?.price;
+  const lastIsStale =
+    rawLast !== undefined &&
+    metrics.bestBid !== null &&
+    metrics.bestAsk !== null &&
+    (rawLast < metrics.bestBid || rawLast > metrics.bestAsk);
+  const lastPrice = rawLast === undefined || lastIsStale ? midPrice : rawLast;
   const prevClose = snapshot.prevClose ?? activeQuote?.prevClose;
   const priceDiff =
     lastPrice !== undefined && prevClose !== undefined && prevClose > 0
@@ -295,13 +309,16 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
       {/* Ladder Rows */}
       <div className="ob-ladder-body" ref={bodyRef}>
         {layoutMode !== 'bids' && (
-          <div className="ob-side-list asks">
-            {asksDescending.length === 0 ? (
+          <div
+            key={`ask|${listKey}`}
+            ref={isScrollable ? trackMore('ask') : undefined}
+            className={`ob-side-list asks ${isScrollable ? 'scroll' : ''} ${isScrollable && moreBeyond.ask ? 'more' : ''}`}
+            style={listStyle}
+          >
+            {askCum.rows.length === 0 ? (
               <div className="ob-empty-side">暂无卖盘挂单</div>
             ) : (
-              asksDescending.map(({ row, origIdx }) =>
-                renderLevelRow(row, origIdx, 'ask'),
-              )
+              askCum.rows.map((row, idx) => renderLevelRow(row, idx, 'ask'))
             )}
           </div>
         )}
@@ -344,7 +361,12 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
         </div>
 
         {layoutMode !== 'asks' && (
-          <div className="ob-side-list bids">
+          <div
+            key={`bid|${listKey}`}
+            ref={isScrollable ? trackMore('bid') : undefined}
+            className={`ob-side-list bids ${isScrollable ? 'scroll' : ''} ${isScrollable && moreBeyond.bid ? 'more' : ''}`}
+            style={listStyle}
+          >
             {bidCum.rows.length === 0 ? (
               <div className="ob-empty-side">暂无买盘挂单</div>
             ) : (

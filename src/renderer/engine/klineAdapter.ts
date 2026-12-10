@@ -39,11 +39,14 @@ import {
   isChartYAxisAutoScale,
   resetChartYAxisAutoScale,
   resolvePercentageAxisBasePrice,
+  refreshPercentageAxisBase,
+  type PercentageAxisHostLike,
 } from './chartAxisUtils.js';
 import {
   createOverlayRightClickHandler,
   DRAWING_TOOL_META,
   loadDefaultFibTemplate,
+  loadPositionDefaults,
   normalizeDrawingConfig,
   type DrawingConfig,
   type SelectedDrawingSnapshot,
@@ -99,7 +102,7 @@ import {
   type ScriptRunResponse,
   type ScriptSymbolInfo,
 } from './scriptEngine.js';
-import { computeDefaultPositionPoints } from './overlays/overlayMath.js';
+import { computeDefaultPositionPoints, constrainPositionPoints } from './overlays/overlayMath.js';
 
 interface CustomRuntimeEntry {
   script: CustomScript;
@@ -256,11 +259,6 @@ export function buildChartStyles(
 
   const separatorColor = overrides?.separatorColor ?? sharedAxisLineColor;
   const noChangeColor = overrides?.noChangeColor ?? (isDark ? '#68686d' : '#909193');
-  const defaultHighLow = isDark ? '#9c9ca0' : '#5f6062';
-  const highColor = overrides?.highColor ?? defaultHighLow;
-  const lowColor = overrides?.lowColor ?? defaultHighLow;
-  const highLowFont = overrides?.highLowFont ?? yAxisFont;
-  const highLowSize = overrides?.highLowSize ?? axisFontSize;
 
   const crosshairLineColor =
     overrides?.crosshairLineColor ?? (isDark ? '#535353' : '#a2a2a2');
@@ -413,21 +411,9 @@ export function buildChartStyles(
             },
           },
       priceMark: {
-        show: settings.showHighLowMark || settings.showLastPriceLine,
-        high: {
-          show: settings.showHighLowMark && !isArea,
-          color: highColor,
-          textOffset: 4,
-          textSize: highLowSize,
-          textFamily: highLowFont,
-        },
-        low: {
-          show: settings.showHighLowMark && !isArea,
-          color: lowColor,
-          textOffset: 4,
-          textSize: highLowSize,
-          textFamily: highLowFont,
-        },
+        show: settings.showLastPriceLine,
+        high: { show: false },
+        low: { show: false },
         last: {
           show: settings.showLastPriceLine,
           upColor,
@@ -816,6 +802,19 @@ export function syncPercentageYAxisBaseline(
   if (changed && chart.getYAxes({ paneId: 'candle_pane' }).some((ax) => ax.name === AREA_PCT_Y_AXIS_NAME)) {
     chart.overrideYAxis({ paneId: 'candle_pane' });
   }
+}
+
+/**
+ * Keep the `%` axis anchored to the first visible bar while scrolling/zooming.
+ * klinecharts only rebuilds ticks when the price from/to changes, and a manually
+ * scaled axis never recomputes its range, so the 0% price would otherwise go stale.
+ */
+export function refreshPercentageYAxisBase(chart: Chart): void {
+  refreshPercentageAxisBase(
+    chart as unknown as PercentageAxisHostLike,
+    getPercentageYAxisBaselineMap(),
+    ['percentage', AREA_PCT_Y_AXIS_NAME],
+  );
 }
 
 export function applyYAxisScaleMode(chart: Chart, mode: YAxisScaleMode): void {
@@ -1476,7 +1475,6 @@ export interface AreaOverlayRuntimeConfig {
   instrument: Pick<Instrument, 'market' | 'symbol' | 'secid'>;
   fallbackTimezone: string;
   showVwap: boolean;
-  showHighLowMark: boolean;
   baseline: { price: number; label: string } | null;
   precision: number;
   yAxisPosition: 'left' | 'right';
@@ -1485,8 +1483,6 @@ export interface AreaOverlayRuntimeConfig {
   fontFamily?: string;
   vwapColor?: string;
   baselineColor?: string;
-  highColor?: string;
-  lowColor?: string;
 }
 
 interface AreaOverlayRuntimeEntry extends AreaOverlayRuntimeConfig {
@@ -1654,62 +1650,6 @@ function ensureAreaOverlayIndicatorRegistered(): string {
         ctx.restore();
       }
 
-      // 3. Viewport High / Low close markers (aligned with [realFrom, realTo) used by klinecharts & Y-axis tags)
-      if (runtime.showHighLowMark) {
-        const hlFrom = Math.max(0, visibleRange.realFrom);
-        const hlTo = Math.min(dataList.length, visibleRange.realTo);
-        let maxIdx = -1;
-        let minIdx = -1;
-        let maxVal = -Infinity;
-        let minVal = Infinity;
-        for (let i = hlFrom; i < hlTo; i++) {
-          const c = dataList[i]?.close;
-          if (!Number.isFinite(c)) continue;
-          if (c > maxVal) {
-            maxVal = c;
-            maxIdx = i;
-          }
-          if (c < minVal) {
-            minVal = c;
-            minIdx = i;
-          }
-        }
-        const defaultMarkerColor = isDark ? '#9c9ca0' : '#5f6062';
-        const drawExtremum = (idx: number, val: number, isHigh: boolean) => {
-          const x = xAxis.convertToPixel(idx);
-          const y = yAxis.convertToPixel(val);
-          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-          ctx.save();
-          ctx.fillStyle = isHigh
-            ? (runtime.highColor ?? defaultMarkerColor)
-            : (runtime.lowColor ?? defaultMarkerColor);
-          ctx.beginPath();
-          ctx.arc(x, y, 2.5, 0, Math.PI * 2);
-          ctx.fill();
-
-          const text = val.toFixed(runtime.precision);
-          ctx.font = `500 ${labelFontSize}px ${labelFontFamily}`;
-          const tw = ctx.measureText(text).width;
-          const clampedX = Math.max(
-            bounding.left + tw / 2 + 4,
-            Math.min(bounding.left + bounding.width - tw / 2 - 4, x),
-          );
-          ctx.textAlign = 'center';
-          if (isHigh) {
-            const ty = Math.max(bounding.top + labelFontSize + 3, y - 5);
-            ctx.textBaseline = 'bottom';
-            ctx.fillText(text, clampedX, ty);
-          } else {
-            const ty = Math.min(bounding.top + bounding.height - labelFontSize - 4, y + 5);
-            ctx.textBaseline = 'top';
-            ctx.fillText(text, clampedX, ty);
-          }
-          ctx.restore();
-        };
-        if (maxIdx !== -1) drawExtremum(maxIdx, maxVal, true);
-        if (minIdx !== -1 && minIdx !== maxIdx) drawExtremum(minIdx, minVal, false);
-      }
-
       ctx.restore();
       return true;
     },
@@ -1749,7 +1689,6 @@ export function syncAreaChartOverlay(
     ticker: ticker ?? '',
     theme: options.resolvedTheme,
     showVwap: options.showVwap,
-    showHighLowMark: options.showHighLowMark,
     baseline: options.baseline,
     precision: options.precision,
     yAxisPosition: options.yAxisPosition,
@@ -1757,8 +1696,6 @@ export function syncAreaChartOverlay(
     fontFamily: options.fontFamily,
     vwapColor: options.vwapColor,
     baselineColor: options.baselineColor,
-    highColor: options.highColor,
-    lowColor: options.lowColor,
   });
 
   const exists = chart.getIndicators({ id: AREA_OVERLAY_INDICATOR_ID }).length > 0;
@@ -3799,6 +3736,14 @@ export function exportChartDrawings(chart: Chart): SavedDrawing[] {
   return saved;
 }
 
+/** Boxes saved with target / stop on the left edge get them on the right corners. */
+function alignPositionCorners(name: string, points: SavedDrawing['points']): SavedDrawing['points'] {
+  if ((name !== 'longPosition' && name !== 'shortPosition') || !points || points.length < 4) return points;
+  const next = points.map((p) => ({ ...p }));
+  constrainPositionPoints(next, 3);
+  return next;
+}
+
 export function restoreChartDrawings(
   chart: Chart,
   drawings: SavedDrawing[],
@@ -3825,9 +3770,14 @@ export function restoreChartDrawings(
       paneId: 'candle_pane',
       lock,
       visible,
-      points: d.points,
+      points: alignPositionCorners(d.name, d.points),
       styles: d.styles as DeepPartial<OverlayStyle> | undefined,
       extendData: d.extendData,
+      // Stack in drawing order (later on top) so a click where two drawings
+      // overlap hits the upper one. Without this klinecharts raises whichever
+      // drawing the mouse entered first and keeps it on top, letting a large
+      // Fibonacci swallow a smaller drawing above it.
+      fixedZLevel: true,
       onSelected: ({ overlay }) => callbacks.onSelected?.(overlay.id),
       onDeselected: ({ overlay }) => callbacks.onDeselected?.(overlay.id),
       onDoubleClick: ({ overlay }) => callbacks.onDoubleClick?.(overlay.id),
@@ -3933,6 +3883,10 @@ export function startInteractiveDrawing(
       seed.text = meta.defaultText;
       hasSeed = true;
     }
+    if (meta.isPosition) {
+      Object.assign(seed, loadPositionDefaults());
+      hasSeed = true;
+    }
     if (meta.isFib) {
       extendData = normalizeDrawingConfig(toolName, seed, chartLineColor);
     } else if (hasSeed) {
@@ -3963,6 +3917,7 @@ export function startInteractiveDrawing(
       callbacks.onSelected?.(overlay.id);
       callbacks.onDone?.();
     },
+    fixedZLevel: true, // see restoreChartDrawings
     onSelected: ({ overlay }) => callbacks.onSelected?.(overlay.id),
     onDeselected: ({ overlay }) => callbacks.onDeselected?.(overlay.id),
     onDoubleClick: ({ overlay }) => callbacks.onDoubleClick?.(overlay.id),

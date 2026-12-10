@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  ArrowUpDown,
   BookOpen,
   Check,
   ChevronDown,
@@ -400,6 +399,8 @@ export const WatchlistSidebar: React.FC = () => {
   }, [folders, visibleById, watchlistMeta, quotes, sortKey, sortDir]);
 
   const grouping: WatchlistGrouping = uiState.watchlistGrouping ?? 'custom';
+  // Rows reorder by drag in list order only (not while sorted by a column or bucketed by market).
+  const canReorder = sortKey === 'custom' && grouping !== 'market';
   const columns = useMemo(
     () => resolveWatchlistColumns(uiState),
     [uiState.watchlistColumns, uiState.watchlistShowChange],
@@ -473,7 +474,7 @@ export const WatchlistSidebar: React.FC = () => {
   };
 
   const renderSortIcon = (key: WatchlistSortKey) => {
-    if (sortKey !== key) return <ArrowUpDown size={10} style={{ opacity: 0.45 }} />;
+    if (sortKey !== key) return null;
     return sortDir === 'asc' ? <ArrowUp size={10} /> : <ArrowDown size={10} />;
   };
 
@@ -541,39 +542,106 @@ export const WatchlistSidebar: React.FC = () => {
   const handleTableMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const el = tableScrollRef.current;
-    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+    if (!el) return;
     const target = e.target as HTMLElement | null;
     if (!target || target.closest('input, textarea, select')) return;
-    // Keep vertical drag-and-drop row reordering working when grabbing the symbol cell
-    if (sortKey === 'custom' && target.closest('.wl-sym-cell')) return;
 
-    const rowEl = target.closest('.wl-row') as HTMLElement | null;
-    const restoredDraggable = Boolean(rowEl && rowEl.draggable);
-    if (rowEl && restoredDraggable) rowEl.draggable = false;
+    // One gesture, two meanings: mostly-vertical moves on a row reorder it,
+    // mostly-horizontal moves pan the table when it is wider than the sidebar.
+    const rowEl = target.closest<HTMLElement>('[data-wl-row-id]');
+    const dragId = canReorder && rowEl ? rowEl.dataset.wlRowId ?? null : null;
+    const canPan = el.scrollWidth > el.clientWidth + 1;
+    if (!dragId && !canPan) return;
 
     const startX = e.clientX;
+    const startY = e.clientY;
     const startScrollLeft = el.scrollLeft;
-    let moved = false;
+    let mode: 'pan' | 'drag' | null = null;
+    let lastX = startX;
+    let lastY = startY;
+    let overRow: { id: string; pos: 'before' | 'after' } | null = null;
+    let overFolder: string | null = null;
+    let raf = 0;
 
-    const onMove = (mv: MouseEvent) => {
-      const dx = mv.clientX - startX;
-      if (!moved && Math.abs(dx) >= 4) {
-        moved = true;
-        didPanRef.current = true;
-        setIsPanningX(true);
+    const updateDropTarget = () => {
+      const hit = document.elementFromPoint(lastX, lastY) as HTMLElement | null;
+      const hitRow = hit?.closest<HTMLElement>('[data-wl-row-id]');
+      const hitFolder = hit?.closest<HTMLElement>('[data-wl-folder-id]');
+      overRow = null;
+      overFolder = null;
+      if (hitRow && hitRow.dataset.wlRowId && hitRow.dataset.wlRowId !== dragId) {
+        const rect = hitRow.getBoundingClientRect();
+        overRow = {
+          id: hitRow.dataset.wlRowId,
+          pos: lastY - rect.top < rect.height / 2 ? 'before' : 'after',
+        };
+      } else if (hitFolder && hitFolder.dataset.wlFolderId) {
+        overFolder = hitFolder.dataset.wlFolderId;
       }
-      if (moved) {
-        el.scrollLeft = startScrollLeft - dx;
+      setDragOverRow(overRow);
+      setDragOverFolderId(overFolder);
+    };
+
+    // Auto-scroll while the pointer sits near the top/bottom edge of the list.
+    const autoScroll = () => {
+      raf = 0;
+      if (mode !== 'drag') return;
+      const rect = el.getBoundingClientRect();
+      const edge = 28;
+      let dy = 0;
+      if (lastY < rect.top + edge) dy = -Math.ceil((rect.top + edge - lastY) / 3);
+      else if (lastY > rect.bottom - edge) dy = Math.ceil((lastY - (rect.bottom - edge)) / 3);
+      if (dy !== 0) {
+        el.scrollTop += dy;
+        updateDropTarget();
+        raf = requestAnimationFrame(autoScroll);
       }
     };
 
-    const onUp = () => {
+    const onMove = (mv: MouseEvent) => {
+      lastX = mv.clientX;
+      lastY = mv.clientY;
+      const dx = mv.clientX - startX;
+      const dy = mv.clientY - startY;
+      if (!mode) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 4) return;
+        if (dragId && (Math.abs(dy) >= Math.abs(dx) || !canPan)) {
+          mode = 'drag';
+          setDraggedId(dragId);
+          document.body.classList.add('wl-row-dragging');
+        } else if (canPan) {
+          mode = 'pan';
+          setIsPanningX(true);
+        } else {
+          return;
+        }
+        didPanRef.current = true;
+      }
+      if (mode === 'pan') {
+        el.scrollLeft = startScrollLeft - dx;
+      } else {
+        updateDropTarget();
+        if (!raf) raf = requestAnimationFrame(autoScroll);
+      }
+    };
+
+    const onUp = (ev: Event) => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       window.removeEventListener('blur', onUp);
-      if (rowEl && restoredDraggable) rowEl.draggable = true;
-      setIsPanningX(false);
-      if (moved) {
+      if (raf) cancelAnimationFrame(raf);
+      if (mode === 'drag' && dragId && ev.type === 'mouseup') {
+        if (overRow) reorderWatchlistItems(dragId, overRow.id, overRow.pos, grouping === 'none');
+        else if (overFolder) moveInstrumentFolder(dragId, overFolder);
+      }
+      if (mode === 'drag') {
+        document.body.classList.remove('wl-row-dragging');
+        setDraggedId(null);
+        setDragOverRow(null);
+        setDragOverFolderId(null);
+      }
+      if (mode === 'pan') setIsPanningX(false);
+      if (mode) {
         window.setTimeout(() => {
           didPanRef.current = false;
         }, 0);
@@ -826,7 +894,6 @@ export const WatchlistSidebar: React.FC = () => {
         : '';
 
     const flagColor = meta?.flag ? WATCHLIST_FLAG_COLORS[meta.flag]?.color : undefined;
-    const canDrag = sortKey === 'custom' && grouping === 'custom';
     const labelMode: WatchlistLabelMode = uiState.watchlistLabelMode ?? 'smart';
     const displayLabel = getDisplayLabel(item, labelMode);
     const changeAmt = q ? q.change : 0;
@@ -837,8 +904,8 @@ export const WatchlistSidebar: React.FC = () => {
     return (
       <div
         key={item.id}
-        className={`wl-row ${isSelected ? 'active' : ''} ${flashClass} ${dragClass}`}
-        draggable={canDrag}
+        className={`wl-row ${isSelected ? 'active' : ''} ${flashClass} ${dragClass} ${draggedId === item.id ? 'wl-row-dragged' : ''}`}
+        data-wl-row-id={item.id}
         onClick={(e) => {
           if (e.ctrlKey || e.metaKey) {
             openInstrumentInNewTab(item);
@@ -856,38 +923,6 @@ export const WatchlistSidebar: React.FC = () => {
           e.preventDefault();
           e.stopPropagation();
           setContextMenu({ kind: 'symbol', x: e.clientX, y: e.clientY, item });
-        }}
-        onDragStart={(e) => {
-          if (!canDrag) return;
-          setDraggedId(item.id);
-          e.dataTransfer.effectAllowed = 'move';
-          e.dataTransfer.setData('text/plain', item.id);
-        }}
-        onDragOver={(e) => {
-          if (!draggedId || draggedId === item.id || !canDrag) return;
-          e.preventDefault();
-          const rect = e.currentTarget.getBoundingClientRect();
-          const pos = e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
-          setDragOverRow({ id: item.id, pos });
-          setDragOverFolderId(null);
-        }}
-        onDragLeave={() => {
-          if (dragOverRow?.id === item.id) setDragOverRow(null);
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          if (draggedId && draggedId !== item.id && canDrag) {
-            const pos = dragOverRow?.pos ?? 'after';
-            reorderWatchlistItems(draggedId, item.id, pos);
-          }
-          setDraggedId(null);
-          setDragOverRow(null);
-          setDragOverFolderId(null);
-        }}
-        onDragEnd={() => {
-          setDraggedId(null);
-          setDragOverRow(null);
-          setDragOverFolderId(null);
         }}
       >
         {flagColor && (
@@ -1474,6 +1509,7 @@ export const WatchlistSidebar: React.FC = () => {
                 <div key={folder.id}>
                   <div
                     className={`wl-folder-row ${isDragTarget ? 'drag-over' : ''}`}
+                    data-wl-folder-id={folder.id}
                     onClick={() => toggleFolderCollapsed(folder.id)}
                     onContextMenu={(e) => {
                       e.preventDefault();
@@ -1485,24 +1521,6 @@ export const WatchlistSidebar: React.FC = () => {
                         folder,
                         idx,
                       });
-                    }}
-                    onDragOver={(e) => {
-                      if (!draggedId) return;
-                      e.preventDefault();
-                      setDragOverRow(null);
-                      setDragOverFolderId(folder.id);
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverFolderId === folder.id) setDragOverFolderId(null);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (draggedId) {
-                        moveInstrumentFolder(draggedId, folder.id);
-                      }
-                      setDraggedId(null);
-                      setDragOverRow(null);
-                      setDragOverFolderId(null);
                     }}
                   >
                     <div className="wl-folder-title">
@@ -1660,7 +1678,7 @@ export const WatchlistSidebar: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
             {uiState.watchlistDetailsCollapsed && activeQuote && (
               <>
-                <span className="mono" style={{ fontSize: 'var(--ui-font-sm)', fontWeight: 700, color: activeColor }}>
+                <span className="mono" style={{ fontSize: 'var(--ui-font-sm)', fontWeight: 600, color: activeColor }}>
                   {activeQuote.price.toFixed(activePrec)}
                 </span>
                 <span

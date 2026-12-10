@@ -16,6 +16,30 @@ import { RecentTradesSection } from './RecentTradesSection.js';
 const SIDEBAR_ORDERBOOK_SUB_ID = 'sidebar-orderbook';
 const MIN_GROUPED_LEVELS = 5;
 
+// Price grouping picked per instrument, kept across instrument and tab switches and restarts.
+const TICK_STEP_STORAGE_KEY = 'retic.orderBookTickStep';
+
+function loadTickStepMemory(): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(TICK_STEP_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+const tickStepMemory = loadTickStepMemory();
+
+function rememberTickStep(instrumentId: string, step: number): void {
+  tickStepMemory[instrumentId] = step;
+  try {
+    window.localStorage.setItem(TICK_STEP_STORAGE_KEY, JSON.stringify(tickStepMemory));
+  } catch {
+    // storage full or unavailable: keep the in-memory choice
+  }
+}
+
 function formatTickOption(step: number): string {
   if (step >= 1) return String(step);
   return step.toFixed(8).replace(/0+$/, '').replace(/\.$/, '');
@@ -91,10 +115,12 @@ export const OrderBookSidebarPanel: React.FC = () => {
     () => computeTickSteps(precision, refPrice),
     [precision, refPrice],
   );
-  const [selectedTickStep, setSelectedTickStep] = useState<number>(tickSteps[0]);
+  const [selectedTickStep, setSelectedTickStep] = useState<number>(
+    () => tickStepMemory[activeInst.id] ?? tickSteps[0],
+  );
 
   useEffect(() => {
-    setSelectedTickStep(tickSteps[0]);
+    setSelectedTickStep(tickStepMemory[activeInst.id] ?? tickSteps[0]);
   }, [activeInst.id, tickSteps[0]]);
 
   useEffect(() => {
@@ -259,7 +285,11 @@ export const OrderBookSidebarPanel: React.FC = () => {
                 <select
                   className="ob-tick-select mono"
                   value={effectiveStep}
-                  onChange={(e) => setSelectedTickStep(Number(e.target.value))}
+                  onChange={(e) => {
+                    const step = Number(e.target.value);
+                    setSelectedTickStep(step);
+                    rememberTickStep(activeInst.id, step);
+                  }}
                   aria-label="价格聚合精度"
                 >
                   {tickOptions.map((step) => (

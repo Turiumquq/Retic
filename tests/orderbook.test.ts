@@ -73,10 +73,10 @@ describe('Order Book Utilities & Multi-Market Adapters', () => {
     const steps = computeTickSteps(2, 63.8);
     assert.deepEqual(filterUsableTickSteps(steps, bids, asks, 5), [0.01]);
 
-    // 1000 levels span ~10 on each side, enough for 0.1 and 1 but not 10.
+    // 1000 levels span ~10 on each side, enough for steps up to 1 but not 5.
     const deepBids = Array.from({ length: 1000 }, (_, i) => ({ price: Number((63.83 - i * 0.01).toFixed(2)), volume: 100 }));
     const deepAsks = Array.from({ length: 1000 }, (_, i) => ({ price: Number((63.84 + i * 0.01).toFixed(2)), volume: 100 }));
-    assert.deepEqual(filterUsableTickSteps(steps, deepBids, deepAsks, 5), [0.01, 0.1, 1]);
+    assert.deepEqual(filterUsableTickSteps(steps, deepBids, deepAsks, 5), [0.01, 0.05, 0.1, 0.5, 1]);
   });
 
   it('maintains a Binance local book from snapshot + diff stream', () => {

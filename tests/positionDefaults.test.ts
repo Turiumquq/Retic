@@ -24,8 +24,8 @@ describe('computeDefaultPositionPoints', () => {
     assert.deepEqual(entry, { timestamp: 150 * H, value: 100 });
     assert.ok(Math.abs(stop.value - 98.4) < 1e-9); // 8% of a 20 span
     assert.ok(Math.abs(target.value - 103.2) < 1e-9);
-    assert.equal(target.timestamp, entry.timestamp);
-    assert.equal(stop.timestamp, entry.timestamp);
+    assert.equal(target.timestamp, edge.timestamp);
+    assert.equal(stop.timestamp, edge.timestamp);
     assert.equal(edge.value, 100);
     assert.equal(edge.timestamp, 163 * H); // 13% of 100 visible bars
     const m = computePositionMetrics('long', entry.value, target.value, stop.value);
@@ -67,31 +67,34 @@ describe('computeDefaultPositionPoints', () => {
 describe('constrainPositionPoints', () => {
   const box = () => [
     { timestamp: 10, dataIndex: 1, value: 100 },
-    { timestamp: 10, dataIndex: 1, value: 110 },
-    { timestamp: 10, dataIndex: 1, value: 95 },
+    { timestamp: 50, dataIndex: 5, value: 110 },
+    { timestamp: 50, dataIndex: 5, value: 95 },
     { timestamp: 50, dataIndex: 5, value: 100 },
   ];
 
-  it('moves target and stop in price only', () => {
+  it('stretches diagonally from the target or stop corner', () => {
     const pts = box();
-    pts[1] = { timestamp: 40, dataIndex: 4, value: 112 };
+    pts[1] = { timestamp: 70, dataIndex: 7, value: 112 };
     constrainPositionPoints(pts, 1);
-    assert.deepEqual(pts[1], { timestamp: 10, dataIndex: 1, value: 112 });
+    assert.deepEqual(pts[1], { timestamp: 70, dataIndex: 7, value: 112 });
+    assert.deepEqual(pts[2], { timestamp: 70, dataIndex: 7, value: 95 });
+    assert.deepEqual(pts[3], { timestamp: 70, dataIndex: 7, value: 100 });
   });
 
-  it('moves the right edge in time only', () => {
+  it('moves the right edge in time only and carries both corners', () => {
     const pts = box();
     pts[3] = { timestamp: 70, dataIndex: 7, value: 130 };
     constrainPositionPoints(pts, 3);
     assert.deepEqual(pts[3], { timestamp: 70, dataIndex: 7, value: 100 });
+    assert.equal(pts[1].timestamp, 70);
+    assert.equal(pts[2].dataIndex, 7);
   });
 
-  it('carries the box with the entry', () => {
+  it('moves the left edge and entry level with the entry', () => {
     const pts = box();
     pts[0] = { timestamp: 20, dataIndex: 2, value: 101 };
     constrainPositionPoints(pts, 0);
-    assert.equal(pts[1].timestamp, 20);
-    assert.equal(pts[2].dataIndex, 2);
+    assert.equal(pts[1].timestamp, 50);
     assert.equal(pts[3].value, 101);
     assert.equal(pts[1].value, 110);
   });

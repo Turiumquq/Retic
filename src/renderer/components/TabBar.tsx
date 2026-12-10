@@ -374,13 +374,13 @@ export const TabBar: React.FC = () => {
       <div className="tab-bar-brand">
         {/* App logo: same artwork as resources/icon/icon-small.svg (the ≤24px glyph). */}
         <svg width="16" height="16" viewBox="0 0 64 64" aria-hidden="true">
-          <rect x=".5" y=".5" width="63" height="63" rx="14" fill="#f4f4f5" stroke="#000" strokeOpacity=".08" />
+          <rect x=".5" y=".5" width="63" height="63" rx="14" fill="var(--brand-tile)" stroke="var(--brand-edge)" />
           <path
-            fill="#18181b"
+            fill="var(--brand-ink)"
             fillRule="evenodd"
             d="M13 11h21a13 13 0 0 1 0 26H24v16H13zM27 24a6 6 0 1 0 12 0a6 6 0 1 0-12 0z"
           />
-          <path fill="#18181b" d="M30 42h12l10 11H40z" />
+          <path fill="var(--brand-ink)" d="M30 42h12l10 11H40z" />
         </svg>
       </div>
 

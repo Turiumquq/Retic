@@ -42,10 +42,14 @@ function roundToStepDecimals(value: number, step: number): number {
 export function computeTickSteps(basePrecision: number, refPrice?: number): number[] {
   const clamped = Math.max(0, Math.min(8, Math.trunc(basePrecision)));
   const base = Number((10 ** -clamped).toFixed(clamped));
+  // 1-5-10 sequence: deep books get usable in-between groupings (0.05, 0.5, 5).
   const rawSteps = [
     base,
+    Number((base * 5).toFixed(clamped)),
     Number((base * 10).toFixed(Math.max(0, clamped - 1))),
+    Number((base * 50).toFixed(Math.max(0, clamped - 1))),
     Number((base * 100).toFixed(Math.max(0, clamped - 2))),
+    Number((base * 500).toFixed(Math.max(0, clamped - 2))),
     Number((base * 1000).toFixed(Math.max(0, clamped - 3))),
   ];
 

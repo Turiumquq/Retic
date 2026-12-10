@@ -206,13 +206,17 @@ export const SymbolSearchModal: React.FC = () => {
                     if (selectedIndex !== idx) setSelectedIndex(idx);
                   }}
                 >
-                  <SymbolIcon instrument={inst} size={22} />
-                  <span className="search-result-symbol mono">{inst.symbol}</span>
-                  <span className="search-result-name">{inst.name}</span>
-                  {market === 'ALL' && (
-                    <span className="market-badge">{MARKET_LABELS[inst.market]}</span>
-                  )}
-                  <span className="search-result-venue">{venue}</span>
+                  <SymbolIcon instrument={inst} size={30} />
+                  <div className="search-result-main">
+                    <span className="search-result-symbol">{inst.symbol}</span>
+                    {inst.name && inst.name !== inst.symbol && (
+                      <span className="search-result-name">{inst.name}</span>
+                    )}
+                  </div>
+                  <span className="search-result-venue">
+                    {market === 'ALL' && <span>{MARKET_LABELS[inst.market]}</span>}
+                    {venue && <span className="search-result-exchange">{venue}</span>}
+                  </span>
                   <button
                     className={`search-result-star ${pinned ? 'pinned' : ''}`}
                     onClick={(e) => {
@@ -221,7 +225,7 @@ export const SymbolSearchModal: React.FC = () => {
                     }}
                     aria-label={pinned ? '移出自选' : '加入自选'}
                   >
-                    <Star size={14} fill={pinned ? 'currentColor' : 'none'} />
+                    <Star size={16} fill={pinned ? 'currentColor' : 'none'} />
                   </button>
                 </div>
               );

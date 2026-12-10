@@ -224,6 +224,53 @@ describe('Percentage Y-Axis Baseline Helpers', () => {
     const emptyMap = new Map<string, number>();
     assert.equal(resolvePercentageAxisBasePrice(mockChart, emptyMap), 85.44);
   });
+
+  it('re-anchors 0% to the new first visible bar after scrolling, also when manually scaled', async () => {
+    const { refreshPercentageAxisBase } = await import('../src/renderer/engine/chartAxisUtils.js');
+    const data = [100, 80, 50].map((close, i) => ({ timestamp: i, open: close, high: close, low: close, close }));
+    const visible = { from: 0, to: 3, realFrom: 0, realTo: 3 };
+    let range = computePercentageAxisRange(
+      { from: 40, to: 110, range: 70, realFrom: 40, realTo: 110, realRange: 70, displayFrom: 40, displayTo: 110, displayRange: 70 },
+      100,
+    );
+    let auto = false;
+    let overrides = 0;
+    const axis = {
+      name: 'percentage',
+      getRange: () => range,
+      setRange: (r: typeof range) => { range = r; },
+      getAutoCalcTickFlag: () => auto,
+    };
+    const chart = {
+      id: 'pct_refresh_chart',
+      getDataList: () => data,
+      getVisibleRange: () => visible,
+      getYAxes: () => [axis],
+      overrideYAxis: () => { overrides += 1; },
+    };
+    const run = () =>
+      refreshPercentageAxisBase(
+        chart as unknown as Parameters<typeof refreshPercentageAxisBase>[0],
+        new Map(),
+        ['percentage'],
+      );
+
+    run();
+    assert.equal(overrides, 0, 'base unchanged → no rebuild');
+
+    visible.from = 1; // scrolled: first visible close is now 80
+    run();
+    assert.equal(overrides, 1);
+    assert.equal(range.from, 40, 'manual price range kept');
+    assert.ok(Math.abs(range.realFrom - -50) < 1e-9, '40 vs 80 → -50%');
+
+    visible.from = 2;
+    auto = true;
+    const before = range;
+    run();
+    assert.equal(overrides, 2, 'auto axis still forced to rebuild ticks');
+    assert.equal(range, before, 'auto axis range left to klinecharts');
+  });
 });
 
 describe('Area (分时) Y-Axis Helpers', () => {

@@ -317,6 +317,8 @@ export function reorderInstrumentInCollection(
   draggedId: string,
   targetId: string,
   position: 'before' | 'after',
+  /** 不分组 view: folders are hidden, so only the flat order changes. */
+  keepFolders = false,
 ): WatchlistCollection {
   if (!draggedId || !targetId || draggedId === targetId) return col;
   const nextInstruments = reorderWatchlist(
@@ -325,6 +327,7 @@ export function reorderInstrumentInCollection(
     targetId,
     position,
   );
+  if (keepFolders) return { ...col, instruments: nextInstruments };
 
   const targetFolder = col.folders.find((f) => f.instrumentIds.includes(targetId));
 

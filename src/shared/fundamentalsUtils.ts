@@ -367,7 +367,8 @@ export function computeSingleQuarterPeriods(
   for (const { fiscalYear, slot, key } of orderedKeys) {
     const curr = singleByKey.get(key);
     const prev = singleByKey.get(`${fiscalYear - 1}-S${slot}`);
-    if (!curr || !prev) continue;
+    // H1 vs a single Q2 (or vice versa) is not a like-for-like comparison.
+    if (!curr || !prev || curr.periodType !== prev.periodType) continue;
     const revYoY = computeYoY(curr.revenue, prev.revenue);
     const npYoY = computeYoY(curr.netProfit, prev.netProfit);
     if (revYoY !== undefined) curr.revenueYoY = revYoY;

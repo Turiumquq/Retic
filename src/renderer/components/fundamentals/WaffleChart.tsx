@@ -23,6 +23,16 @@ export const WaffleChart: React.FC<WaffleChartProps> = ({
 
   const cells = useMemo(() => allocateWaffleCells(slices, 100), [slices]);
   const animateWave = !reduced && !skipAnimation;
+  const [tipSlice, setTipSlice] = useState<number | null>(null);
+
+  const tipCell = tipSlice === null ? undefined : cells.find((c) => c.sliceIndex === tipSlice);
+  const tipRows = useMemo(() => {
+    let last = 0;
+    for (const c of cells) {
+      if (c.sliceIndex === tipSlice) last = Math.max(last, Math.floor(c.index / 10));
+    }
+    return { last };
+  }, [cells, tipSlice]);
 
   if (slices.length === 0 || cells.length === 0) {
     return <div className="fund-card-empty">暂无业务构成数据</div>;
@@ -31,8 +41,12 @@ export const WaffleChart: React.FC<WaffleChartProps> = ({
   return (
     <div
       className={`fund-waffle-wrap ${compact ? 'compact' : 'full'}`}
-      onMouseLeave={() => setHoveredIdx(null)}
+      onMouseLeave={() => {
+        setHoveredIdx(null);
+        setTipSlice(null);
+      }}
     >
+      <div className="fund-waffle-stage" onMouseLeave={() => setTipSlice(null)}>
       <div className="fund-waffle-grid" role="img" aria-label="营收构成方格占比图">
         {cells.map((cell) => {
           const row = Math.floor(cell.index / 10);
@@ -51,11 +65,29 @@ export const WaffleChart: React.FC<WaffleChartProps> = ({
                   '--waffle-delay': `${delayMs}ms`,
                 } as React.CSSProperties
               }
-              onMouseEnter={() => setHoveredIdx(cell.sliceIndex)}
-              data-tip={`${cell.name} ${(cell.ratio * 100).toFixed(1)}% · ${formatMoney(cell.value, currency, unitMode)}`}
+              onMouseEnter={() => {
+                setHoveredIdx(cell.sliceIndex);
+                setTipSlice(cell.sliceIndex);
+              }}
             />
           );
         })}
+      </div>
+        {/* One persistent tooltip for the whole grid: moving between cells of the
+            same slice changes nothing, moving to another slice only swaps text. */}
+        {tipCell && (
+          <div
+            className="fund-waffle-tip-anchor"
+            style={{ top: `calc(${tipRows.last + 1} * 10% + 4px)` }}
+          >
+            <div className="fund-tooltip">
+              <div className="fund-tooltip-title">{tipCell.name}</div>
+              <div className="fund-tooltip-row mono">
+                {(tipCell.ratio * 100).toFixed(1)}% · {formatMoney(tipCell.value, currency, unitMode)}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="fund-waffle-legend">

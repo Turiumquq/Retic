@@ -75,6 +75,50 @@ export function computePercentageAxisRange(
   };
 }
 
+export interface PercentageAxisLike {
+  name?: string;
+  getRange: () => AxisRange;
+  setRange?: (range: AxisRange) => void;
+  getAutoCalcTickFlag?: () => boolean;
+}
+
+export interface PercentageAxisHostLike
+  extends Pick<Chart, 'id' | 'getDataList' | 'getVisibleRange'> {
+  getYAxes: (filter: { paneId: string }) => PercentageAxisLike[];
+  overrideYAxis: (yAxis: { paneId: string }) => void;
+}
+
+/**
+ * Keep `%` axes anchored to the current 0% price (first visible bar unless a
+ * baseline is registered). klinecharts only rebuilds ticks when the price
+ * from/to changes, and a manually scaled axis never recomputes its range, so
+ * after scrolling the labels would otherwise stay on the old base.
+ */
+export function refreshPercentageAxisBase(
+  chart: PercentageAxisHostLike,
+  baselineByChartId: ReadonlyMap<string, number>,
+  axisNames: readonly string[],
+  paneId = 'candle_pane',
+): void {
+  let dirty = false;
+  for (const axis of chart.getYAxes({ paneId })) {
+    if (!axis.name || !axisNames.includes(axis.name)) continue;
+    const base = resolvePercentageAxisBasePrice(chart, baselineByChartId);
+    if (base === null) continue;
+    const range = axis.getRange();
+    const current =
+      range.realRange !== 0 && range.range !== 0
+        ? range.from - (range.realFrom * range.range) / range.realRange
+        : null;
+    if (current !== null && Math.abs(current - base) <= Math.abs(base) * 1e-9) continue;
+    if (axis.getAutoCalcTickFlag?.() === false && range.range !== 0) {
+      axis.setRange?.(computePercentageAxisRange(range, base));
+    }
+    dirty = true;
+  }
+  if (dirty) chart.overrideYAxis({ paneId });
+}
+
 /** Area (分时) axis: data high/low padded 20% each side, split into 4 equal bands. */
 export const AREA_AXIS_PAD_RATIO = 0.2;
 export const AREA_AXIS_BANDS = 4;

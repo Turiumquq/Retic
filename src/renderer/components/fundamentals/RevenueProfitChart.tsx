@@ -137,6 +137,21 @@ export const RevenueProfitChart: React.FC<RevenueProfitChartProps> = ({
 
   const hovered = hoverIdx !== null ? activeList[hoverIdx] : undefined;
 
+  // Centre the tooltip over the hovered slot, clamped to the plot using its real width.
+  const tipRef = useRef<HTMLDivElement | null>(null);
+  const [tipW, setTipW] = useState(200);
+  useLayoutEffect(() => {
+    const w = tipRef.current?.offsetWidth;
+    if (w && w !== tipW) setTipW(w);
+  });
+  const tipLeft =
+    hoverIdx === null
+      ? 0
+      : Math.max(
+          4,
+          Math.min(size.w - tipW - 4, pad.left + hoverIdx * slotW + slotW / 2 - tipW / 2),
+        );
+
   return (
     <BentoCard
       title="营收与净利润"
@@ -298,43 +313,43 @@ export const RevenueProfitChart: React.FC<RevenueProfitChartProps> = ({
 
             {hovered && hoverIdx !== null && (
               <div
+                ref={tipRef}
                 className="fund-tooltip"
-                style={{
-                  left: Math.min(
-                    size.w - 196,
-                    Math.max(pad.left, pad.left + hoverIdx * slotW + slotW / 2 - 90),
-                  ),
-                  top: 8,
-                }}
+                style={{ left: tipLeft, top: 8 }}
               >
                 <div className="fund-tooltip-title">{hovered.label}</div>
-                <div className="fund-tooltip-row">
+                <div className="fund-tooltip-grid">
                   <span style={{ color: 'var(--seg-0)' }}>营收</span>
-                  <span className="mono">
-                    {formatMoney(hovered.revenue, currency, unitMode)}{' '}
-                    <span className="fund-tooltip-sub">
-                      {formatSignedPercent(hovered.revenueYoY, 1)}
-                    </span>
+                  <span className="mono fund-tooltip-num">
+                    {formatMoney(hovered.revenue, currency, unitMode)}
                   </span>
-                </div>
-                <div className="fund-tooltip-row">
-                  <span style={{ color: NET_COLOR }}>
-                    净利
+                  <span className="mono fund-tooltip-sub fund-tooltip-num">
+                    {typeof hovered.revenueYoY === 'number'
+                      ? `同比 ${formatSignedPercent(hovered.revenueYoY, 1)}`
+                      : ''}
                   </span>
-                  <span className="mono">
-                    {formatMoney(hovered.netProfit, currency, unitMode)}{' '}
-                    <span className="fund-tooltip-sub">
-                      {formatSignedPercent(hovered.netProfitYoY, 1)}
-                    </span>
+
+                  <span style={{ color: NET_COLOR }}>净利</span>
+                  <span className="mono fund-tooltip-num">
+                    {formatMoney(hovered.netProfit, currency, unitMode)}
                   </span>
-                </div>
-                <div className="fund-tooltip-row">
-                  <span>毛利率 / 净利率</span>
-                  <span className="mono">
+                  <span className="mono fund-tooltip-sub fund-tooltip-num">
+                    {typeof hovered.netProfitYoY === 'number'
+                      ? `同比 ${formatSignedPercent(hovered.netProfitYoY, 1)}`
+                      : ''}
+                  </span>
+
+                  <span>毛利率</span>
+                  <span className="mono fund-tooltip-num">
                     {typeof hovered.grossMargin === 'number' ? `${hovered.grossMargin.toFixed(1)}%` : '--'}
-                    {' / '}
+                  </span>
+                  <span />
+
+                  <span>净利率</span>
+                  <span className="mono fund-tooltip-num">
                     {typeof hovered.netMargin === 'number' ? `${hovered.netMargin.toFixed(1)}%` : '--'}
                   </span>
+                  <span />
                 </div>
               </div>
             )}

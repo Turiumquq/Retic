@@ -66,6 +66,15 @@ describe('Company Fundamentals Data Layer & Utilities', () => {
       source: 'mt5',
     };
     assert.equal(resolveInstrumentSecucode(mt5Us), 'NVDA.O');
+
+    const mt5Arca: Instrument = {
+      id: 'mt5:SOXL.ARC',
+      symbol: 'SOXL.ARC',
+      name: 'SOXL',
+      market: 'US',
+      source: 'mt5',
+    };
+    assert.equal(resolveInstrumentSecucode(mt5Arca), 'SOXL.A');
   });
 
   it('normalizes currencies and parses A/HK/US dividend explanation strings', () => {

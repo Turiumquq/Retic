@@ -303,6 +303,7 @@ interface AppStore extends PersistedState {
     draggedId: string,
     targetId: string,
     position: 'before' | 'after',
+    keepFolders?: boolean,
   ) => void;
 
   setActiveWatchlist: (id: string) => void;
@@ -623,6 +624,11 @@ function mergeSettings(raw?: Partial<AppSettings>): AppSettings {
   const merged = {
     ...DEFAULT_SETTINGS,
     ...(raw ?? {}),
+    // The old yellow default was persisted with every save; treat it as "never chosen".
+    drawingColor:
+      !raw?.drawingColor || raw.drawingColor.toLowerCase() === '#e0a629'
+        ? DEFAULT_SETTINGS.drawingColor
+        : raw.drawingColor,
     cryptoChangeBasis: (raw?.cryptoChangeBasis === 'rolling24h' ? 'rolling24h' : 'utc0') as AppSettings['cryptoChangeBasis'],
     volumeDisplayMode: (raw?.volumeDisplayMode === 'overlay' ? 'overlay' : 'sub') as AppSettings['volumeDisplayMode'],
     customTimeframes,
@@ -675,6 +681,8 @@ const DATA_SOURCE_SETTING_KEYS = new Set<keyof AppSettings>([
   'futuPort',
   'futuWsKey',
   'futuUseSsl',
+  'futuAutoLaunchOpenD',
+  'futuOpenDPath',
   'mt5Enabled',
   'mt5GatewayUrl',
   'mt5AutoStart',
@@ -1686,10 +1694,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     schedulePersist(get);
   },
 
-  reorderWatchlistItems: (draggedId, targetId, position) => {
+  reorderWatchlistItems: (draggedId, targetId, position, keepFolders) => {
     set((state) =>
       updateActiveCollection(state, (col) =>
-        reorderInstrumentInCollection(col, draggedId, targetId, position),
+        reorderInstrumentInCollection(col, draggedId, targetId, position, keepFolders),
       ),
     );
     schedulePersist(get);

@@ -112,6 +112,7 @@ export const WatchlistItemModal: React.FC<WatchlistItemModalProps> = ({
 
         <div className="modal-footer">
           <button
+            type="button"
             className="pill-btn"
             onClick={() => {
               onSave({ customPrecision: undefined, note: undefined });
@@ -120,11 +121,11 @@ export const WatchlistItemModal: React.FC<WatchlistItemModalProps> = ({
           >
             恢复默认
           </button>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button className="pill-btn" onClick={onClose}>
+          <div className="modal-footer-actions">
+            <button type="button" className="pill-btn" onClick={onClose}>
               取消
             </button>
-            <button className="tb-btn tb-btn-primary" onClick={handleSave}>
+            <button type="button" className="tb-btn tb-btn-primary" onClick={handleSave}>
               保存
             </button>
           </div>

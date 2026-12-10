@@ -2,6 +2,10 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App.js';
 import '@fontsource-variable/inter/index.css';
+// MiSans with real 400 / 500 / 600 faces; CJK no longer falls back to faux bold.
+import 'misans/lib/Normal/MiSans-Regular.min.css';
+import 'misans/lib/Normal/MiSans-Medium.min.css';
+import 'misans/lib/Normal/MiSans-Demibold.min.css';
 import './styles/theme.css';
 
 // Picking an input's autofill suggestion makes Chromium send keydown/keyup as a
