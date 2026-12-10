@@ -12,3 +12,4 @@ mt5-gateway/logs/
 *.bak
 *.lnk
 release/
+CLAUDE.md
