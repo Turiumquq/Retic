@@ -88,19 +88,6 @@ export const IndicatorModal: React.FC = () => {
   const activeSlot = slots.find((s) => s.slotId === activeSlotId) ?? slots[0];
   const favSet = useMemo(() => new Set(favoriteIndicators), [favoriteIndicators]);
 
-  const activeCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    if (!activeSlot) return map;
-    for (const ind of activeSlot.indicators) {
-      const key =
-        ind.kind === 'custom' && ind.scriptId
-          ? `custom:${ind.scriptId}`
-          : `${ind.kind}:${ind.name}`;
-      map.set(key, (map.get(key) ?? 0) + 1);
-    }
-    return map;
-  }, [activeSlot]);
-
   if (!indicatorModalOpen || !activeSlot) return null;
 
   const q = search.trim().toLowerCase();
@@ -134,7 +121,6 @@ export const IndicatorModal: React.FC = () => {
   type FavoriteRowItem = {
     favKey: string;
     title: string;
-    tag: string;
     scriptId?: string;
     onAdd: () => void;
   };
@@ -156,7 +142,6 @@ export const IndicatorModal: React.FC = () => {
       favoriteRows.push({
         favKey: key,
         title: b.title,
-        tag: '技术指标',
         onAdd: () => addBuiltinIndicator(activeSlot.slotId, b.name),
       });
     } else if (key.startsWith('fundamental:')) {
@@ -175,7 +160,6 @@ export const IndicatorModal: React.FC = () => {
       favoriteRows.push({
         favKey: key,
         title: f.title,
-        tag: '基本面',
         onAdd: () => addFundamentalIndicator(activeSlot.slotId, f.name),
       });
     } else if (key.startsWith('custom:')) {
@@ -188,7 +172,6 @@ export const IndicatorModal: React.FC = () => {
       favoriteRows.push({
         favKey: key,
         title: sc.name,
-        tag: '我的脚本',
         scriptId: sc.id,
         onAdd: () => addCustomIndicator(activeSlot.slotId, sc.id),
       });
@@ -219,12 +202,10 @@ export const IndicatorModal: React.FC = () => {
     key: string;
     favKey: string;
     title: string;
-    tag?: string;
     scriptId?: string;
     onAdd: () => void;
   }) => {
     const isFav = favSet.has(opts.favKey);
-    const addedCount = activeCounts.get(opts.favKey) ?? 0;
     return (
       <div
         key={opts.key}
@@ -249,12 +230,6 @@ export const IndicatorModal: React.FC = () => {
             />
           </button>
           <span className="ind-lib-title">{opts.title}</span>
-          {opts.tag && <span className="ind-lib-tag">{opts.tag}</span>}
-          {addedCount > 0 && (
-            <span className="ind-lib-added-badge">
-              {addedCount > 1 ? `已加 ×${addedCount}` : '已加'}
-            </span>
-          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -365,7 +340,6 @@ export const IndicatorModal: React.FC = () => {
                       key: row.favKey,
                       favKey: row.favKey,
                       title: row.title,
-                      tag: row.tag,
                       scriptId: row.scriptId,
                       onAdd: row.onAdd,
                     }),
@@ -468,7 +442,6 @@ export const IndicatorModal: React.FC = () => {
                       key: f.name,
                       favKey: `fundamental:${f.name}`,
                       title: f.title,
-                      tag: f.defaultDisplayStyle === 'bar' ? '柱状副图' : '折线副图',
                       onAdd: () => addFundamentalIndicator(activeSlot.slotId, f.name),
                     }),
                   )

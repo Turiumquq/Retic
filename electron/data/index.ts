@@ -3070,7 +3070,7 @@ export class MarketDataManager {
         if (!res.ok) {
           return { id, name, ok: false, latencyMs, detail: `HTTP ${res.status}` };
         }
-        return { id, name, ok: true, latencyMs, detail: '免VPN直连正常' };
+        return { id, name, ok: true, latencyMs, detail: '正常' };
       } catch (err) {
         const latencyMs = Date.now() - start;
         return {

@@ -327,7 +327,8 @@ export const DEFAULT_SCRIPTS: CustomScript[] = [
     name: 'EMA双均线趋势信号',
     paneType: 'overlay',
     updatedAt: 1700000001000,
-    code: `// 主图叠加：EMA 双均线 + 云带填充 + 金叉死叉信号
+    code: `// JavaScript
+// 主图叠加：EMA 双均线 + 云带填充 + 金叉死叉信号
 const fastLen = input('快线', 12, { min: 2, max: 200, step: 1 });
 const slowLen = input('慢线', 26, { min: 3, max: 400, step: 1 });
 
@@ -358,7 +359,8 @@ plotMarker(crossUnder(fast, slow), {
     name: '增强布林带通道',
     paneType: 'overlay',
     updatedAt: 1700000002000,
-    code: `// 主图叠加：布林带上下轨通道与阴影填充
+    code: `// JavaScript
+// 主图叠加：布林带上下轨通道与阴影填充
 const period = input('周期', 20, { min: 5, max: 200, step: 1 });
 const mult = input('倍数', 2, { min: 0.5, max: 5, step: 0.1 });
 
@@ -375,7 +377,8 @@ plotArea(band.upper, band.lower, { color: '#7e57c2', opacity: 0.08 });
     name: 'RSI 超买超卖策略',
     paneType: 'sub',
     updatedAt: 1700000003000,
-    code: `// 独立副图：RSI 强弱线 + 超买超卖参考线 + 极值标注
+    code: `// JavaScript
+// 独立副图：RSI 强弱线 + 超买超卖参考线 + 极值标注
 const period = input('周期', 14, { min: 2, max: 100, step: 1 });
 const ob = input('超买', 70, { min: 50, max: 95, step: 1 });
 const os = input('超卖', 30, { min: 5, max: 50, step: 1 });
@@ -408,7 +411,8 @@ plotMarker(crossUnder(r, obLine), {
     name: 'MACD 动量柱',
     paneType: 'sub',
     updatedAt: 1700000004000,
-    code: `// 独立副图：MACD DIF/DEA 与红绿动量柱
+    code: `// JavaScript
+// 独立副图：MACD DIF/DEA 与红绿动量柱
 const fast = input('快线', 12, { min: 2, max: 100, step: 1 });
 const slow = input('慢线', 26, { min: 3, max: 200, step: 1 });
 const sig = input('信号', 9, { min: 2, max: 60, step: 1 });
@@ -431,7 +435,8 @@ hline(0, { color: '#4c525e', style: 'solid' });
     name: 'K线计数 Bar Count',
     paneType: 'overlay',
     updatedAt: 1700000005000,
-    code: `// 主图叠加：K线计数 —— 每个交易日从开盘第 1 根K线重新计数，每隔 N 根在K线下方标注一次
+    code: `// JavaScript
+// 主图叠加：K线计数 —— 每个交易日从开盘第 1 根K线重新计数，每隔 N 根在K线下方标注一次
 // 自动按品种所在交易所的时区和常规交易时段计数（美股按美东 09:30–16:00，盘前盘后不计数）。
 const step = input('每隔几根显示', 2, { min: 1, max: 50, step: 1 });
 const fontSize = input('字号', 11, { min: 8, max: 28, step: 1 });

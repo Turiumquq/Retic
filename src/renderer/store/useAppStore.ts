@@ -1616,8 +1616,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       updatedAt: Date.now(),
       code:
         paneType === 'overlay'
-          ? `// 主图叠加自定义指标\nconst len1 = input('均线周期', 20, { min: 2, max: 500, step: 1 });\nconst maLine = ema(close, len1);\nplot(maLine, { title: 'EMA', color: '#2962ff', lineWidth: 2 });\n`
-          : `// 独立副图自定义指标\nconst len1 = input('周期', 14, { min: 2, max: 200, step: 1 });\nconst val = rsi(close, len1);\nplot(val, { title: 'RSI', color: '#ab47bc', lineWidth: 1.8 });\nhline(70, { color: '#ef5350', style: 'dashed' });\nhline(30, { color: '#26a69a', style: 'dashed' });\n`,
+          ? `// JavaScript\nconst len1 = input('均线周期', 20, { min: 2, max: 500, step: 1 });\nconst maLine = ema(close, len1);\nplot(maLine, { title: 'EMA', color: '#2962ff', lineWidth: 2 });\n`
+          : `// JavaScript\nconst len1 = input('周期', 14, { min: 2, max: 200, step: 1 });\nconst val = rsi(close, len1);\nplot(val, { title: 'RSI', color: '#ab47bc', lineWidth: 1.8 });\nhline(70, { color: '#ef5350', style: 'dashed' });\nhline(30, { color: '#26a69a', style: 'dashed' });\n`,
     };
     set((state) => ({
       scripts: [newScript, ...state.scripts],

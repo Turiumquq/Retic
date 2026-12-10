@@ -958,7 +958,7 @@ export const SettingsModal: React.FC = () => {
                             className="mono"
                             style={{ color: item.ok ? 'var(--success)' : 'var(--danger-text)' }}
                           >
-                            {item.detail} · {item.latencyMs}ms
+                            {item.detail ? `${item.detail} · ` : ''}{item.latencyMs}ms
                           </span>
                         </div>
                       ))}

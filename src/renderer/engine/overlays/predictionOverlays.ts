@@ -57,9 +57,63 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
     // aren't where the points are, so the default ones are off.
     needDefaultPointFigure: false,
     needDefaultXAxisFigure: true,
-    needDefaultYAxisFigure: true,
+    // Own price-axis labels instead: entry, target and stop in their colors.
+    needDefaultYAxisFigure: false,
     performEventPressedMove: ({ points, performPointIndex }) => {
       constrainPositionPoints(points, performPointIndex);
+    },
+    createYAxisFigures: ({ chart, overlay, bounding, yAxis }) => {
+      if (!yAxis || overlay.points.length < 3) return [];
+      const drawing = (overlay as { isDrawing?: () => boolean }).isDrawing?.() ?? false;
+      if (drawing || !handlesActive(chart, overlay.id)) return [];
+      const entryVal = overlay.points[0]?.value;
+      const targetVal = overlay.points[1]?.value;
+      const stopVal = overlay.points[2]?.value;
+      if (![entryVal, targetVal, stopVal].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+        return [];
+      }
+      const precision = chart.getSymbol()?.pricePrecision ?? 2;
+      const fmt = (v: number) =>
+        chart.getDecimalFold().format(chart.getThousandsSeparator().format(v.toFixed(precision)));
+      const isFromZero = yAxis.isFromZero();
+      const x = isFromZero ? 0 : bounding.width;
+      const align = isFromZero ? ('left' as const) : ('right' as const);
+      const targetY = yAxis.convertToPixel(targetVal as number);
+      const stopY = yAxis.convertToPixel(stopVal as number);
+      const entryY = yAxis.convertToPixel(entryVal as number);
+      const band = chart.getStyles()?.overlay?.rect?.color || 'rgba(41, 98, 255, 0.13)';
+      const label = (v: number, y: number, bg: string): OverlayFigure => ({
+        type: 'text',
+        ignoreEvent: true,
+        attrs: { x, y, text: fmt(v), align, baseline: 'middle' },
+        styles: {
+          style: 'fill',
+          color: '#ffffff',
+          backgroundColor: bg,
+          borderRadius: 2,
+          size: 12,
+          paddingLeft: 4,
+          paddingRight: 4,
+          paddingTop: 3,
+          paddingBottom: 3,
+        },
+      });
+      return [
+        {
+          type: 'rect',
+          ignoreEvent: true,
+          attrs: {
+            x: 0,
+            y: Math.min(targetY, stopY),
+            width: bounding.width,
+            height: Math.abs(stopY - targetY),
+          },
+          styles: { style: 'fill', color: band },
+        },
+        label(targetVal as number, targetY, '#12b886'),
+        label(stopVal as number, stopY, '#f23645'),
+        label(entryVal as number, entryY, '#787b86'),
+      ];
     },
     // Handles are ordinary figures, so klinecharts moves the whole box by the
     // drag. Keep only what the dragged handle owns: the top-left corner sets the
@@ -210,12 +264,15 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
         `盈亏比 ${metrics.rr.toFixed(2)}${cfg.text ? ` · ${cfg.text}` : ''}`,
       ];
 
+      // Text follows the box: zooming the bars in or out widens or narrows the
+      // box, and the labels grow or shrink with it (11 to 15px).
+      const fontSize = Math.round(Math.max(11, Math.min(15, width / 18)) * 2) / 2;
       const labelStyles = (bg: string) => ({
         style: 'fill' as const,
         color: '#ffffff',
         backgroundColor: hexToRgba(bg, 0.9),
         borderRadius: 4,
-        size: 11,
+        size: fontSize,
         paddingLeft: 6,
         paddingRight: 6,
         paddingTop: 2,
@@ -249,18 +306,17 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
         },
       );
 
-      // Two-line card inside the profit zone, just off the entry line, so the
-      // entry line and the candles on it stay visible.
+      // Two-line card centred on the entry line in the middle of the box.
       const family = chart.getStyles()?.overlay?.text?.family || 'sans-serif';
-      const lineHeight = 15;
-      const padX = 6;
-      const padY = 3;
+      const lineHeight = Math.round(fontSize * 1.35);
+      const padX = Math.round(fontSize * 0.55);
+      const padY = Math.round(fontSize * 0.3);
       const cardW =
-        Math.ceil(Math.max(...infoLines.map((t) => utils.calcTextWidth(t, 11, '500', family)))) + padX * 2;
+        Math.ceil(Math.max(...infoLines.map((t) => utils.calcTextWidth(t, fontSize, '500', family)))) +
+        padX * 2;
       const cardH = infoLines.length * lineHeight + padY * 2;
-      const gap = 4;
       const cardX = midX - cardW / 2;
-      const cardY = targetY <= entryY ? entryY - gap - cardH : entryY + gap;
+      const cardY = entryY - cardH / 2;
       figures.push({
         type: 'rect',
         ignoreEvent: true,
@@ -283,7 +339,7 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
             style: 'fill',
             color: '#ffffff',
             backgroundColor: 'transparent',
-            size: 11,
+            size: fontSize,
             weight: '500',
             family,
             paddingLeft: 0,

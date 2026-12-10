@@ -10961,24 +10961,6 @@ body.tl-picking-active .theme-lab-panel button * {
   text-overflow: ellipsis;
 }
 
-.ind-lib-tag {
-  font-size: var(--ui-font-xs);
-  color: var(--text-muted);
-  background: var(--bg-subtle);
-  padding: 1px 6px;
-  border-radius: 4px;
-  flex-shrink: 0;
-}
-
-.ind-lib-added-badge {
-  font-size: var(--ui-font-xs);
-  color: var(--accent-text);
-  background: var(--accent-soft);
-  padding: 1px 6px;
-  border-radius: 99px;
-  flex-shrink: 0;
-}
-
 .ind-lib-cat-bar {
   display: flex;
   align-items: center;
