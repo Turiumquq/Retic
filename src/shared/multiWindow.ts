@@ -21,6 +21,8 @@ export const SHARED_STATE_KEYS = [
   'settings',
   'sharedIndicators',
   'alerts',
+  'alertLog',
+  'alertLogSeenAt',
 ] as const satisfies readonly (keyof PersistedState)[];
 
 export type SharedStateKey = (typeof SHARED_STATE_KEYS)[number];

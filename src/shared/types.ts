@@ -267,6 +267,8 @@ export interface AppSettings {
   customTimeframes: Timeframe[];
   quoteRefreshMs: number;
   priceFlashEnabled: boolean;
+  /** Days fired alerts stay in 最近触发 (and finished alerts in the list); 0 = never cleared. */
+  alertLogRetentionDays: number;
   /** 公司事件标识（总开关 + 分类）。 */
   eventMarks: boolean;
   eventEarnings: boolean;
@@ -432,6 +434,38 @@ export interface PriceAlert {
   notify?: AlertNotify;
 }
 
+/** Small trend picture for a fired alert: the watched series, what it was compared to, and the trigger. */
+export interface AlertSpark {
+  /** Drawn in the neutral line color (price or the indicator line). */
+  main: Array<number | null>;
+  /** Draw `main` as bars (MACD 柱, VOL). */
+  bars?: boolean;
+  /** The other line, drawn in the accent color (EMA20, D…). */
+  ref?: Array<number | null>;
+  /** A fixed level, drawn as an accent dashed line. */
+  level?: number;
+  /** The trigger point: index into the arrays and its value. */
+  dot: { index: number; value: number } | null;
+}
+
+/** A fired alert, kept for the 警报 menu's 最近触发 list. */
+export interface AlertLogEntry {
+  id: string;
+  alertId: string;
+  instrument: Instrument;
+  timeframe?: Timeframe;
+  /** Custom message, or the condition text. */
+  title: string;
+  /** Readings at the trigger. */
+  values: string;
+  at: number;
+  /** Open time of the bar that fired (bar alerts): the chart scrolls to it. */
+  barTime?: number;
+  spark?: AlertSpark;
+  /** The alert as it was, so it can be re-enabled even after it was deleted. */
+  draft: AlertDraft;
+}
+
 /** Fields the alert editor sets; the rest is runtime state. */
 export interface AlertDraft {
   instrument: Instrument;
@@ -460,6 +494,10 @@ export interface PersistedState {
   activeTabId: string;
   sharedIndicators?: IndicatorInstance[];
   alerts?: PriceAlert[];
+  /** Fired alerts, newest first (kept 7 days). */
+  alertLog?: AlertLogEntry[];
+  /** When the 最近触发 list was last opened: newer entries show a dot on the toolbar button. */
+  alertLogSeenAt?: number;
   /** Windows torn off the main window; the top-level tabs belong to the main window. */
   detachedWindows?: DetachedWindowState[];
 }

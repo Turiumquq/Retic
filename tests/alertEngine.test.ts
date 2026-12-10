@@ -368,3 +368,80 @@ test('alert card readings list the indicator lines at the trigger bar', () => {
   assert.equal(spark.level, 100);
   assert.deepEqual(spark.dot, { index: 1, value: 100 });
 });
+
+import {
+  ALERT_LOG_MAX,
+  normalizeAlertLog,
+  pruneAlertLog,
+  pruneFinishedAlerts,
+} from '../src/shared/alertEngine.js';
+import type { AlertLogEntry } from '../src/shared/types.js';
+
+const LOG_INST: Instrument = { id: 'x', symbol: 'X', name: 'X', market: 'US', source: 'eastmoney' } as Instrument;
+
+function logEntry(id: string, at: number): AlertLogEntry {
+  return {
+    id,
+    alertId: `a-${id}`,
+    instrument: LOG_INST,
+    title: '向上穿越 10',
+    values: '',
+    at,
+    draft: {
+      instrument: LOG_INST,
+      condition: { kind: 'price', trigger: 'crossUp', price: 10 } as AlertCondition,
+      frequency: 'once',
+      cooldownMs: 0,
+    },
+  };
+}
+
+const WEEK_MS = 7 * 24 * 3600_000;
+
+test('alert log keeps the retention days and a hard cap, newest first', () => {
+  const now = 1_000_000_000_000;
+  const old = logEntry('old', now - WEEK_MS - 1);
+  const many = Array.from({ length: ALERT_LOG_MAX + 5 }, (_, i) => logEntry(`e${i}`, now - i * 1000));
+  const out = pruneAlertLog([old, ...many.slice().reverse()], now);
+  assert.equal(out.length, ALERT_LOG_MAX);
+  assert.equal(out[0].id, 'e0');
+  assert.ok(!out.some((e) => e.id === 'old'));
+  // 1 day drops what 7 days keeps; 0 never clears by age.
+  const day = logEntry('day', now - 2 * 24 * 3600_000);
+  assert.equal(pruneAlertLog([day], now, 1).length, 0);
+  assert.equal(pruneAlertLog([day], now, 7).length, 1);
+  assert.equal(pruneAlertLog([old], now, 0).length, 1);
+});
+
+test('alert log survives a save round trip and drops broken entries', () => {
+  const now = 1_000_000_000_000;
+  const raw = JSON.parse(JSON.stringify([logEntry('ok', now - 5000), { id: 'bad' }]));
+  const out = normalizeAlertLog(raw, now);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].draft.instrument.id, 'x');
+  assert.equal(out[0].draft.condition.kind, 'price');
+});
+
+test('finished alerts are dropped 7 days after they ended', () => {
+  const now = 1_000_000_000_000;
+  const base = { instrument: LOG_INST, condition: { kind: 'price', trigger: 'crossUp', price: 10 } as AlertCondition, frequency: 'once' as const, cooldownMs: 0, createdAt: 0 };
+  const alerts: PriceAlert[] = [
+    { ...base, id: 'live' },
+    { ...base, id: 'recent', triggeredAt: now - 1000 },
+    { ...base, id: 'stale', triggeredAt: now - WEEK_MS - 1 },
+    { ...base, id: 'expired-old', expiresAt: now - WEEK_MS - 1 },
+  ];
+  assert.deepEqual(pruneFinishedAlerts(alerts, now).map((a) => a.id), ['live', 'recent']);
+  assert.equal(pruneFinishedAlerts(alerts, now, 0).length, alerts.length);
+});
+
+import { sameAlertTarget } from '../src/shared/alertEngine.js';
+
+test('same alert target ignores key order and runtime fields', () => {
+  const a = { instrument: LOG_INST, condition: { kind: 'price', trigger: 'crossUp', price: 1500 } as AlertCondition };
+  const b = { instrument: LOG_INST, condition: { price: 1500, trigger: 'crossUp', kind: 'price' } as AlertCondition };
+  const c = { instrument: LOG_INST, condition: { kind: 'price', trigger: 'crossDown', price: 1500 } as AlertCondition };
+  assert.ok(sameAlertTarget(a, b));
+  assert.ok(!sameAlertTarget(a, c));
+  assert.ok(!sameAlertTarget(a, { ...a, instrument: { ...LOG_INST, id: 'y' } }));
+});

@@ -361,6 +361,11 @@ export const App: React.FC = () => {
       {toast && (
         <div className={`app-toast ${toast.tone}`}>
           <span>{toast.text}</span>
+          {toast.action && (
+            <button type="button" className="app-toast-action" onClick={toast.action.run}>
+              {toast.action.label}
+            </button>
+          )}
         </div>
       )}
     </div>

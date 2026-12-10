@@ -81,6 +81,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customTimeframes: [],
   quoteRefreshMs: 5000,
   priceFlashEnabled: true,
+  alertLogRetentionDays: 7,
   eventMarks: true,
   eventEarnings: true,
   eventSplits: true,

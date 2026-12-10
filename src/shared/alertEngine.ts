@@ -6,6 +6,7 @@ import type {
   AlertDraft,
   AlertFilter,
   AlertIndicatorRef,
+  AlertLogEntry,
   AlertNotify,
   AlertOperand,
   AlertPriceTrigger,
@@ -304,6 +305,93 @@ function optionalDraftFields(d: Partial<AlertDraft>): Partial<PriceAlert> {
   if (d.message && d.message.trim()) out.message = d.message.trim();
   if (d.notify) out.notify = d.notify;
   return out;
+}
+
+/** Editor fields of an alert, without its runtime state. */
+export function draftOfAlert(a: PriceAlert): AlertDraft {
+  return {
+    instrument: a.instrument,
+    condition: a.condition,
+    frequency: a.frequency,
+    cooldownMs: a.cooldownMs,
+    filters: a.filters,
+    expiresAt: a.expiresAt,
+    message: a.message,
+    notify: a.notify,
+  };
+}
+
+function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .filter((k) => o[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableJson(o[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(v);
+}
+
+/** Same symbol and same condition: re-enabling one while the other is live would only duplicate it. */
+export function sameAlertTarget(
+  a: Pick<AlertDraft, 'instrument' | 'condition'>,
+  b: Pick<AlertDraft, 'instrument' | 'condition'>,
+): boolean {
+  return a.instrument.id === b.instrument.id && stableJson(a.condition) === stableJson(b.condition);
+}
+
+/** Default days fired alerts stay in 最近触发 (and finished alerts in the list); 0 keeps them. */
+export const DEFAULT_ALERT_LOG_DAYS = 7;
+/** Hard cap so the state file cannot grow without bound, whatever the retention. */
+export const ALERT_LOG_MAX = 500;
+
+function expired(at: number, now: number, days: number): boolean {
+  return days > 0 && now - at >= days * DAY_MS;
+}
+
+/** Newest first, within the retention days and at most ALERT_LOG_MAX entries. */
+export function pruneAlertLog(log: AlertLogEntry[], now = Date.now(), days = DEFAULT_ALERT_LOG_DAYS): AlertLogEntry[] {
+  const kept = log.filter((e) => !expired(e.at, now, days)).sort((x, y) => y.at - x.at);
+  return kept.length > ALERT_LOG_MAX ? kept.slice(0, ALERT_LOG_MAX) : kept;
+}
+
+export function normalizeAlertLog(raw: unknown, now = Date.now(), days = DEFAULT_ALERT_LOG_DAYS): AlertLogEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AlertLogEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Partial<AlertLogEntry>;
+    if (typeof e.id !== 'string' || typeof e.alertId !== 'string' || typeof e.at !== 'number') continue;
+    // The stored alert carries the instrument and condition; normalize it like a saved alert.
+    const alert = normalizeAlert({ id: e.alertId, createdAt: e.at, frequency: 'once', cooldownMs: 0, ...e.draft });
+    if (!alert) continue;
+    out.push({
+      id: e.id,
+      alertId: e.alertId,
+      instrument: alert.instrument,
+      timeframe: typeof e.timeframe === 'string' ? e.timeframe : undefined,
+      title: typeof e.title === 'string' ? e.title : '',
+      values: typeof e.values === 'string' ? e.values : '',
+      at: e.at,
+      barTime: typeof e.barTime === 'number' ? e.barTime : undefined,
+      spark: e.spark && typeof e.spark === 'object' && Array.isArray(e.spark.main) ? e.spark : undefined,
+      draft: draftOfAlert(alert),
+    });
+  }
+  return pruneAlertLog(out, now, days);
+}
+
+/** Drops alerts that finished (fired once or expired) longer ago than the retention days. */
+export function pruneFinishedAlerts(alerts: PriceAlert[], now = Date.now(), days = DEFAULT_ALERT_LOG_DAYS): PriceAlert[] {
+  const kept = alerts.filter((a) => {
+    const status = alertStatus(a, now);
+    if (status === 'live') return true;
+    const endedAt = status === 'triggered' ? a.triggeredAt! : a.expiresAt!;
+    return !expired(endedAt, now, days);
+  });
+  return kept.length === alerts.length ? alerts : kept;
 }
 
 /**

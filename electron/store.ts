@@ -13,7 +13,7 @@ import {
   DEFAULT_WATCHLIST_GROUPS,
 } from '../src/shared/defaults.js';
 import { resolveTabsFromLoaded } from '../src/shared/tabUtils.js';
-import { normalizeAlerts } from '../src/shared/alertEngine.js';
+import { normalizeAlertLog, normalizeAlerts } from '../src/shared/alertEngine.js';
 import { sanitizeDetachedWindows } from '../src/shared/multiWindow.js';
 import { resolveSharedIndicatorsFromLoaded } from '../src/shared/indicatorLayoutUtils.js';
 import {
@@ -177,6 +177,8 @@ export class LocalStore {
         activeTabId: resolvedTabs.activeTabId,
         sharedIndicators: resolvedInd.sharedIndicators,
         alerts: normalizeAlerts(parsed.alerts),
+        alertLog: normalizeAlertLog(parsed.alertLog, Date.now(), mergedSettings.alertLogRetentionDays),
+        alertLogSeenAt: typeof parsed.alertLogSeenAt === 'number' ? parsed.alertLogSeenAt : 0,
         detachedWindows: sanitizeDetachedWindows(parsed.detachedWindows, {
           layout: defaults.layout,
           slots: defaults.slots,

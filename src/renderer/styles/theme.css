@@ -3997,6 +3997,20 @@ html[data-theme='dark'] .sd-vol-seg.avg {
   pointer-events: none;
 }
 
+.app-toast-action {
+  pointer-events: auto;
+  height: 22px;
+  padding: 0 6px;
+  margin-right: -4px;
+  border-radius: 4px;
+  font-weight: 600;
+  color: inherit;
+}
+
+.app-toast-action:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
 .app-toast.error::before {
   content: '';
   flex: none;
@@ -9128,29 +9142,285 @@ html[data-motion='reduced'] .app-tooltip {
   opacity: 0.45;
 }
 
+/* Toolbar 警报 menu: live alerts, then 最近触发 (folded). */
+.alerts-btn-icon {
+  position: relative;
+  display: inline-flex;
+}
+
+.alerts-unread {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--danger-text);
+}
+
+.alerts-unread.is-inline {
+  position: static;
+}
+
 .alerts-menu {
-  width: 288px;
-  max-height: 340px;
-  padding: 8px;
-  gap: 8px;
+  width: 340px;
+  max-height: min(520px, 70vh);
+  padding: 4px 0 6px;
+  gap: 0;
 }
 
 .alerts-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
   flex: none;
+  padding: 8px 8px 4px 14px;
 }
 
-.alerts-head-name {
+.alerts-head-title {
+  font-size: var(--ui-font-title);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.alerts-icon-btn {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  color: var(--text-secondary);
+}
+
+.alerts-icon-btn.is-danger:hover {
+  color: var(--danger-text);
+}
+
+.alerts-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.alerts-empty {
+  padding: 8px 14px;
+  font-size: var(--ui-font-sm);
+  color: var(--text-muted);
+}
+
+.alerts-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 8px 0 14px;
+  cursor: pointer;
+  font-size: var(--ui-font-size);
+}
+
+.alerts-row:hover,
+.alerts-log:hover {
+  background: var(--bg-hover);
+}
+
+.alerts-row-name {
+  flex: none;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.alerts-row-cond {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.alerts-row-acts {
+  display: flex;
+  flex: none;
+  opacity: 0;
+}
+
+.alerts-row:hover .alerts-row-acts,
+.alerts-row:focus-within .alerts-row-acts {
+  opacity: 1;
+}
+
+.alerts-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px 0 14px;
   font-size: var(--ui-font-size);
-  font-weight: 600;
+  text-align: left;
+}
+
+.alerts-group:hover {
+  background: var(--bg-hover);
+}
+
+.alerts-group-count {
+  margin-left: auto;
+  font-size: var(--ui-font-sm);
+  color: var(--text-muted);
+}
+
+.alerts-chev {
+  flex: none;
+  color: var(--text-muted);
+  transition: transform 0.16s ease;
+}
+
+.alerts-group.open .alerts-chev,
+.alerts-foot.open .alerts-chev {
+  transform: rotate(90deg);
+}
+
+/* Conditions under a symbol: indented to the name, no icon of their own. */
+.alerts-row.is-child {
+  height: 32px;
+  padding-left: 40px;
+}
+
+/* 最近触发 stays at the bottom; the alert list above scrolls on its own. */
+.alerts-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border-subtle);
+  margin-top: 4px;
+}
+
+.alerts-foot-head {
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+}
+
+.alerts-fold {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 4px 0 14px;
+  font-size: var(--ui-font-size);
+  color: var(--text-secondary);
+  text-align: left;
+}
+
+.alerts-fold .alerts-group-count {
+  margin-left: 0;
+}
+
+.alerts-fold .alerts-chev {
+  margin-left: auto;
+}
+
+.alerts-fold:hover {
   color: var(--text-primary);
+}
+
+.alerts-clear {
+  flex: none;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: var(--ui-font-sm);
+  color: var(--text-secondary);
+}
+
+.alerts-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.alerts-log-list {
+  max-height: 248px;
+  overflow-y: auto;
+}
+
+.alerts-log {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 14px;
+  cursor: pointer;
+}
+
+.alerts-log-spark {
+  width: 60px;
+  height: 37px;
+}
+
+.alerts-log-svg {
+  display: block;
+  width: 60px;
+  height: 37px;
+}
+
+/* The card's trend picture at 60px: thicker strokes, no draw-in animation. */
+.alerts-log-svg .alert-card-spark-main {
+  stroke-width: 3.4;
+  animation: none;
+  stroke-dasharray: none;
+  stroke-dashoffset: 0;
+}
+
+.alerts-log-svg .alert-card-spark-ref,
+.alerts-log-svg .alert-card-spark-level {
+  stroke-width: 2.6;
+}
+
+.alerts-log-svg .alert-card-spark-dot {
+  animation: none;
+  transform: none;
+  r: 7px;
+}
+
+.alerts-log-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.alerts-log-sym {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--ui-font-size);
+}
+
+.alerts-log-cond {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--ui-font-sm);
+  color: var(--text-secondary);
+}
+
+.alerts-log-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.alerts-log-time {
+  font-size: var(--ui-font-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 /* Alert create / edit dialog */
@@ -9388,82 +9658,6 @@ html[data-motion='reduced'] .app-tooltip {
 /* Matches the compact name input beside it in the script editor header. */
 .script-pane-select .select-box-btn {
   height: 22px;
-}
-
-.alerts-list {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  border-top: 1px solid var(--border-subtle);
-  padding-top: 4px;
-}
-
-.alerts-empty {
-  padding: 8px 4px;
-  font-size: var(--ui-font-sm);
-  color: var(--text-muted);
-}
-
-.alerts-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  height: 28px;
-  padding: 0 4px;
-  border-radius: 5px;
-  cursor: pointer;
-  font-size: var(--ui-font-sm);
-  color: var(--text-secondary);
-}
-
-.alerts-row:hover {
-  background: var(--bg-hover);
-}
-
-.alerts-row-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-primary);
-}
-
-.alerts-row-cond {
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-.alerts-row-state {
-  font-size: var(--ui-font-xs);
-  color: var(--text-muted);
-}
-
-.alerts-row.is-triggered .alerts-row-name,
-.alerts-row.is-triggered .alerts-row-cond {
-  color: var(--text-muted);
-}
-
-.alerts-row:hover .alerts-row-del {
-  opacity: 1;
-}
-
-.alerts-clear {
-  align-self: flex-start;
-  flex: none;
-  height: 24px;
-  padding: 0 4px;
-  font-size: var(--ui-font-sm);
-  color: var(--text-secondary);
-  border-radius: 5px;
-}
-
-.alerts-clear:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
 }
 
 /* 9px grab strip centred on the dashed line: drag to move, click to edit. */

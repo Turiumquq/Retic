@@ -15,7 +15,10 @@ function finite(v: unknown): v is number {
 }
 
 /** The alert's trend picture: watched series, its reference, and the trigger point. */
-const AlertSparkline: React.FC<{ spark: AlertSpark }> = ({ spark }) => {
+export const AlertSparkline: React.FC<{ spark: AlertSpark; className?: string }> = ({
+  spark,
+  className = "alert-card-spark",
+}) => {
   const vals = [
     ...spark.main,
     ...(spark.ref ?? []),
@@ -50,7 +53,7 @@ const AlertSparkline: React.FC<{ spark: AlertSpark }> = ({ spark }) => {
   const base = y(Math.min(Math.max(0, lo), hi));
   return (
     <svg
-      className="alert-card-spark"
+      className={className}
       viewBox={`0 0 ${W} ${H}`}
       aria-hidden="true"
     >

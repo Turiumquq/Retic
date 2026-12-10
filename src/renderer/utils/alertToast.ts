@@ -1,4 +1,4 @@
-import type { Candle, Instrument, PriceAlert, Timeframe } from '../../shared/types.js';
+import type { AlertSpark, Candle, Instrument, PriceAlert, Timeframe } from '../../shared/types.js';
 import {
   describeAlert,
   formatIndicatorValue,
@@ -6,19 +6,7 @@ import {
   type BarFrame,
 } from '../../shared/alertEngine.js';
 
-/** Small trend picture for an alert card: the watched series, what it was compared to, and the trigger. */
-export interface AlertSpark {
-  /** Drawn in the neutral line color (price or the indicator line). */
-  main: Array<number | null>;
-  /** Draw `main` as bars (MACD 柱, VOL). */
-  bars?: boolean;
-  /** The other line, drawn in the accent color (EMA20, D…). */
-  ref?: Array<number | null>;
-  /** A fixed level, drawn as an accent dashed line. */
-  level?: number;
-  /** The trigger point: index into the arrays and its value. */
-  dot: { index: number; value: number } | null;
-}
+export type { AlertSpark } from '../../shared/types.js';
 
 export interface AlertToastItem {
   id: string;

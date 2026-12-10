@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type {
+  AlertLogEntry,
   AppSettings,
   BarAlertCondition,
   Candle,
@@ -39,13 +40,18 @@ import {
   closePollIntervalMs,
   createAlert,
   DEFAULT_ALERT_NOTIFY,
+  draftOfAlert,
   evaluateBarAlert,
   evaluateCloseAlert,
   evaluateQuoteAlert,
   isAlertLive,
   isBarCondition,
+  normalizeAlertLog,
   normalizeAlerts,
+  pruneAlertLog,
+  pruneFinishedAlerts,
   reviseAlert,
+  sameAlertTarget,
 } from '../../shared/alertEngine.js';
 import { playAlertChime } from '../utils/alertSound.js';
 import {
@@ -144,6 +150,8 @@ export interface ToastMessage {
   id: number;
   text: string;
   tone: 'info' | 'error';
+  /** One button beside the text (撤销); the toast then stays a little longer. */
+  action?: { label: string; run: () => void };
 }
 
 export interface FundamentalsEntry {
@@ -197,6 +205,19 @@ interface AppStore extends PersistedState {
   alerts: PriceAlert[];
   /** Fired-alert cards, newest first (session only, main window). */
   alertToasts: AlertToastItem[];
+  /** Fired alerts, newest first (persisted, 7 days). */
+  alertLog: AlertLogEntry[];
+  /** When 最近触发 was last opened. */
+  alertLogSeenAt: number;
+  /** Scroll a chart to a bar once that bar has loaded (from 最近触发). */
+  chartFocusCommand: {
+    seq: number;
+    slotId: string;
+    instrumentId: string;
+    timestamp: number;
+    /** The symbol or timeframe was just switched: wait for the new bars. */
+    waitReload: boolean;
+  } | null;
   /** Ask the toolbar alert menu to open its editor (new alert or an existing one). */
   alertEditorRequest: AlertEditorRequest | null;
   replaySlotId: string | null;
@@ -359,12 +380,17 @@ interface AppStore extends PersistedState {
   setSlotYAxisAuto: (slotId: string, auto: boolean) => void;
   dispatchResetYAxis: (slotId: string) => void;
   dispatchScreenshot: (slotId: string) => void;
-  showToast: (text: string, tone?: ToastMessage['tone']) => void;
+  showToast: (text: string, tone?: ToastMessage['tone'], action?: ToastMessage['action']) => void;
 
   addAlert: (draft: AlertDraft) => void;
   updateAlert: (id: string, patch: Partial<AlertDraft>) => void;
   removeAlert: (id: string) => void;
-  clearTriggeredAlerts: () => void;
+  /** Empties 最近触发 and drops finished alerts; 撤销 in the toast puts them back. */
+  clearAlertHistory: () => void;
+  /** Turns a fired or expired alert back on, recreating it if it was deleted. */
+  reenableAlert: (entry: AlertLogEntry) => void;
+  markAlertLogSeen: () => void;
+  focusChartTime: (slotId: string, instrumentId: string, timestamp: number, waitReload: boolean) => void;
   dismissAlertToast: (id: string) => void;
   clearAlertToasts: () => void;
   checkAlerts: () => void;
@@ -450,6 +476,8 @@ let alertToastSeq = 0;
 interface AlertTrigger {
   values: string;
   spark?: AlertSpark;
+  /** Open time of the bar that fired. */
+  barTime?: number;
 }
 
 function announceAlert(
@@ -467,30 +495,50 @@ function announceAlert(
   const notify = alert.notify ?? DEFAULT_ALERT_NOTIFY;
   const cond = alert.condition;
   const id = `alert-toast-${++alertToastSeq}`;
+  const at = Date.now();
+  const timeframe = isBarCondition(cond) ? cond.timeframe : undefined;
+  const entry: AlertLogEntry = {
+    id,
+    alertId: alert.id,
+    instrument: alert.instrument,
+    timeframe,
+    title,
+    values,
+    at,
+    barTime: trigger?.barTime,
+    spark: trigger?.spark,
+    draft: draftOfAlert(alert),
+  };
+  set((s) => ({ alertLog: pruneAlertLog([entry, ...s.alertLog], at, s.settings.alertLogRetentionDays) }));
+  schedulePersist(get);
   if (notify.toast) {
     const item: AlertToastItem = {
       id,
       alertId: alert.id,
       instrument: alert.instrument,
-      timeframe: isBarCondition(cond) ? cond.timeframe : undefined,
+      timeframe,
       title,
       detail,
       values,
-      at: Date.now(),
+      at,
       spark: trigger?.spark,
     };
     set((s) => ({ alertToasts: [item, ...s.alertToasts].slice(0, MAX_ALERT_TOASTS) }));
-    // Quote alerts have no bars at hand: fetch a few for the card's trend picture.
-    if (!trigger && window.tradingAPI) {
-      void window.tradingAPI
-        .getKlines({ instrument: alert.instrument, timeframe: '5m' as Timeframe, limit: 40, fqt: state.settings.defaultFqt })
-        .then((bars) => {
-          if (!bars || bars.length < 2) return;
-          const spark = quoteSpark(alert, bars);
-          set((s) => ({ alertToasts: s.alertToasts.map((t) => (t.id === id ? { ...t, spark } : t)) }));
-        })
-        .catch(() => undefined);
-    }
+  }
+  // Quote alerts have no bars at hand: fetch a few for the trend picture.
+  if (!trigger && window.tradingAPI) {
+    void window.tradingAPI
+      .getKlines({ instrument: alert.instrument, timeframe: '5m' as Timeframe, limit: 40, fqt: state.settings.defaultFqt })
+      .then((bars) => {
+        if (!bars || bars.length < 2) return;
+        const spark = quoteSpark(alert, bars);
+        set((s) => ({
+          alertToasts: s.alertToasts.map((t) => (t.id === id ? { ...t, spark } : t)),
+          alertLog: s.alertLog.map((e) => (e.id === id ? { ...e, spark } : e)),
+        }));
+        schedulePersist(get);
+      })
+      .catch(() => undefined);
   }
   if (notify.sound) playAlertChime();
   if (notify.system && !document.hasFocus()) {
@@ -752,6 +800,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
   toast: null,
   alerts: [],
   alertToasts: [],
+  alertLog: [],
+  alertLogSeenAt: 0,
+  chartFocusCommand: null,
   alertEditorRequest: null,
   replaySlotId: null,
   drawingHistory: {},
@@ -793,7 +844,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
         watchlistOpen: mergedUiState.watchlistOpen,
         scripts: loaded.scripts,
         drawings: loaded.drawings,
-        alerts: normalizeAlerts(loaded.alerts),
+        alerts: pruneFinishedAlerts(normalizeAlerts(loaded.alerts), Date.now(), mergedSettings.alertLogRetentionDays),
+        alertLog: normalizeAlertLog(loaded.alertLog, Date.now(), mergedSettings.alertLogRetentionDays),
+        alertLogSeenAt: loaded.alertLogSeenAt ?? 0,
         settings: mergedSettings,
         activeScriptId: loaded.scripts[0]?.id ?? '',
         closedTabs: [],
@@ -1083,6 +1136,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (patch.watchlistGroups) next.watchlistGroups = patch.watchlistGroups;
     if (patch.settings) next.settings = mergeSettings(patch.settings);
     if (patch.alerts) next.alerts = normalizeAlerts(patch.alerts);
+    if (patch.alertLog) {
+      const days = (next.settings ?? state.settings).alertLogRetentionDays;
+      next.alertLog = normalizeAlertLog(patch.alertLog, Date.now(), days);
+    }
+    if (patch.alertLogSeenAt !== undefined) next.alertLogSeenAt = patch.alertLogSeenAt;
     if (patch.scripts) {
       next.scripts = patch.scripts;
       next.scriptRevision = state.scriptRevision + 1;
@@ -2072,7 +2130,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
               const trigger = built
                 ? describeBarTrigger(r.next, built.frame, closed.length - 1, precision, null)
                 : { values: '' };
-              fired.push({ alert: r.next, trigger, price: closed[closed.length - 1]?.close });
+              const last = closed[closed.length - 1];
+              fired.push({ alert: r.next, trigger: { ...trigger, barTime: last?.timestamp }, price: last?.close });
             }
             continue;
           }
@@ -2089,7 +2148,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
           if (r.next !== a) updates.set(a.id, r.next);
           if (r.fire) {
             const trigger = describeBarTrigger(r.next, built.frame, candles.length - 1, precision, built.output);
-            fired.push({ alert: r.next, trigger, price: candles[candles.length - 1]?.close });
+            const last = candles[candles.length - 1];
+            fired.push({ alert: r.next, trigger: { ...trigger, barTime: last?.timestamp }, price: last?.close });
           }
         }
         if (updates.size === 0) continue;
@@ -2203,10 +2263,48 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   clearAlertToasts: () => set({ alertToasts: [] }),
 
-  clearTriggeredAlerts: () => {
-    set((state) => ({ alerts: state.alerts.filter(isAlertLive) }));
+  reenableAlert: (entry) => {
+    const now = Date.now();
+    const { alerts } = get();
+    const cur = alerts.find((a) => a.id === entry.alertId);
+    if (cur && isAlertLive(cur, now)) return;
+    // An identical alert is already on: turning this one on too would only duplicate it.
+    if (alerts.some((a) => a.id !== entry.alertId && isAlertLive(a, now) && sameAlertTarget(a, entry.draft))) return;
+    const base = cur ? draftOfAlert(cur) : entry.draft;
+    // A passed expiry would finish it again at once.
+    const draft = { ...base, expiresAt: base.expiresAt !== undefined && base.expiresAt > now ? base.expiresAt : undefined };
+    if (cur) get().updateAlert(cur.id, draft);
+    else get().addAlert(draft);
+  },
+
+  clearAlertHistory: () => {
+    const { alerts, alertLog } = get();
+    const finished = alerts.filter((a) => !isAlertLive(a));
+    if (alertLog.length === 0 && finished.length === 0) return;
+    set({ alertLog: [], alerts: alerts.filter((a) => isAlertLive(a)) });
+    schedulePersist(get);
+    get().showToast('已清空最近触发', 'info', {
+      label: '撤销',
+      run: () => {
+        set((s) => ({
+          alertLog: pruneAlertLog([...alertLog, ...s.alertLog], Date.now(), s.settings.alertLogRetentionDays),
+          alerts: [...s.alerts, ...finished.filter((f) => !s.alerts.some((a) => a.id === f.id))],
+          toast: null,
+        }));
+        schedulePersist(get);
+      },
+    });
+  },
+
+  markAlertLogSeen: () => {
+    set({ alertLogSeenAt: Date.now() });
     schedulePersist(get);
   },
+
+  focusChartTime: (slotId, instrumentId, timestamp, waitReload) =>
+    set((state) => ({
+      chartFocusCommand: { seq: (state.chartFocusCommand?.seq ?? 0) + 1, slotId, instrumentId, timestamp, waitReload },
+    })),
 
   setReplaySlotId: (slotId) => set({ replaySlotId: slotId }),
 
@@ -2214,6 +2312,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set((state) => ({
       settings: { ...state.settings, ...patch },
     }));
+    if (patch.alertLogRetentionDays !== undefined) {
+      const days = patch.alertLogRetentionDays;
+      set((state) => ({
+        alertLog: pruneAlertLog(state.alertLog, Date.now(), days),
+        alerts: pruneFinishedAlerts(state.alerts, Date.now(), days),
+      }));
+    }
     const touchesDataSource = (Object.keys(patch) as Array<keyof AppSettings>).some((key) =>
       DATA_SOURCE_SETTING_KEYS.has(key),
     );
@@ -2499,14 +2604,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
         slotId,
       },
     })),
-  showToast: (text, tone = 'info') => {
+  showToast: (text, tone = 'info', action) => {
     const id = ++toastSeq;
-    set({ toast: { id, text, tone } });
-    setTimeout(() => {
-      if (get().toast?.id === id) {
-        set({ toast: null });
-      }
-    }, 2600);
+    set({ toast: { id, text, tone, action } });
+    setTimeout(
+      () => {
+        if (get().toast?.id === id) {
+          set({ toast: null });
+        }
+      },
+      action ? 5000 : 2600,
+    );
   },
 }));
 

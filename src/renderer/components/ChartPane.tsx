@@ -253,6 +253,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   drawingsVisibleRef.current = drawingsVisible;
   const drawingCommand = useAppStore((s) => s.drawingCommand);
   const rangePresetCommand = useAppStore((s) => s.rangePresetCommand);
+  const chartFocusCommand = useAppStore((s) => s.chartFocusCommand);
   const yAxisResetCommand = useAppStore((s) => s.yAxisResetCommand);
   const screenshotCommand = useAppStore((s) => s.screenshotCommand);
   const drawingRestoreCommand = useAppStore((s) => s.drawingRestoreCommand);
@@ -434,6 +435,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const prevReloadNonceRef = useRef(reloadNonce);
   const lastScreenshotSeqRef = useRef(screenshotCommand?.seq ?? 0);
   const lastRangeSeqRef = useRef(rangePresetCommand?.seq ?? 0);
+  const lastFocusSeqRef = useRef(chartFocusCommand?.seq ?? 0);
   const lastYAxisResetSeqRef = useRef(yAxisResetCommand?.seq ?? 0);
   const lastDrawingSeqRef = useRef(drawingCommand?.seq ?? 0);
   const lastRestoreSeqRef = useRef(drawingRestoreCommand?.seq ?? 0);
@@ -1720,6 +1722,38 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     }
     syncYAxisAutoState();
   }, [rangePresetCommand, slot.slotId]);
+
+  // Scroll to a fired alert's bar (最近触发). Switching symbol / timeframe reloads the
+  // bars first, so wait until the loaded data changes and covers that time.
+  useEffect(() => {
+    const cmd = chartFocusCommand;
+    if (!cmd || cmd.slotId !== slot.slotId || cmd.seq === lastFocusSeqRef.current) return;
+    lastFocusSeqRef.current = cmd.seq;
+    const signature = () => {
+      const list = chartRef.current?.getDataList() ?? [];
+      return list.length > 0 ? `${list.length}|${list[0].timestamp}|${list[list.length - 1].timestamp}` : '';
+    };
+    const start = signature();
+    const switching = cmd.waitReload || start === '';
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      const chart = chartRef.current;
+      const list = chart?.getDataList() ?? [];
+      const covered =
+        list.length > 0 && list[0].timestamp <= cmd.timestamp && list[list.length - 1].timestamp >= cmd.timestamp;
+      const loaded = slotRef.current.instrument.id === cmd.instrumentId && (!switching || signature() !== start);
+      if (chart && loaded && covered) {
+        // That puts the bar at the right edge: pull it in a third so what followed shows too.
+        chart.scrollToTimestamp(cmd.timestamp, 0);
+        const width = chart.getSize()?.width ?? 0;
+        if (width > 0) chart.scrollByDistance(-width / 3, 0);
+        window.clearInterval(timer);
+      } else if (++tries > 40) {
+        window.clearInterval(timer);
+      }
+    }, 150);
+    return () => window.clearInterval(timer);
+  }, [chartFocusCommand, slot.slotId]);
 
   // Reset Y-axis auto-fit when triggered from BottomStatusBar
   useEffect(() => {
