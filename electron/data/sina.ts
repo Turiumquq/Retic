@@ -280,7 +280,7 @@ export async function fetchSinaUsKlines(
   const rows = parseSinaJsonpArray(text);
   const dedup = new Map<number, Candle>();
   for (const row of rows) {
-    const c = mins !== null ? parseSinaUsIntradayRow(row) : parseSinaFuturesRow(row);
+    const c = mins !== null ? parseSinaUsIntradayRow(row) : parseSinaUsDailyRow(row);
     if (c) dedup.set(c.timestamp, c);
   }
   let candles = Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
@@ -294,6 +294,52 @@ export async function fetchSinaUsKlines(
   }
   const filtered = endTime ? candles.filter((c) => c.timestamp < endTime) : candles;
   return filtered.slice(-limit);
+}
+
+/** Sina US daily row; `a` is the day's dollar turnover. */
+export function parseSinaUsDailyRow(row: Record<string, unknown>): Candle | null {
+  const candle = parseSinaFuturesRow(row);
+  if (!candle) return null;
+  const turnover = toFiniteNumber(row.a, 0);
+  return turnover > 0 ? { ...candle, turnover } : candle;
+}
+
+/**
+ * Daily dollar turnover of a US stock, keyed by bar timestamp. Sina serves the whole
+ * history in one response (no row limit), so callers should cache it.
+ */
+export async function fetchSinaUsDailyTurnover(sym: string): Promise<Map<number, number>> {
+  const url = `https://stock.finance.sina.com.cn/usstock/api/jsonp_v2.php/var/US_MinKService.getDailyK?symbol=${encodeURIComponent(sym)}`;
+  const res = await fetch(url, { headers: SINA_HEADERS, signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error(`Sina US HTTP ${res.status}`);
+  const byTs = new Map<number, number>();
+  for (const row of parseSinaJsonpArray(await res.text())) {
+    const c = parseSinaUsDailyRow(row);
+    if (c?.turnover) byTs.set(c.timestamp, c.turnover);
+  }
+  return byTs;
+}
+
+/**
+ * A-share minute-bar turnover (CNY) keyed by bar timestamp, for a Tencent-style code
+ * (`sh600519`). Sina stamps bars at their close, like Tencent `mkline`; at most 1023.
+ */
+export async function fetchSinaCnMinuteTurnover(
+  code: string,
+  minutes: number,
+  count: number,
+): Promise<Map<number, number>> {
+  const datalen = Math.max(1, Math.min(count, 1023));
+  const url = `https://quotes.sina.cn/cn/api/jsonp_v2.php/var/CN_MarketDataService.getKLineData?symbol=${encodeURIComponent(code)}&scale=${minutes}&ma=no&datalen=${datalen}`;
+  const res = await fetch(url, { headers: SINA_HEADERS, signal: AbortSignal.timeout(6000) });
+  if (!res.ok) throw new Error(`Sina CN HTTP ${res.status}`);
+  const byTs = new Map<number, number>();
+  for (const row of parseSinaJsonpArray(await res.text())) {
+    const timestamp = parseEastmoneyTimestamp(String(row.day ?? ''));
+    const amount = toFiniteNumber(row.amount, 0);
+    if (Number.isFinite(timestamp) && amount > 0) byTs.set(timestamp, amount);
+  }
+  return byTs;
 }
 
 export async function fetchSinaForexKlines(
@@ -598,9 +644,18 @@ export async function fetchSinaQuotes(
   instruments: Instrument[],
 ): Promise<Record<string, Quote>> {
   const codeToInst = new Map<string, Instrument>();
+  const codeToAliases = new Map<string, Instrument[]>();
   for (const inst of instruments) {
     const code = instrumentToSinaQuoteCode(inst);
-    if (code) codeToInst.set(code, inst);
+    if (!code) continue;
+    const primary = codeToInst.get(code);
+    if (!primary) {
+      codeToInst.set(code, inst);
+    } else if (primary.id !== inst.id) {
+      const list = codeToAliases.get(code) ?? [];
+      list.push(inst);
+      codeToAliases.set(code, list);
+    }
   }
   if (codeToInst.size === 0) return {};
 
@@ -609,7 +664,16 @@ export async function fetchSinaQuotes(
   const res = await fetch(url, { headers: SINA_HEADERS, signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw new Error(`Sina quote HTTP ${res.status}`);
   const text = new TextDecoder('gbk').decode(await res.arrayBuffer());
-  return parseSinaQuotePayload(text, codeToInst);
+  const quotes = parseSinaQuotePayload(text, codeToInst);
+  for (const [code, aliases] of codeToAliases.entries()) {
+    const primary = codeToInst.get(code);
+    const baseQuote = primary ? quotes[primary.id] : undefined;
+    if (!baseQuote) continue;
+    for (const alias of aliases) {
+      quotes[alias.id] = { ...baseQuote, id: alias.id, symbol: alias.symbol, name: alias.name };
+    }
+  }
+  return quotes;
 }
 
 export function parseSinaOrderBookPayload(

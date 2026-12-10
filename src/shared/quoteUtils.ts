@@ -134,8 +134,9 @@ export function reconcileUsRegularMt5Quote(
   mt5Quote: Quote,
   officialRef: Quote | undefined,
 ): Quote {
+  // MT5 volume for a US stock CFD is tick volume, not shares: only the official one shows.
   if (!officialRef || !(officialRef.prevClose > 0)) {
-    return { ...mt5Quote, extendedQuote: undefined };
+    return { ...mt5Quote, volume: undefined, extendedQuote: undefined };
   }
   const price = mt5Quote.price > 0 ? mt5Quote.price : officialRef.price;
   const prevClose = officialRef.prevClose;
@@ -152,9 +153,7 @@ export function reconcileUsRegularMt5Quote(
       ? Math.min(officialRef.low, price)
       : price;
   const volume =
-    officialRef.volume !== undefined && officialRef.volume > 0
-      ? officialRef.volume
-      : mt5Quote.volume;
+    officialRef.volume !== undefined && officialRef.volume > 0 ? officialRef.volume : undefined;
 
   return {
     ...mt5Quote,

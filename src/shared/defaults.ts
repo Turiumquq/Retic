@@ -47,8 +47,8 @@ export const TIMEFRAMES: Array<{ value: Timeframe; label: string }> = [
   { value: '1M', label: '1M' },
 ];
 
-// Inter is bundled with the app (Latin + digits); Chinese glyphs fall back to
-// MiSans / HarmonyOS Sans if installed, else the always-present 微软雅黑 UI.
+// Inter (Latin + digits) and MiSans 400/500/600 (Chinese) are bundled with the
+// app; later entries only matter if a user picks another font in ThemeLab.
 // Prices use the same sans with tabular figures instead of a monospace font.
 const CJK_FALLBACK = "'MiSans', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', 'PingFang SC', sans-serif";
 export const APP_FONT_STACK = {
@@ -66,7 +66,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showGridVertical: true,
   gridLineStyle: 'solid',
   showLastPriceLine: true,
-  showHighLowMark: true,
   showBarCountdown: true,
   showWatermark: true,
   showHoverCard: false,
@@ -87,7 +86,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   eventSplits: true,
   eventNextEarnings: true,
   timezone: 'Asia/Shanghai',
-  drawingColor: '#e0a629',
+  drawingColor: '#2962ff',
   drawingLineWidth: 1.5,
   cryptoProvider: 'binance',
   cryptoChangeBasis: 'utc0',
@@ -100,6 +99,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   futuPort: 33333,
   futuWsKey: '',
   futuUseSsl: false,
+  futuAutoLaunchOpenD: false,
+  futuOpenDPath: '',
   mt5Enabled: false,
   mt5GatewayUrl: 'http://127.0.0.1:18765',
   mt5AutoStart: true,

@@ -159,6 +159,9 @@ const api: TradingAPI = {
   launchMt5Terminal: (customPath?: string) =>
     ipcRenderer.invoke('mt5:launch-terminal', customPath),
   pickMt5TerminalPath: () => ipcRenderer.invoke('mt5:pick-terminal-path'),
+  launchFutuOpenD: (customPath?: string) =>
+    ipcRenderer.invoke('futu:launch-opend', customPath),
+  pickFutuOpenDPath: () => ipcRenderer.invoke('futu:pick-opend-path'),
   importLocalCsv: () => ipcRenderer.invoke('local:import-csv'),
   exportScriptsJson: (scripts: CustomScript[]) =>
     ipcRenderer.invoke('scripts:export-json', scripts),

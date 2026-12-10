@@ -512,9 +512,7 @@ function inspectChartCanvas(
     makeChartItem('gridColor', 'chart', '网格线', '线条'),
     makeChartItem('upColor', 'chart', '阳线实体', 'K线'),
     makeChartItem('downColor', 'chart', '阴线实体', 'K线'),
-    makeChartItem('highColor', 'chart', '最高价标注', '文字'),
     makeChartItem('crosshairLineColor', 'axes', '十字线颜色', '线条'),
-    makeFontItem('highLowFont'),
   );
 
   return {

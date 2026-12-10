@@ -247,7 +247,6 @@ export interface AppSettings {
   showGridVertical: boolean;
   gridLineStyle: 'solid' | 'dashed';
   showLastPriceLine: boolean;
-  showHighLowMark: boolean;
   /** Time left in the current bar, under the last-price tag on the price axis. */
   showBarCountdown?: boolean;
   showWatermark: boolean;
@@ -288,6 +287,8 @@ export interface AppSettings {
   futuPort: number;
   futuWsKey: string;
   futuUseSsl: boolean;
+  futuAutoLaunchOpenD: boolean;
+  futuOpenDPath: string;
   mt5Enabled: boolean;
   mt5GatewayUrl: string;
   mt5AutoStart: boolean;
@@ -507,9 +508,10 @@ export interface KlineRequestParams {
 export interface StockLogo {
   /** PNG as a data: URL (served from the local logo cache). */
   dataUrl: string;
-  /** 'color' = full-colour logo; 'mono' = white glyph meant for a dark disc;
-   * 'coin' = round coin logo that already fills its own disc. */
-  variant: 'color' | 'mono' | 'coin';
+  /** 'color' = standalone logo on neutral grey disc; 'dark' = light-on-transparent
+   * logo needing a dark disc; 'mono' = white glyph meant for a dark disc;
+   * 'coin' = round emblem or full-bleed card drawn edge to edge. */
+  variant: 'color' | 'dark' | 'mono' | 'coin';
 }
 
 export interface DataSourceHealth {
@@ -640,6 +642,8 @@ export interface TradingAPI {
   getStockLogo: (symbol: string, market?: MarketCategory) => Promise<StockLogo | null>;
   launchMt5Terminal: (customPath?: string) => Promise<Mt5LaunchResult>;
   pickMt5TerminalPath: () => Promise<string | null>;
+  launchFutuOpenD: (customPath?: string) => Promise<Mt5LaunchResult>;
+  pickFutuOpenDPath: () => Promise<string | null>;
   importLocalCsv: () => Promise<{ instrument: Instrument; count: number } | null>;
   exportScriptsJson: (scripts: CustomScript[]) => Promise<boolean>;
   importScriptsJson: () => Promise<CustomScript[] | null>;

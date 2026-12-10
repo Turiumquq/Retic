@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -18,7 +17,8 @@ import type {
 import { DEFAULT_SETTINGS } from '../../shared/defaults.js';
 import { useShallow } from 'zustand/react/shallow';
 import { type SettingsTab, useAppStore } from '../store/useAppStore.js';
-import { useBackdropDismiss } from '../utils/useDismiss.js';
+import { useBackdropDismiss, useModalEscape } from '../utils/useDismiss.js';
+import { CheckBox } from './CheckBox.js';
 import { ColorPickerButton } from './ColorPickerButton.js';
 import { SelectBox } from './SelectBox.js';
 import { getMarketUpDownColors } from '../engine/klineAdapter.js';
@@ -114,27 +114,6 @@ const CANDLE_PARTS: ReadonlyArray<{
   { label: '边框', show: 'candleShowBorder', up: 'upBorderColor', down: 'downBorderColor' },
   { label: '影线', show: 'candleShowWick', up: 'upWickColor', down: 'downWickColor' },
 ];
-const HIGH_LOW_KEYS: SettingsChartColorKey[] = ['highColor', 'lowColor'];
-
-/** An on/off option: square checkbox before the name, the whole name is clickable. */
-const CheckBox: React.FC<{
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  children: React.ReactNode;
-}> = ({ checked, onChange, children }) => (
-  <button
-    type="button"
-    role="checkbox"
-    aria-checked={checked}
-    className="set-check"
-    onClick={() => onChange(!checked)}
-  >
-    <span className="set-check-box">
-      <Check size={12} strokeWidth={3.2} />
-    </span>
-    {children}
-  </button>
-);
 
 const CheckRow: React.FC<{
   label: string;
@@ -334,8 +313,11 @@ export const SettingsModal: React.FC = () => {
   const [health, setHealth] = useState<DataSourceHealth[]>([]);
   const [checking, setChecking] = useState(false);
   const [launchingMt5, setLaunchingMt5] = useState(false);
+  const [launchingOpenD, setLaunchingOpenD] = useState(false);
   const [csvMsg, setCsvMsg] = useState<string | null>(null);
   const [resetArmed, setResetArmed] = useState(false);
+  // While 确认重置 is showing, Esc backs out of it first; the app-wide Esc closes the window.
+  useModalEscape(resetArmed, () => setResetArmed(false));
   const [futuPortDraft, setFutuPortDraft] = useState(String(settings.futuPort));
   const customEndpointCount = (['binanceRestUrl', 'binanceWsUrl', 'gateRestUrl'] as const).filter(
     (k) => settings[k] !== DEFAULT_SETTINGS[k],
@@ -434,6 +416,34 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
+  const handleLaunchOpenD = async () => {
+    setLaunchingOpenD(true);
+    try {
+      const res = await window.tradingAPI.launchFutuOpenD(settings.futuOpenDPath);
+      if (res.ok) {
+        if (!settings.futuOpenDPath && res.path) {
+          updateSettings({ futuOpenDPath: res.path });
+        }
+        if (res.alreadyRunning) {
+          showToast(res.detail, 'info');
+        }
+      } else {
+        showToast(res.detail, 'error');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '启动富途 OpenD 失败', 'error');
+    } finally {
+      setLaunchingOpenD(false);
+    }
+  };
+
+  const handlePickOpenDPath = async () => {
+    const picked = await window.tradingAPI.pickFutuOpenDPath();
+    if (picked) {
+      updateSettings({ futuOpenDPath: picked });
+    }
+  };
+
   const handleImportCsv = async () => {
     setCsvMsg(null);
     try {
@@ -488,24 +498,29 @@ export const SettingsModal: React.FC = () => {
     <div className="modal-backdrop" {...backdropDismiss(() => setSettingsOpen(false))}>
       <div
         className="modal-card settings-card"
-        style={{ width: 700, maxWidth: '94vw', height: 640, maxHeight: '92vh' }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
+        style={{ width: 700, maxWidth: '94vw', height: 640 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <span>设置</span>
-          <button className="tb-btn" aria-label="关闭" onClick={() => setSettingsOpen(false)}>
+          <span id="settings-modal-title">设置</span>
+          <button type="button" className="tb-btn" aria-label="关闭" onClick={() => setSettingsOpen(false)}>
             <X size={16} />
           </button>
         </div>
 
         <div className="settings-shell">
-          <nav className="settings-nav">
+          <nav className="settings-nav" role="tablist" aria-orientation="vertical">
             {NAV_TABS.map((item) => {
               const Icon = item.icon;
               return (
                 <button
                   key={item.key}
                   type="button"
+                  role="tab"
+                  aria-selected={settingsTab === item.key}
                   className={`settings-nav-btn ${settingsTab === item.key ? 'active' : ''}`}
                   onClick={() => setSettingsTab(item.key)}
                 >
@@ -775,36 +790,6 @@ export const SettingsModal: React.FC = () => {
                         onChange={(showBarCountdown) => updateSettings({ showBarCountdown })}
                       />
                     </>
-                  )}
-                  <CheckRow
-                    label="图内高低点标注"
-                    checked={settings.showHighLowMark}
-                    onChange={(showHighLowMark) => updateSettings({ showHighLowMark })}
-                  />
-                  {settings.showHighLowMark && (
-                    <SettingRow nested label="高低点标注颜色">
-                      <div className="set-color-field">
-                        <ColorSwatch
-                          caption="最高"
-                          label="最高价标注"
-                          value={chartColors.highColor}
-                          modified={chartColors.modified.highColor}
-                          onChange={(v) => setColor('highColor', v)}
-                        />
-                        <ColorSwatch
-                          caption="最低"
-                          label="最低价标注"
-                          value={chartColors.lowColor}
-                          modified={chartColors.modified.lowColor}
-                          onChange={(v) => setColor('lowColor', v)}
-                        />
-                        <ColorResetButton
-                          visible={anyModified(HIGH_LOW_KEYS)}
-                          label="高低点标注颜色"
-                          onClick={() => resetColors(HIGH_LOW_KEYS)}
-                        />
-                      </div>
-                    </SettingRow>
                   )}
                   <CheckRow
                     label="公司事件"
@@ -1123,6 +1108,38 @@ export const SettingsModal: React.FC = () => {
                         checked={settings.futuUseSsl}
                         onChange={(futuUseSsl) => updateSettings({ futuUseSsl })}
                       />
+                      <CheckRow
+                        nested
+                        label="随终端自动打开 OpenD"
+                        checked={settings.futuAutoLaunchOpenD}
+                        onChange={(futuAutoLaunchOpenD) => updateSettings({ futuAutoLaunchOpenD })}
+                      />
+                      <SettingRow nested label="OpenD 程序">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%' }}>
+                          <input
+                            value={settings.futuOpenDPath}
+                            onChange={(e) => updateSettings({ futuOpenDPath: e.target.value })}
+                            placeholder="留空自动检测 Futu_OpenD.exe"
+                            className="mono"
+                            style={{ ...inputStyle, flex: 1, minWidth: 0 }}
+                          />
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            onClick={() => void handlePickOpenDPath()}
+                          >
+                            <span>选择</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            onClick={() => void handleLaunchOpenD()}
+                            disabled={launchingOpenD}
+                          >
+                            <span>{launchingOpenD ? '启动中' : '打开'}</span>
+                          </button>
+                        </div>
+                      </SettingRow>
                     </>
                   )}
                 </SettingsSection>

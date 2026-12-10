@@ -32,7 +32,8 @@ let emActive = 0;
 const emWaitQueue: Array<() => void> = [];
 
 const EM_CIRCUIT_THRESHOLD = 2;
-const EM_CIRCUIT_COOLDOWN_MS = 60_000;
+const EM_CIRCUIT_BACKOFF_MS = [60_000, 180_000, 300_000, 600_000];
+const EM_HALF_OPEN_TIMEOUT_MS = 3_000;
 const EM_PUSH_HOST_RE = /https?:\/\/[^/]*(push2his|push2)\.eastmoney\.com\b/i;
 
 /**
@@ -41,10 +42,18 @@ const EM_PUSH_HOST_RE = /https?:\/\/[^/]*(push2his|push2)\.eastmoney\.com\b/i;
  * quotes (and vice versa).
  */
 export type EmCircuitKey = 'push2' | 'push2his';
-const emCircuits: Record<EmCircuitKey, { failures: number; openUntil: number }> = {
-  push2: { failures: 0, openUntil: 0 },
-  push2his: { failures: 0, openUntil: 0 },
+const emCircuits: Record<
+  EmCircuitKey,
+  { failures: number; trips: number; openUntil: number; probing: boolean }
+> = {
+  push2: { failures: 0, trips: 0, openUntil: 0, probing: false },
+  push2his: { failures: 0, trips: 0, openUntil: 0, probing: false },
 };
+
+export function resetEastmoneyCircuitsForTest(): void {
+  emCircuits.push2 = { failures: 0, trips: 0, openUntil: 0, probing: false };
+  emCircuits.push2his = { failures: 0, trips: 0, openUntil: 0, probing: false };
+}
 
 export function emCircuitKeyForUrl(url: string): EmCircuitKey | null {
   const m = EM_PUSH_HOST_RE.exec(url);
@@ -53,7 +62,8 @@ export function emCircuitKeyForUrl(url: string): EmCircuitKey | null {
 }
 
 export function isEastmoneyPushInCooldown(key: EmCircuitKey = 'push2'): boolean {
-  return Date.now() < emCircuits[key].openUntil;
+  const circuit = emCircuits[key];
+  return circuit.probing || Date.now() < circuit.openUntil;
 }
 
 export function getEastmoneyPushCooldownRemainingMs(key: EmCircuitKey = 'push2'): number {
@@ -76,45 +86,66 @@ export async function runWithEmLimit<T>(task: () => Promise<T>): Promise<T> {
 
 export async function fetchEmJsonWithRetry<T>(url: string, timeoutMs = 6000): Promise<T> {
   const circuitKey = emCircuitKeyForUrl(url);
-  if (circuitKey && isEastmoneyPushInCooldown(circuitKey)) {
+  const circuit = circuitKey ? emCircuits[circuitKey] : null;
+  if (circuit && (circuit.probing || Date.now() < circuit.openUntil)) {
     throw new Error(`Eastmoney ${circuitKey} cooldown active`);
   }
 
-  const backoff = [200];
-  let lastError: unknown;
-  for (let attempt = 0; attempt <= backoff.length; attempt++) {
-    try {
-      const result = await runWithEmLimit(async () => {
-        const res = await fetch(url, {
-          headers: EM_HEADERS,
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        if (!res.ok) {
-          throw new Error(`Eastmoney HTTP ${res.status}`);
-        }
-        return (await res.json()) as T;
-      });
-      if (circuitKey) {
-        emCircuits[circuitKey].failures = 0;
-        emCircuits[circuitKey].openUntil = 0;
-      }
-      return result;
-    } catch (err) {
-      lastError = err;
-      if (attempt < backoff.length) {
-        await new Promise((r) => setTimeout(r, backoff[attempt]));
-      }
-    }
+  // Once a host family has already tripped, re-probe with a single short attempt
+  // and gate concurrent callers so overseas outages don't cause periodic 6–12s stalls.
+  const isHalfOpenProbe = Boolean(circuit && circuit.trips > 0);
+  if (circuit && isHalfOpenProbe) {
+    circuit.probing = true;
   }
 
-  if (circuitKey) {
-    const circuit = emCircuits[circuitKey];
-    circuit.failures += 1;
-    if (circuit.failures >= EM_CIRCUIT_THRESHOLD) {
-      circuit.openUntil = Date.now() + EM_CIRCUIT_COOLDOWN_MS;
+  const backoff = isHalfOpenProbe ? [] : [200];
+  const effectiveTimeout = isHalfOpenProbe ? Math.min(timeoutMs, EM_HALF_OPEN_TIMEOUT_MS) : timeoutMs;
+  let lastError: unknown;
+  try {
+    for (let attempt = 0; attempt <= backoff.length; attempt++) {
+      try {
+        const result = await runWithEmLimit(async () => {
+          const res = await fetch(url, {
+            headers: EM_HEADERS,
+            signal: AbortSignal.timeout(effectiveTimeout),
+          });
+          if (!res.ok) {
+            throw new Error(`Eastmoney HTTP ${res.status}`);
+          }
+          return (await res.json()) as T;
+        });
+        if (circuit) {
+          circuit.failures = 0;
+          circuit.trips = 0;
+          circuit.openUntil = 0;
+        }
+        return result;
+      } catch (err) {
+        lastError = err;
+        const isTimeout =
+          err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+        if (isTimeout) break;
+        if (attempt < backoff.length) {
+          await new Promise((r) => setTimeout(r, backoff[attempt]));
+        }
+      }
+    }
+
+    if (circuit) {
+      circuit.failures += 1;
+      if (isHalfOpenProbe || circuit.failures >= EM_CIRCUIT_THRESHOLD) {
+        const cooldownMs =
+          EM_CIRCUIT_BACKOFF_MS[Math.min(circuit.trips, EM_CIRCUIT_BACKOFF_MS.length - 1)];
+        circuit.trips += 1;
+        circuit.openUntil = Date.now() + cooldownMs;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  } finally {
+    if (circuit && isHalfOpenProbe) {
+      circuit.probing = false;
     }
   }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 export function toFiniteNumber(value: unknown, fallback = 0): number {
@@ -447,7 +478,7 @@ export async function fetchEastmoneyKlines(
 
   const json = await fetchEmJsonWithRetry<{
     data?: { klines?: string[] } | null;
-  }>(url, 10000);
+  }>(url, 4500);
   const rawLines = json?.data?.klines;
   if (!Array.isArray(rawLines) || rawLines.length === 0) return [];
 
@@ -514,7 +545,7 @@ export async function fetchEastmoneyQuotes(secids: string[]): Promise<Record<str
 
   const json = await fetchEmJsonWithRetry<{
     data?: { diff?: Array<Record<string, unknown>> } | null;
-  }>(url, 8000);
+  }>(url, 4000);
   const rows = json?.data?.diff;
   if (!Array.isArray(rows)) return {};
 

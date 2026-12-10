@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { MarketDataManager } from '../electron/data/index.js';
+import { hasIntradayBarEnded, isBarStillActiveForSse, MarketDataManager } from '../electron/data/index.js';
 import { DEFAULT_SETTINGS } from '../src/shared/defaults.js';
 import type { Candle, Instrument } from '../src/shared/types.js';
 import type { LocalStore } from '../electron/store.js';
@@ -129,5 +129,50 @@ describe('live kline sync', () => {
     internals.pinKlineSource(NBIS, '5m', 'tencent');
     assert.deepEqual(resets, ['chart-3'], 'only the 5m chart reloads');
     assert.equal(internals.klineCache.size, 0, 'bars cached from the old provider are dropped');
+  });
+
+  it('allows SSE updates while the held bar is still within its period, and blocks once rolled over', () => {
+    const dayOpen = Date.parse('2026-12-09T00:00:00+08:00');
+    assert.equal(isBarStillActiveForSse(dayOpen, '1d', Date.parse('2026-12-09T10:02:00+08:00')), true);
+    assert.equal(isBarStillActiveForSse(dayOpen, '1d', Date.parse('2026-12-10T09:30:00+08:00')), false);
+
+    const bar5m = Date.parse('2026-12-09T10:00:00+08:00');
+    assert.equal(isBarStillActiveForSse(bar5m, '5m', Date.parse('2026-12-09T10:03:30+08:00')), true);
+    assert.equal(isBarStillActiveForSse(bar5m, '5m', Date.parse('2026-12-09T10:06:00+08:00')), false);
+  });
+
+  it('treats an intraday bar as ended once its period is over, never a daily one', () => {
+    const bar5m = Date.parse('2026-12-09T10:00:00+08:00');
+    assert.equal(hasIntradayBarEnded(bar5m, '5m', Date.parse('2026-12-09T10:04:59+08:00')), false);
+    assert.equal(hasIntradayBarEnded(bar5m, '5m', Date.parse('2026-12-09T10:05:01+08:00')), false, 'within slack');
+    assert.equal(hasIntradayBarEnded(bar5m, '5m', Date.parse('2026-12-09T10:05:03+08:00')), true);
+    const dayOpen = Date.parse('2026-12-09T00:00:00+08:00');
+    assert.equal(hasIntradayBarEnded(dayOpen, '1d', Date.parse('2026-12-11T00:00:00+08:00')), false);
+  });
+
+  it('polls right after the held bar ends instead of waiting for the next regular poll', async () => {
+    const span = 5 * MIN;
+    const open = Date.now() - span + 200; // ends in 200 ms
+    const held: Candle = { timestamp: open, open: 1, high: 1, low: 1, close: 1, volume: 1 };
+    const next: Candle = { ...held, timestamp: open + span, close: 2 };
+    let latest = held;
+    internals.fetchKlinesResolved = async () => [latest];
+    let polls = 0;
+    internals.fetchLatestCandleForSubscription = async () => {
+      polls += 1;
+      return latest;
+    };
+    const emitted: number[] = [];
+    const stop = internals.startFallbackKlineSubscription(
+      NBIS, '5m', undefined, (c) => emitted.push(c.timestamp), undefined, 'sub-5',
+    );
+    await flush();
+    assert.deepEqual(emitted, [open]);
+    latest = next;
+    internals.fetchKlinesResolved = async () => [held, next];
+    await new Promise((resolve) => setTimeout(resolve, 2200));
+    assert.ok(polls >= 1, 'boundary poll ran');
+    assert.deepEqual(emitted, [open, open + span]);
+    stop();
   });
 });

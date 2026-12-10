@@ -15,6 +15,11 @@ import type {
 import { classifyUsSession } from '../../src/shared/sessionUtils.js';
 import { parseEastmoneyTimestamp, toFiniteNumber } from './eastmoney.js';
 import { parseUsEasternTimestamp } from './sina.js';
+import {
+  formatFutuUsTime,
+  FUTU_US_INTRADAY_MINUTES,
+  futuUsBarOpenMs,
+} from './futuIntraday.js';
 
 export interface FutuConfig {
   enabled: boolean;
@@ -48,18 +53,6 @@ const KL_TYPE_MAP: Partial<Record<Timeframe, number>> = {
   '1M': 4,
 };
 
-const SUB_TYPE_MAP: Partial<Record<Timeframe, number>> = {
-  '1m': 11,
-  '5m': 7,
-  '15m': 8,
-  '30m': 9,
-  '1h': 10,
-  '4h': 21,
-  '1d': 6,
-  '1w': 12,
-  '1M': 13,
-};
-
 const FUTU_CMD_UPDATE_KL = 3007;
 const FUTU_CMD_UPDATE_TICKER = 3011;
 const FUTU_CMD_UPDATE_ORDERBOOK = 3013;
@@ -67,6 +60,17 @@ const FUTU_SUB_ORDERBOOK = 2;
 const FUTU_SUB_TICKER = 4;
 const FUTU_CONNECT_TIMEOUT_MS = 3000;
 const FUTU_FAIL_COOLDOWN_MS = 30_000;
+const FUTU_SUB_KL_1M = 11;
+/** Qot_Common.Session_ALL: pre, regular, post and overnight. */
+const FUTU_SESSION_ALL = 3;
+/** OpenD refuses to unsubscribe within a minute of subscribing. */
+const FUTU_MIN_SUB_MS = 61_000;
+/** Keep an unused subscription this long so switching back reuses it. */
+const FUTU_UNSUB_GRACE_MS = 60_000;
+/** History requests: 60 first pages per 30 s; stay a little under. */
+const FUTU_HISTORY_WINDOW_MS = 30_000;
+const FUTU_HISTORY_MAX_PER_WINDOW = 55;
+const FUTU_HISTORY_PAGE = 1000;
 
 export function instrumentToFutuSecurity(instrument: Instrument): FutuSecurity | null {
   if (
@@ -92,11 +96,8 @@ export function instrumentToFutuSecurity(instrument: Instrument): FutuSecurity |
   }
   if (mkt === '100') {
     const upper = sym.toUpperCase();
+    // OpenAPI has no US index quotes, so only the Hang Seng maps here.
     if (upper === 'HSI') return { market: FUTU_MARKET.HK, code: '800000' };
-    if (upper === 'NDX') return { market: FUTU_MARKET.US, code: '.NDX' };
-    if (upper === 'IXIC') return { market: FUTU_MARKET.US, code: '.IXIC' };
-    if (upper === 'SPX') return { market: FUTU_MARKET.US, code: '.SPX' };
-    if (upper === 'DJIA') return { market: FUTU_MARKET.US, code: '.DJI' };
     return null;
   }
   if (mkt === '116' || instrument.market === 'HK') {
@@ -111,68 +112,6 @@ export function instrumentToFutuSecurity(instrument: Instrument): FutuSecurity |
 
 export function timeframeToFutuKLType(tf: Timeframe): number {
   return KL_TYPE_MAP[tf] ?? 2;
-}
-
-export function timeframeToFutuSubType(tf: Timeframe): number {
-  return SUB_TYPE_MAP[tf] ?? 6;
-}
-
-function formatCstDateString(ms: number): string {
-  const cst = new Date(ms + 8 * 60 * 60 * 1000);
-  const y = cst.getUTCFullYear();
-  const m = String(cst.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(cst.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-export function computeFutuHistoryDateRange(
-  tf: Timeframe,
-  limit: number,
-  endTime?: number,
-): { beginTime: string; endTime: string } {
-  const safeLimit = Math.max(1, limit);
-  const endMs = endTime && Number.isFinite(endTime) ? endTime : Date.now() + 24 * 60 * 60 * 1000;
-
-  let lookbackDays: number;
-  switch (tf) {
-    case '1m':
-      lookbackDays = Math.max(5, Math.ceil(safeLimit / 180) + 4);
-      break;
-    case '5m':
-      lookbackDays = Math.max(18, Math.ceil(safeLimit / 36) + 7);
-      break;
-    case '15m':
-      lookbackDays = Math.max(45, Math.ceil(safeLimit / 12) + 12);
-      break;
-    case '30m':
-      lookbackDays = Math.max(90, Math.ceil(safeLimit / 6) + 15);
-      break;
-    case '1h':
-      lookbackDays = Math.max(180, Math.ceil(safeLimit / 3) + 20);
-      break;
-    case '4h':
-      lookbackDays = Math.max(400, safeLimit * 2);
-      break;
-    case '1d':
-      lookbackDays = Math.max(60, Math.ceil(safeLimit * 1.7) + 15);
-      break;
-    case '1w':
-      lookbackDays = Math.max(180, safeLimit * 8 + 30);
-      break;
-    case '1M':
-      lookbackDays = Math.max(365, safeLimit * 35 + 60);
-      break;
-    default:
-      lookbackDays = Math.max(60, Math.ceil(safeLimit * 1.7) + 15);
-  }
-
-  const cappedDays = Math.min(lookbackDays, 365 * 20);
-  const beginMs = endMs - cappedDays * 24 * 60 * 60 * 1000;
-
-  return {
-    beginTime: formatCstDateString(beginMs),
-    endTime: formatCstDateString(endMs),
-  };
 }
 
 function fromProtobufNumber(val: unknown): number {
@@ -326,13 +265,21 @@ export function parseFutuSnapshot(
   };
 }
 
-interface KlPushListener {
-  subId: string;
+interface MinuteBarListener {
   security: FutuSecurity;
-  klType: number;
-  subType: number;
   rehabType: number;
-  onCandle: (candle: Candle) => void;
+  /** Receives open-stamped 1m bars. */
+  onBar: (bar: Candle) => void;
+}
+
+interface SubEntry {
+  security: FutuSecurity;
+  subType: number;
+  extra: Record<string, unknown>;
+  rehab: Set<number>;
+  users: number;
+  subscribedAt: number;
+  unsubTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface OrderBookPushListener {
@@ -372,6 +319,11 @@ function parseFutuOrderBookSide(
   return out;
 }
 
+/** Deep books report a level count that changes every push, so they get a fixed label. */
+export function futuDepthLabel(levels: number): string {
+  return levels > 10 ? '富途 · 深度' : `富途 · ${levels}档`;
+}
+
 export function parseFutuOrderBook(
   s2c: Record<string, unknown>,
   inst: Instrument,
@@ -384,7 +336,7 @@ export function parseFutuOrderBook(
   return {
     instrumentId: inst.id,
     source: 'futu',
-    sourceLabel: `富途 · ${maxLen}档`,
+    sourceLabel: futuDepthLabel(maxLen),
     transport: 'ws',
     depthKind: maxLen > 1 ? 'l2' : 'bbo',
     unitLabel: '股',
@@ -447,7 +399,9 @@ export class FutuOpenDClient {
   private loggedIn = false;
   private connectingPromise: Promise<ftWebsocket> | null = null;
   private failCooldownUntil = 0;
-  private readonly listeners = new Map<string, KlPushListener>();
+  private readonly minuteListeners = new Map<string, MinuteBarListener>();
+  private readonly subs = new Map<string, SubEntry>();
+  private historyRequestTimes: number[] = [];
   private readonly orderBookListeners = new Map<string, OrderBookPushListener>();
 
   constructor(initialConfig: FutuConfig) {
@@ -488,7 +442,11 @@ export class FutuOpenDClient {
   }
 
   dispose(): void {
-    this.listeners.clear();
+    this.minuteListeners.clear();
+    for (const entry of this.subs.values()) {
+      if (entry.unsubTimer) clearTimeout(entry.unsubTimer);
+    }
+    this.subs.clear();
     this.orderBookListeners.clear();
     this.disconnect();
   }
@@ -529,24 +487,23 @@ export class FutuOpenDClient {
         if (!security) return;
 
         if (cmd === FUTU_CMD_UPDATE_KL) {
-          const klType = Number(s2c?.klType);
+          if (Number(s2c?.klType) !== 1) return;
           const rehabType = Number(s2c?.rehabType);
           const klList = Array.isArray(s2c?.klList)
             ? (s2c.klList as Array<Record<string, unknown>>)
             : [];
           if (klList.length === 0) return;
-
-          for (const listener of this.listeners.values()) {
+          for (const listener of this.minuteListeners.values()) {
             if (
-              listener.security.market === security.market &&
-              listener.security.code === security.code &&
-              listener.klType === klType &&
-              listener.rehabType === rehabType
+              listener.security.market !== security.market ||
+              listener.security.code !== security.code ||
+              listener.rehabType !== rehabType
             ) {
-              for (const kl of klList) {
-                const candle = parseFutuKLine(kl, listener.security.market);
-                if (candle) listener.onCandle(candle);
-              }
+              continue;
+            }
+            for (const kl of klList) {
+              const bar = parseFutuKLine(kl, listener.security.market);
+              if (bar) listener.onBar({ ...bar, timestamp: futuUsBarOpenMs(bar.timestamp, '1m') });
             }
           }
           return;
@@ -593,7 +550,7 @@ export class FutuOpenDClient {
                 listener.onSnapshot({
                   instrumentId: listener.instrument.id,
                   source: 'futu',
-                  sourceLabel: `富途 · ${maxLen}档`,
+                  sourceLabel: futuDepthLabel(maxLen),
                   transport: 'ws',
                   depthKind: maxLen > 1 ? 'l2' : 'bbo',
                   unitLabel: '股',
@@ -632,6 +589,8 @@ export class FutuOpenDClient {
             clearTimeout(timer);
             this.loggedIn = true;
             this.failCooldownUntil = 0;
+            // A new connection starts without subscriptions; restore the ones in use.
+            void this.restoreSubscriptions(wsClient);
             if (wsClient.websock) {
               wsClient.websock.onclose = () => {
                 this.loggedIn = false;
@@ -675,48 +634,218 @@ export class FutuOpenDClient {
     }
   }
 
-  async getKlines(
+  /** Waits for a slot under OpenD's history request limit (first pages only). */
+  private async takeHistorySlot(): Promise<void> {
+    for (;;) {
+      const now = Date.now();
+      this.historyRequestTimes = this.historyRequestTimes.filter(
+        (t) => now - t < FUTU_HISTORY_WINDOW_MS,
+      );
+      if (this.historyRequestTimes.length < FUTU_HISTORY_MAX_PER_WINDOW) {
+        this.historyRequestTimes.push(now);
+        return;
+      }
+      const wait = this.historyRequestTimes[0] + FUTU_HISTORY_WINDOW_MS - now + 50;
+      await new Promise((r) => setTimeout(r, Math.max(50, wait)));
+    }
+  }
+
+  /** One history range, all pages, as Futu returns it (close-stamped). */
+  private async fetchHistoryRange(
+    client: ftWebsocket,
+    security: FutuSecurity,
+    klType: number,
+    rehabType: number,
+    beginMs: number,
+    endMs: number,
+  ): Promise<Candle[]> {
+    const out: Candle[] = [];
+    let nextReqKey: unknown = undefined;
+    for (let page = 0; page < 50; page += 1) {
+      if (page === 0) await this.takeHistorySlot();
+      const res = await client.RequestHistoryKL({
+        c2s: {
+          rehabType,
+          klType,
+          security,
+          beginTime: formatFutuUsTime(beginMs),
+          endTime: formatFutuUsTime(endMs),
+          maxAckKLNum: FUTU_HISTORY_PAGE,
+          session: FUTU_SESSION_ALL,
+          ...(nextReqKey ? { nextReqKey } : {}),
+        },
+      });
+      const s2c = res?.s2c as
+        | { klList?: Array<Record<string, unknown>>; nextReqKey?: unknown }
+        | undefined;
+      for (const row of s2c?.klList ?? []) {
+        const candle = parseFutuKLine(row, security.market);
+        if (candle) out.push(candle);
+      }
+      const key = s2c?.nextReqKey as { length?: number } | undefined;
+      if (!key || !key.length) break;
+      nextReqKey = key;
+    }
+    return out;
+  }
+
+  /**
+   * US intraday bars (1m–1h) across all sessions, stamped at the bar open. Ranges are
+   * walked back from `endTime` until `limit` bars are found, since weekends and
+   * holidays leave gaps a fixed lookback cannot predict.
+   */
+  async getUsIntradayKlines(
     instrument: Instrument,
     timeframe: Timeframe,
-    limit = 500,
-    endTime?: number,
-    fqt: 0 | 1 | 2 = 1,
+    limit: number,
+    endTime: number | undefined,
+    fqt: 0 | 1 | 2,
   ): Promise<Candle[]> {
     const security = instrumentToFutuSecurity(instrument);
-    if (!security) return [];
+    const minutes = FUTU_US_INTRADAY_MINUTES[timeframe];
+    if (!security || security.market !== FUTU_MARKET.US || minutes === undefined) return [];
 
     const client = await this.ensureConnected();
     const klType = timeframeToFutuKLType(timeframe);
-    const { beginTime, endTime: endDateStr } = computeFutuHistoryDateRange(
-      timeframe,
-      limit,
-      endTime,
-    );
+    const want = Math.max(1, limit);
+    const barMs = minutes * 60_000;
+    // Close stamps run one bar past the open, so the range ends one bar later.
+    let cursorEnd = (endTime ?? Date.now()) + barMs;
+    // Up to 24 bars an hour of trading; pad for gaps, then widen on each retry.
+    let spanMs = Math.max(want * barMs * 1.4, 6 * 3600_000);
+    const floorMs = cursorEnd - 8 * 365 * 86_400_000;
+    const collected = new Map<number, Candle>();
 
-    const res = await client.RequestHistoryKL({
-      c2s: {
-        rehabType: fqt,
-        klType,
-        security,
-        beginTime,
-        endTime: endDateStr,
-        maxAckKLNum: Math.min(Math.max(limit, 50), 1000),
-      },
-    });
-
-    const s2c = res?.s2c as { klList?: Array<Record<string, unknown>> } | undefined;
-    const klList = Array.isArray(s2c?.klList) ? s2c.klList : [];
-
-    const dedup = new Map<number, Candle>();
-    for (const row of klList) {
-      const candle = parseFutuKLine(row, security.market);
-      if (!candle) continue;
-      if (endTime && candle.timestamp >= endTime) continue;
-      dedup.set(candle.timestamp, candle);
+    for (let round = 0; round < 6 && collected.size < want && cursorEnd > floorMs; round += 1) {
+      const beginMs = Math.max(floorMs, cursorEnd - spanMs);
+      const rows = await this.fetchHistoryRange(client, security, klType, fqt, beginMs, cursorEnd);
+      for (const row of rows) {
+        const open = futuUsBarOpenMs(row.timestamp, timeframe);
+        if (endTime !== undefined && open >= endTime) continue;
+        collected.set(open, { ...row, timestamp: open });
+      }
+      cursorEnd = beginMs - 60_000;
+      spanMs *= 2;
     }
 
-    const sorted = Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
-    return sorted.slice(-limit);
+    const sorted = Array.from(collected.values()).sort((a, b) => a.timestamp - b.timestamp);
+    return sorted.slice(-want);
+  }
+
+  private subKey(security: FutuSecurity, subType: number): string {
+    return `${security.market}:${security.code}:${subType}`;
+  }
+
+  private async sendSub(client: ftWebsocket, entry: SubEntry): Promise<void> {
+    await client.Sub({
+      c2s: {
+        securityList: [entry.security],
+        subTypeList: [entry.subType],
+        isSubOrUnSub: true,
+        isRegOrUnRegPush: true,
+        ...(entry.rehab.size > 0 ? { regPushRehabTypeList: Array.from(entry.rehab) } : {}),
+        isFirstPush: false,
+        ...entry.extra,
+      },
+    });
+  }
+
+  /**
+   * Shares one OpenD subscription per security and type. Releasing keeps it for a
+   * grace period (and at least OpenD's one-minute minimum) before unsubscribing, so a
+   * quick switch away and back costs no extra quota.
+   */
+  private async acquireSub(
+    security: FutuSecurity,
+    subType: number,
+    options: { rehab?: number; extra?: Record<string, unknown> } = {},
+  ): Promise<() => void> {
+    const client = await this.ensureConnected();
+    const key = this.subKey(security, subType);
+    let entry = this.subs.get(key);
+    if (entry) {
+      if (entry.unsubTimer) {
+        clearTimeout(entry.unsubTimer);
+        entry.unsubTimer = null;
+      }
+      if (options.rehab !== undefined && !entry.rehab.has(options.rehab)) {
+        entry.rehab.add(options.rehab);
+        await this.sendSub(client, entry);
+      }
+    } else {
+      entry = {
+        security,
+        subType,
+        extra: options.extra ?? {},
+        rehab: new Set(options.rehab !== undefined ? [options.rehab] : []),
+        users: 0,
+        subscribedAt: Date.now(),
+        unsubTimer: null,
+      };
+      await this.sendSub(client, entry);
+      this.subs.set(key, entry);
+    }
+    entry.users += 1;
+
+    let released = false;
+    const held = entry;
+    return () => {
+      if (released) return;
+      released = true;
+      held.users -= 1;
+      if (held.users > 0 || held.unsubTimer) return;
+      const delay = Math.max(FUTU_UNSUB_GRACE_MS, held.subscribedAt + FUTU_MIN_SUB_MS - Date.now());
+      held.unsubTimer = setTimeout(() => {
+        held.unsubTimer = null;
+        if (held.users > 0 || this.subs.get(key) !== held) return;
+        this.subs.delete(key);
+        if (!this.client || !this.loggedIn) return;
+        void this.client
+          .Sub({
+            c2s: {
+              securityList: [held.security],
+              subTypeList: [held.subType],
+              isSubOrUnSub: false,
+              isRegOrUnRegPush: false,
+            },
+          })
+          .catch(() => {});
+      }, delay);
+    };
+  }
+
+  private async restoreSubscriptions(client: ftWebsocket): Promise<void> {
+    for (const [key, entry] of this.subs) {
+      if (entry.users <= 0) {
+        if (entry.unsubTimer) clearTimeout(entry.unsubTimer);
+        this.subs.delete(key);
+        continue;
+      }
+      entry.subscribedAt = Date.now();
+      await this.sendSub(client, entry).catch(() => {});
+    }
+  }
+
+  /** Live 1m bars (open-stamped) for a US security, all sessions. */
+  async subscribeUsMinuteBars(
+    subId: string,
+    instrument: Instrument,
+    fqt: 0 | 1 | 2,
+    onBar: (bar: Candle) => void,
+  ): Promise<() => void> {
+    const security = instrumentToFutuSecurity(instrument);
+    if (!security || security.market !== FUTU_MARKET.US) {
+      throw new Error('FutuOpenD unsupported instrument');
+    }
+    const release = await this.acquireSub(security, FUTU_SUB_KL_1M, {
+      rehab: fqt,
+      extra: { extendedTime: true, session: FUTU_SESSION_ALL },
+    });
+    this.minuteListeners.set(subId, { security, rehabType: fqt, onBar });
+    return () => {
+      this.minuteListeners.delete(subId);
+      release();
+    };
   }
 
   async getQuotes(instruments: Instrument[]): Promise<Record<string, Quote>> {
@@ -757,75 +886,6 @@ export class FutuOpenDClient {
     return quotes;
   }
 
-  async subscribeKline(
-    subId: string,
-    instrument: Instrument,
-    timeframe: Timeframe,
-    fqt: 0 | 1 | 2,
-    onCandle: (candle: Candle) => void,
-    _onQuote?: (quote: Quote) => void,
-  ): Promise<() => void> {
-    const security = instrumentToFutuSecurity(instrument);
-    if (!security) {
-      throw new Error('FutuOpenD unsupported instrument');
-    }
-
-    const client = await this.ensureConnected();
-    const klType = timeframeToFutuKLType(timeframe);
-    const subType = timeframeToFutuSubType(timeframe);
-
-    await client.Sub({
-      c2s: {
-        securityList: [security],
-        subTypeList: [subType],
-        isSubOrUnSub: true,
-        isRegOrUnRegPush: true,
-        regPushRehabTypeList: [fqt],
-        isFirstPush: false,
-      },
-    });
-
-    this.listeners.set(subId, {
-      subId,
-      security,
-      klType,
-      subType,
-      rehabType: fqt,
-      onCandle,
-    });
-
-    return () => {
-      const removed = this.listeners.get(subId);
-      if (!removed) return;
-      this.listeners.delete(subId);
-
-      let stillNeeded = false;
-      for (const other of this.listeners.values()) {
-        if (
-          other.security.market === removed.security.market &&
-          other.security.code === removed.security.code &&
-          other.subType === removed.subType
-        ) {
-          stillNeeded = true;
-          break;
-        }
-      }
-
-      if (!stillNeeded && this.client && this.loggedIn) {
-        void this.client
-          .Sub({
-            c2s: {
-              securityList: [removed.security],
-              subTypeList: [removed.subType],
-              isSubOrUnSub: false,
-              isRegOrUnRegPush: false,
-            },
-          })
-          .catch(() => {});
-      }
-    };
-  }
-
   async subscribeOrderBook(
     subId: string,
     instrument: Instrument,
@@ -837,15 +897,14 @@ export class FutuOpenDClient {
     }
 
     const client = await this.ensureConnected();
-    await client.Sub({
-      c2s: {
-        securityList: [security],
-        subTypeList: [FUTU_SUB_ORDERBOOK, FUTU_SUB_TICKER],
-        isSubOrUnSub: true,
-        isRegOrUnRegPush: true,
-        isFirstPush: false,
-      },
-    });
+    const releaseBook = await this.acquireSub(security, FUTU_SUB_ORDERBOOK);
+    let releaseTicker: () => void;
+    try {
+      releaseTicker = await this.acquireSub(security, FUTU_SUB_TICKER);
+    } catch (err) {
+      releaseBook();
+      throw err;
+    }
 
     const listener: OrderBookPushListener = {
       subId,
@@ -885,33 +944,9 @@ export class FutuOpenDClient {
     });
 
     return () => {
-      const removed = this.orderBookListeners.get(subId);
-      if (!removed) return;
-      this.orderBookListeners.delete(subId);
-
-      let stillNeeded = false;
-      for (const other of this.orderBookListeners.values()) {
-        if (
-          other.security.market === removed.security.market &&
-          other.security.code === removed.security.code
-        ) {
-          stillNeeded = true;
-          break;
-        }
-      }
-
-      if (!stillNeeded && this.client && this.loggedIn) {
-        void this.client
-          .Sub({
-            c2s: {
-              securityList: [removed.security],
-              subTypeList: [FUTU_SUB_ORDERBOOK, FUTU_SUB_TICKER],
-              isSubOrUnSub: false,
-              isRegOrUnRegPush: false,
-            },
-          })
-          .catch(() => {});
-      }
+      if (!this.orderBookListeners.delete(subId)) return;
+      releaseBook();
+      releaseTicker();
     };
   }
 
@@ -948,13 +983,18 @@ export class FutuOpenDClient {
         latencyMs: Date.now() - start,
         detail: `已连接 OpenD ${ver} (${qotStatus})`.trim(),
       };
-    } catch {
+    } catch (err) {
+      const loginRejected = err instanceof Error && err.message.startsWith('FutuOpenD 登录失败');
       return {
         id: 'futu',
         name,
         ok: false,
         latencyMs: Date.now() - start,
-        detail: `未连接 ${proto}://${host}:${port}（请确认 FutuOpenD 已启动并开启 WebSocket）`,
+        detail: loginRejected
+          ? 'OpenD 拒绝连接：WebSocket 密钥与 OpenD 设置里的不一致'
+          : port === 11111
+            ? '11111 是 OpenD 的 API 端口，这里要填 WebSocket 端口（默认 33333）'
+            : `未连接 ${proto}://${host}:${port}（请确认 FutuOpenD 已启动并开启 WebSocket）`,
       };
     }
   }

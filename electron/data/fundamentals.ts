@@ -97,7 +97,9 @@ export function resolveInstrumentSecucode(instrument: Instrument): string | null
     const [base, suffix] = parts;
     if (suffix === 'NAS' || suffix === 'O' || suffix === 'OQ') return `${base}.O`;
     if (suffix === 'NYS' || suffix === 'N') return `${base}.N`;
-    if (suffix === 'AMS' || suffix === 'A') return `${base}.A`;
+    if (suffix === 'AMS' || suffix === 'AMX' || suffix === 'ARC' || suffix === 'BAT' || suffix === 'A') {
+      return `${base}.A`;
+    }
   }
   return `${rawSym}.O`;
 }

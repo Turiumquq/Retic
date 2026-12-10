@@ -73,7 +73,7 @@ export function resolveMt5TerminalPath(
   return null;
 }
 
-export async function isMt5TerminalRunning(exeName = 'terminal64.exe'): Promise<boolean> {
+export async function isProcessRunning(exeName: string): Promise<boolean> {
   if (process.platform !== 'win32') return false;
   try {
     const { stdout } = await execFileAsync(
@@ -87,6 +87,33 @@ export async function isMt5TerminalRunning(exeName = 'terminal64.exe'): Promise<
   }
 }
 
+/** 脱离父进程启动 exe，工作目录为 exe 所在目录 */
+export function spawnDetached(exePath: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(exePath, [], {
+      cwd: path.dirname(exePath),
+      detached: true,
+      stdio: 'ignore',
+    });
+
+    const timer = setTimeout(() => {
+      child.unref();
+      resolve();
+    }, 1500);
+
+    child.once('spawn', () => {
+      clearTimeout(timer);
+      child.unref();
+      resolve();
+    });
+
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
 export async function launchMt5Terminal(customPath?: string): Promise<Mt5LaunchResult> {
   const exePath = resolveMt5TerminalPath(customPath);
   if (!exePath) {
@@ -98,7 +125,7 @@ export async function launchMt5Terminal(customPath?: string): Promise<Mt5LaunchR
     };
   }
 
-  if (await isMt5TerminalRunning(path.basename(exePath))) {
+  if (await isProcessRunning(path.basename(exePath))) {
     return {
       ok: true,
       alreadyRunning: true,
@@ -108,29 +135,7 @@ export async function launchMt5Terminal(customPath?: string): Promise<Mt5LaunchR
   }
 
   try {
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(exePath, [], {
-        cwd: path.dirname(exePath),
-        detached: true,
-        stdio: 'ignore',
-      });
-
-      const timer = setTimeout(() => {
-        child.unref();
-        resolve();
-      }, 1500);
-
-      child.once('spawn', () => {
-        clearTimeout(timer);
-        child.unref();
-        resolve();
-      });
-
-      child.once('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-    });
+    await spawnDetached(exePath);
 
     return {
       ok: true,

@@ -78,7 +78,6 @@ const FONT_SLOTS: FontSlotDef[] = [
   { key: 'xAxisFont', label: '时间轴刻度', shortLabel: '时间轴', placeholder: '跟随数字字体', sampleKind: 'time' },
   { key: 'crosshairPriceFont', label: '十字价格标', shortLabel: '十字价', placeholder: '跟随价格轴', sampleKind: 'price' },
   { key: 'crosshairTimeFont', label: '十字时间标', shortLabel: '十字时', placeholder: '跟随时间轴', sampleKind: 'time' },
-  { key: 'highLowFont', label: '高低点标注', shortLabel: '高低点', placeholder: '跟随价格轴', sampleKind: 'price' },
   { key: 'extremeTagFont', label: '极值标签框', shortLabel: '极值框', placeholder: '跟随数字字体', sampleKind: 'price' },
   { key: 'statusbarFont', label: '底部状态栏', shortLabel: '状态栏', placeholder: '跟随界面字体', sampleKind: 'time' },
   { key: 'hudFont', label: '图表读数栏', shortLabel: 'HUD', placeholder: '跟随数字字体', sampleKind: 'price' },
@@ -1443,22 +1442,6 @@ export const ThemeLabPanel: React.FC = () => {
                   {renderChartColorRow('areaBaselineColor', '分时基准线', chartDefaults.areaBaselineColor, true)}
                 </div>
 
-                <div className="tl-group">
-                  <div className="tl-group-title">画布高低点标注</div>
-                  {renderChartColorRow('highColor', '最高价标注', chartDefaults.highColor)}
-                  {renderChartColorRow('lowColor', '最低价标注', chartDefaults.lowColor)}
-                  <InlineTypographyRow
-                    label="标注字体"
-                    fontValue={labState.fonts.highLowFont}
-                    sizeValue={labState.fonts.highLowSize}
-                    defaultSize={globalAxisSize}
-                    showWeight={false}
-                    fonts={systemFonts}
-                    onFontChange={(v) => setFontField('highLowFont', v)}
-                    onSizeChange={(v) => setFontField('highLowSize', v)}
-                    onJumpToBrowser={() => selectFontSlot('highLowFont', true)}
-                  />
-                </div>
               </div>
             )}
 

@@ -830,6 +830,7 @@ export class Mt5GatewayClient {
     timeframe: Timeframe,
     onCandle: (candle: Candle) => void,
     onQuote?: (quote: Quote) => void,
+    onReconnect?: (downSinceMs: number) => void,
   ): Promise<() => void> {
     if (!this.config.enabled) {
       throw new Error('MT5 gateway disabled');
@@ -849,6 +850,9 @@ export class Mt5GatewayClient {
     let ws: WebSocket | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
+    // Set when an open stream drops; the stream only resumes from the forming bar.
+    let downSince: number | null = null;
+    let opened = false;
 
     const emitBarAndQuote = (bar: Candle) => {
       onCandle(bar);
@@ -885,6 +889,12 @@ export class Mt5GatewayClient {
       ws.onopen = () => {
         attempt = 0;
         this.clearFailure();
+        opened = true;
+        if (downSince !== null) {
+          const since = downSince;
+          downSince = null;
+          onReconnect?.(since);
+        }
       };
 
       ws.onmessage = (event) => {
@@ -918,6 +928,7 @@ export class Mt5GatewayClient {
           this.activeSockets.delete(ws);
           ws = null;
         }
+        if (opened && downSince === null) downSince = Date.now();
         if (!stopped) scheduleReconnect();
       };
     };

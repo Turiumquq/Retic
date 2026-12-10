@@ -39,6 +39,8 @@ import {
   type UsSessionFilter,
 } from '../../src/shared/sessionUtils.js';
 import { isMarketTradingAt } from '../../src/shared/marketHours.js';
+import { UsExchangeVolume } from './usExchangeVolume.js';
+import { US_TURNOVER_TIMEFRAMES, UsDailyTurnoverCache } from './usTurnover.js';
 import type { LocalStore } from '../store.js';
 import {
   aggregateByBucket,
@@ -88,10 +90,17 @@ import {
   fetchSinaOrderBook,
   fetchSinaQuotes,
   fetchSinaUsKlines,
+  fetchSinaUsDailyTurnover,
+  secidToSinaUsSymbol,
   instrumentToSinaQuoteCode,
   secidToSinaGlobalIndexCode,
 } from './sina.js';
-import { FutuOpenDClient, instrumentToFutuSecurity } from './futu.js';
+import { FUTU_MARKET, FutuOpenDClient, instrumentToFutuSecurity } from './futu.js';
+import {
+  FutuMinuteBucketAggregator,
+  futuUsBucketStartMs,
+  isFutuUsIntradayTimeframe,
+} from './futuIntraday.js';
 import { isMt5NativeTimeframe, Mt5GatewayClient, resolveMt5InstrumentToFallback } from './mt5.js';
 import { Mt5GatewayProcessManager } from './mt5GatewayProcess.js';
 import { rankSearchResults } from './searchRank.js';
@@ -133,6 +142,46 @@ interface KlineSubscriptionMeta {
 const BACKFILL_LIMITS = [8, 400] as const;
 const KLINE_RESET_DEBOUNCE_MS = 8000;
 const PINNED_FAILURES_BEFORE_REPIN = 3;
+const FUTU_RECONCILE_MAX_MINUTES = 240;
+const FUTU_ROLLOVER_RECONCILE_DELAY_MS = 3000;
+/** Wall-clock slack before a bar counts as finished (provider clocks drift a little). */
+const BAR_END_GRACE_MS = 2000;
+/** Extra wait after a bar's end before polling for the next one. */
+const BOUNDARY_POLL_DELAY_MS = 1500;
+
+/**
+ * Whether `barTimestamp` still belongs to the active forming period at `now`.
+ * Used so transient K-line poll hiccups do not freeze live SSE price updates
+ * on a bar (e.g. today's `1d` bar) that has not rolled over yet, while still
+ * blocking SSE ticks from painting onto an already-closed bar after sleep.
+ */
+export function isBarStillActiveForSse(
+  barTimestamp: number,
+  timeframe: Timeframe,
+  now: number,
+): boolean {
+  const tf = parseTimeframe(timeframe);
+  if (!tf || !Number.isFinite(barTimestamp)) return false;
+  const spanMs = tf.approxMinutes * 60_000;
+  return now >= barTimestamp && now < barTimestamp + spanMs;
+}
+
+/**
+ * Whether an open-stamped intraday bar's period is over at `now` (with a little
+ * slack). Live ticks after that belong to the next bar, so they must not be painted
+ * onto this one. Daily and longer bars never count as ended here: their stamps vary by
+ * provider and their rollover is left to the poll.
+ */
+export function hasIntradayBarEnded(
+  barTimestamp: number,
+  timeframe: Timeframe,
+  now: number,
+): boolean {
+  if (!isIntradayTimeframe(timeframe)) return false;
+  const tf = parseTimeframe(timeframe);
+  if (!tf || !Number.isFinite(barTimestamp)) return false;
+  return now >= barTimestamp + tf.approxMinutes * 60_000 + BAR_END_GRACE_MS;
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -153,6 +202,7 @@ export class MarketDataManager {
   private readonly orderBookSubscriptions = new Map<string, () => void>();
   private readonly klineCache = new Map<string, CacheEntry>();
   private readonly baseSeriesCache = new Map<string, CacheEntry>();
+  private readonly usDailyTurnover = new UsDailyTurnoverCache(fetchSinaUsDailyTurnover);
   /**
    * One provider per instrument+timeframe. History, paging and live polling all
    * read from it so bars from providers with different timestamp conventions
@@ -160,6 +210,9 @@ export class MarketDataManager {
    */
   private readonly pinnedKlineSources = new Map<string, KlineSourceId>();
   private readonly klineSubMeta = new Map<string, KlineSubscriptionMeta>();
+  private readonly usVolume = new UsExchangeVolume((instrument, timeframe, limit, endTime) =>
+    this.fetchUsExchangeKlines(instrument, timeframe, limit, endTime),
+  );
   private readonly lastKlineResetAt = new Map<string, number>();
   private readonly liveRefreshers = new Set<() => void>();
   private klineResetListener: ((subId: string) => void) | null = null;
@@ -286,7 +339,15 @@ export class MarketDataManager {
 
     // Provider changed: drop cached bars from the old one and make every chart
     // reading this series reload it from the new provider.
-    const prefix = `${instrument.id}|`;
+    this.reloadInstrumentKlines(instrument.id, (tfs) => tfs.has(timeframe));
+  }
+
+  /** Drop an instrument's cached bars and make the matching charts reload them. */
+  private reloadInstrumentKlines(
+    instrumentId: string,
+    matches: (timeframes: ReadonlySet<string>) => boolean,
+  ): void {
+    const prefix = `${instrumentId}|`;
     for (const cacheKey of Array.from(this.klineCache.keys())) {
       if (cacheKey.startsWith(prefix)) this.klineCache.delete(cacheKey);
     }
@@ -294,10 +355,115 @@ export class MarketDataManager {
       if (cacheKey.startsWith(prefix)) this.baseSeriesCache.delete(cacheKey);
     }
     for (const meta of this.klineSubMeta.values()) {
-      if (meta.instrumentId === instrument.id && meta.timeframes.has(timeframe)) {
+      if (meta.instrumentId === instrumentId && matches(meta.timeframes)) {
         this.requestKlineReset(meta.notifyId);
       }
     }
+  }
+
+  /** US daily+ bars from Tencent / Eastmoney lack turnover: fill it from Sina's daily series. */
+  private withUsTurnover(
+    instrument: Instrument,
+    effective: Instrument,
+    secid: string,
+    timeframe: Timeframe,
+    bars: Candle[],
+  ): Candle[] {
+    if (effective.market !== 'US' || !US_TURNOVER_TIMEFRAMES.has(timeframe)) return bars;
+    const sym = secidToSinaUsSymbol(secid, effective.market);
+    if (!sym) return bars;
+    return this.usDailyTurnover.fill(sym, timeframe, bars, () => {
+      this.reloadInstrumentKlines(instrument.id, (tfs) =>
+        [...tfs].some((tf) => US_TURNOVER_TIMEFRAMES.has(tf as Timeframe)),
+      );
+    });
+  }
+
+  /**
+   * Futu serves US stock bars from 1m to 1h, all sessions included. Other markets and
+   * daily bars stay on the free sources: each new stock costs Futu history quota.
+   */
+  private futuServesKlines(instrument: Instrument, timeframe: Timeframe): boolean {
+    return (
+      this.settings.futuEnabled &&
+      instrument.market === 'US' &&
+      isFutuUsIntradayTimeframe(timeframe) &&
+      instrumentToFutuSecurity(instrument)?.market === FUTU_MARKET.US
+    );
+  }
+
+  /**
+   * MT5 US CFDs trade nearly around the clock with tick volume, so their daily and
+   * longer bars include pre/post-market, run gapless and carry no real volume. US
+   * daily+ series always come from the exchange-session providers.
+   */
+  private mt5ServesKlines(instrument: Instrument, timeframe: Timeframe): boolean {
+    if (!this.settings.mt5Enabled) return false;
+    if (isIntradayTimeframe(timeframe)) return true;
+    if (instrument.source === 'mt5') {
+      // MT5's own US stock CFD symbols: daily+ from the matching exchange listing.
+      return !(instrument.market === 'US' && resolveMt5InstrumentToFallback(instrument));
+    }
+    return !isUsSessionInstrument(instrument);
+  }
+
+  /** MT5 bars with US stock volume rebuilt from exchange bars (see UsExchangeVolume). */
+  private async getMt5Klines(
+    instrument: Instrument,
+    timeframe: Timeframe,
+    limit: number,
+    endTime?: number,
+  ): Promise<Candle[]> {
+    const bars = await this.mt5.getKlines(instrument, timeframe, limit, endTime);
+    if (bars.length === 0 || !this.usVolume.applies(instrument, timeframe)) return bars;
+    return await this.usVolume.overlayBars(instrument, timeframe, bars, endTime);
+  }
+
+  /** Live MT5 bars for US stocks: exchange volume, re-sent as the exchange catches up. */
+  private withUsExchangeVolume(
+    instrument: Instrument,
+    timeframe: Timeframe,
+    onCandle: (candle: Candle) => void,
+  ): (candle: Candle) => void {
+    if (!this.usVolume.applies(instrument, timeframe)) return onCandle;
+    let latest: Candle | null = null;
+    return (candle) => {
+      latest = candle;
+      onCandle(this.usVolume.applyCandle(instrument, timeframe, candle));
+      void this.usVolume.refreshTail(instrument, timeframe).then((changed) => {
+        if (changed && latest) onCandle(this.usVolume.applyCandle(instrument, timeframe, latest));
+      });
+    };
+  }
+
+  /** Exchange-session US minute bars, never pinned (only their volume is used). */
+  private async fetchUsExchangeKlines(
+    instrument: Instrument,
+    timeframe: Timeframe,
+    limit: number,
+    endTime: number | undefined,
+  ): Promise<Candle[]> {
+    const listing = instrument.source === 'mt5' ? resolveMt5InstrumentToFallback(instrument) : instrument;
+    if (!listing) return [];
+    const secid = listing.secid || listing.id;
+    const market = listing.market;
+    const fqt = this.settings.defaultFqt;
+    const runs: Array<() => Promise<Candle[]>> = [
+      () => fetchEastmoneyKlines(secid, timeframe, limit, endTime, fqt, market),
+      () => fetchSinaUsKlines(secid, timeframe, limit, market, endTime),
+      () => fetchTencentKlines(secid, timeframe, Math.min(limit, 640), fqt, market, endTime),
+    ];
+    let lastError: unknown = null;
+    for (const run of runs) {
+      try {
+        const bars = await run();
+        if (bars.length > 0) return bars;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    if (lastError) throw lastError instanceof Error ? lastError : new Error(String(lastError));
+    return [];
   }
 
   /** MT5 may serve a timeframe directly unless the series is pinned to another provider. */
@@ -428,9 +594,11 @@ export class MarketDataManager {
       return filtered.length > limit ? filtered.slice(filtered.length - limit) : filtered;
     }
 
-    const mt5Tag = this.settings.mt5Enabled ? `mt5:${this.settings.mt5GatewayUrl}` : 'no-mt5';
+    const mt5Tag = this.mt5ServesKlines(instrument, timeframe)
+      ? `mt5:${this.settings.mt5GatewayUrl}`
+      : 'no-mt5';
     const filterTag = applyUsFilter ? effectiveFilter : 'all';
-    const cacheKey = `${instrument.id}|${timeframe}|${limit}|${endTime ?? 'latest'}|${effectiveFqt}|${this.settings.cryptoProvider}|${this.settings.futuEnabled ? 'futu' : 'free'}|${mt5Tag}|${filterTag}`;
+    const cacheKey = `${instrument.id}|${timeframe}|${limit}|${endTime ?? 'latest'}|${effectiveFqt}|${this.settings.cryptoProvider}|${this.futuServesKlines(instrument, timeframe) ? 'futu' : 'free'}|${mt5Tag}|${filterTag}`;
     const cached = this.klineCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data;
@@ -491,8 +659,10 @@ export class MarketDataManager {
     baseTimeframe: '1d' | '1w' | '1M',
     effectiveFqt: 0 | 1 | 2,
   ): string {
-    const mt5Tag = this.settings.mt5Enabled ? `mt5:${this.settings.mt5GatewayUrl}` : 'no-mt5';
-    return `${instrument.id}|${baseTimeframe}|${effectiveFqt}|${this.settings.cryptoProvider}|${this.settings.futuEnabled ? 'futu' : 'free'}|${mt5Tag}`;
+    const mt5Tag = this.mt5ServesKlines(instrument, baseTimeframe)
+      ? `mt5:${this.settings.mt5GatewayUrl}`
+      : 'no-mt5';
+    return `${instrument.id}|${baseTimeframe}|${effectiveFqt}|${this.settings.cryptoProvider}|${this.futuServesKlines(instrument, baseTimeframe) ? 'futu' : 'free'}|${mt5Tag}`;
   }
 
   private async getFullNonCryptoBaseSeries(
@@ -746,13 +916,13 @@ export class MarketDataManager {
     const isCrypto = this.isCryptoInstrument(instrument);
     if (
       !isCrypto &&
-      this.settings.mt5Enabled &&
+      this.mt5ServesKlines(instrument, timeframe) &&
       instrument.market !== 'CN_A' &&
       isMt5NativeTimeframe(timeframe) &&
       this.canUseMt5Shortcut(instrument, timeframe, allowRepin)
     ) {
       await this.ensureMt5Ready();
-      const mt5Bars = await this.mt5.getKlines(instrument, timeframe, limit, endTime);
+      const mt5Bars = await this.getMt5Klines(instrument, timeframe, limit, endTime);
       if (mt5Bars.length > 0) {
         this.pinKlineSource(instrument, timeframe, 'mt5');
         return mt5Bars;
@@ -908,9 +1078,9 @@ export class MarketDataManager {
 
     let effectiveInstrument = instrument;
     if (instrument.source === 'mt5') {
-      if (this.settings.mt5Enabled) {
+      if (this.mt5ServesKlines(instrument, timeframe)) {
         await this.ensureMt5Ready();
-        const mt5Bars = await this.mt5.getKlines(instrument, timeframe, limit, endTime);
+        const mt5Bars = await this.getMt5Klines(instrument, timeframe, limit, endTime);
         if (mt5Bars.length > 0) {
           this.pinKlineSource(instrument, timeframe, 'mt5');
           return mt5Bars;
@@ -924,21 +1094,22 @@ export class MarketDataManager {
     const secid = effectiveInstrument.secid || effectiveInstrument.id;
     const candidates: KlineSourceCandidate[] = [];
 
-    // Optional Priority: Futu OpenD for HK / US / CN_A equities & indices
-    if (this.settings.futuEnabled && instrumentToFutuSecurity(effectiveInstrument)) {
+    // Optional Priority: Futu OpenD for US stock intraday bars, all sessions
+    if (this.futuServesKlines(effectiveInstrument, timeframe)) {
       candidates.push({
         id: 'futu',
-        run: () => this.futu.getKlines(effectiveInstrument, timeframe, limit, endTime, effectiveFqt),
+        run: () =>
+          this.futu.getUsIntradayKlines(effectiveInstrument, timeframe, limit, endTime, effectiveFqt),
       });
     }
 
     // Optional Priority: Local MT5 Gateway for Forex / Commodities / Global Indices / US & HK CFDs
-    if (instrument.source !== 'mt5' && this.settings.mt5Enabled && effectiveInstrument.market !== 'CN_A') {
+    if (instrument.source !== 'mt5' && this.mt5ServesKlines(instrument, timeframe) && effectiveInstrument.market !== 'CN_A') {
       candidates.push({
         id: 'mt5',
         run: async () => {
           await this.ensureMt5Ready();
-          return await this.mt5.getKlines(effectiveInstrument, timeframe, limit, endTime);
+          return await this.getMt5Klines(effectiveInstrument, timeframe, limit, endTime);
         },
       });
     }
@@ -946,8 +1117,14 @@ export class MarketDataManager {
     // Primary: Eastmoney (with concurrency limit, retries & cooldown circuit breaker)
     candidates.push({
       id: 'eastmoney',
-      run: () =>
-        fetchEastmoneyKlines(secid, timeframe, limit, endTime, effectiveFqt, effectiveInstrument.market),
+      run: async () =>
+        this.withUsTurnover(
+          instrument,
+          effectiveInstrument,
+          secid,
+          timeframe,
+          await fetchEastmoneyKlines(secid, timeframe, limit, endTime, effectiveFqt, effectiveInstrument.market),
+        ),
     });
 
     // Failover 1: Tencent Finance for A-shares, HK, US, Indices, and Forex
@@ -961,14 +1138,20 @@ export class MarketDataManager {
       candidates.push({
         id: 'tencent',
         authoritativeEmpty: true,
-        run: () =>
-          fetchTencentKlines(
+        run: async () =>
+          this.withUsTurnover(
+            instrument,
+            effectiveInstrument,
             secid,
             timeframe,
-            Math.min(limit, 640),
-            effectiveFqt,
-            effectiveInstrument.market,
-            endTime,
+            await fetchTencentKlines(
+              secid,
+              timeframe,
+              Math.min(limit, 640),
+              effectiveFqt,
+              effectiveInstrument.market,
+              endTime,
+            ),
           ),
       });
     }
@@ -1399,7 +1582,7 @@ export class MarketDataManager {
             result[inst.id] = this.quoteBasis.stabilize(reconciled, officialRef.source);
           } else {
             result[inst.id] = this.quoteBasis.stabilize(
-              { ...mt5Raw, extendedQuote: undefined },
+              { ...mt5Raw, volume: undefined, extendedQuote: undefined },
               'mt5',
             );
           }
@@ -1423,7 +1606,10 @@ export class MarketDataManager {
       if (cur?.quoteSource === 'mt5') {
         const mt5Raw = mt5RawQuotes[inst.id];
         if (isUsPreOpenReset) {
-          const base = sinaQ ?? this.lastValidUsRegularQuotes.get(inst.id) ?? mt5Raw;
+          const base =
+            sinaQ ??
+            this.lastValidUsRegularQuotes.get(inst.id) ??
+            (mt5Raw ? { ...mt5Raw, volume: undefined } : undefined);
           if (base) {
             const regPrice = base.price > 0 ? base.price : base.prevClose;
             const extendedQuote = resolveMt5Extended(regPrice, sinaQ, mt5Raw);
@@ -1435,7 +1621,7 @@ export class MarketDataManager {
             const extendedQuote = resolveMt5Extended(regQuote.price, sinaQ, mt5Raw);
             result[inst.id] = { ...regQuote, extendedQuote };
           } else if (mt5Raw) {
-            result[inst.id] = this.quoteBasis.stabilize(mt5Raw, 'mt5');
+            result[inst.id] = this.quoteBasis.stabilize({ ...mt5Raw, volume: undefined }, 'mt5');
           }
         }
         continue;
@@ -1500,13 +1686,13 @@ export class MarketDataManager {
   ): Promise<Candle | null> {
     if (
       !this.isCryptoInstrument(instrument) &&
-      this.settings.mt5Enabled &&
+      this.mt5ServesKlines(instrument, timeframe) &&
       instrument.market !== 'CN_A' &&
       isMt5NativeTimeframe(timeframe) &&
       this.canUseMt5Shortcut(instrument, timeframe, allowRepin)
     ) {
       await this.ensureMt5Ready();
-      const mt5Bars = await this.mt5.getKlines(instrument, timeframe, 2);
+      const mt5Bars = await this.getMt5Klines(instrument, timeframe, 2);
       if (mt5Bars.length > 0) {
         this.pinKlineSource(instrument, timeframe, 'mt5');
         return mt5Bars[mt5Bars.length - 1];
@@ -1817,138 +2003,74 @@ export class MarketDataManager {
       return;
     }
 
-    if (this.settings.futuEnabled && instrumentToFutuSecurity(instrument)) {
+    // Futu: one 1m subscription per stock feeds every intraday timeframe, built here
+    // with Futu's own buckets. Only when the history came from Futu, so bars line up.
+    if (
+      isBuiltinTimeframe(timeframe) &&
+      this.futuServesKlines(instrument, timeframe) &&
+      this.getPinnedKlineSource(instrument, timeframe) === 'futu'
+    ) {
       const effectiveFqt = fqt ?? this.settings.defaultFqt;
+      const aggregator = new FutuMinuteBucketAggregator(timeframe);
       let cancelled = false;
       let futuUnsub: (() => void) | null = null;
       let fallbackUnsub: (() => void) | null = null;
+      let reconcileTimer: ReturnType<typeof setInterval> | null = null;
+      let rolloverTimer: ReturnType<typeof setTimeout> | null = null;
+      const emit = (bars: Candle[]) => {
+        if (cancelled) return;
+        for (const bar of bars) effectiveOnCandle(bar);
+      };
+      // Seeds the forming bar, corrects the previous one and fills buckets a dropped
+      // connection missed (from the bucket before the forming one).
+      const reconcile = async () => {
+        const start =
+          aggregator.reconcileFromMs ?? futuUsBucketStartMs(Date.now(), timeframe);
+        const minutes = Math.ceil((Date.now() - start) / 60_000) + 2;
+        const bars = await this.futu
+          .getUsIntradayKlines(
+            instrument,
+            '1m',
+            Math.min(Math.max(minutes, 2), FUTU_RECONCILE_MAX_MINUTES),
+            undefined,
+            effectiveFqt,
+          )
+          .catch(() => [] as Candle[]);
+        emit(aggregator.ingest(bars));
+      };
 
       this.subscriptions.set(subId, () => {
         cancelled = true;
+        if (reconcileTimer) clearInterval(reconcileTimer);
+        if (rolloverTimer) clearTimeout(rolloverTimer);
         if (futuUnsub) futuUnsub();
         if (fallbackUnsub) fallbackUnsub();
       });
 
-      if (isBuiltinTimeframe(timeframe)) {
-        void this.futu
-          .subscribeKline(
-            subId,
-            instrument,
-            timeframe,
-            effectiveFqt,
-            (candle) => {
-              if (!cancelled) effectiveOnCandle(candle);
-            },
-            onQuote,
-          )
-          .then((unsub) => {
-            if (cancelled) {
-              unsub();
-              return;
-            }
-            futuUnsub = unsub;
-          })
-          .catch(() => {
-            if (cancelled) return;
-            fallbackUnsub = this.startFallbackKlineSubscription(
-              instrument,
-              timeframe,
-              fqt,
-              effectiveOnCandle,
-              onQuote,
-              resetId,
-            );
-          });
-        return;
-      }
-
-      const plan = resolveResamplePlan(timeframe, { isCrypto: false });
-      const isFullSeries =
-        plan.strategy === 'trading_days' ||
-        plan.strategy === 'trading_weeks' ||
-        plan.strategy === 'calendar_months';
-      const bucketBars = new Map<number, Candle>();
-      let currentBucketKey: number | null = null;
-
-      const handleFutuCustomBar = async (baseCandle: Candle) => {
-        if (cancelled) return;
-        if (isFullSeries) {
-          const baseTf = plan.baseTimeframe as '1d' | '1w' | '1M';
-          const cacheKey = this.getBaseSeriesCacheKey(instrument, baseTf, effectiveFqt);
-          const existing =
-            this.baseSeriesCache.get(cacheKey)?.data ??
-            (await this.getFullNonCryptoBaseSeries(instrument, baseTf, effectiveFqt).catch(
-              () => [] as Candle[],
-            ));
-          if (cancelled) return;
-          const mergedSeries = dedupAndSortCandles([...existing, baseCandle]);
-          if (mergedSeries.length === 0) return;
-          this.baseSeriesCache.set(cacheKey, {
-            expiresAt: Date.now() + 15000,
-            data: mergedSeries,
-          });
-          if (plan.strategy === 'calendar_months') {
-            const tailResampled = resampleCandles(
-              mergedSeries.slice(-Math.max(plan.span * 2, 12)),
-              plan,
-            );
-            if (tailResampled.length > 0) {
-              effectiveOnCandle(tailResampled[tailResampled.length - 1]);
-            }
-          } else {
-            const tailStart =
-              Math.floor((mergedSeries.length - 1) / plan.span) * plan.span;
-            effectiveOnCandle(mergeCandleGroup(mergedSeries.slice(tailStart)));
-          }
-          return;
-        }
-
-        const key = getBucketKeyForBar(baseCandle, plan);
-        if (key === null) return;
-        if (currentBucketKey === null) {
-          const { bars } = await this.fetchBaseBarsPaged(
-            instrument,
-            plan.baseTimeframe,
-            Math.min(Math.max(plan.factor * 2, 12), 100),
-            undefined,
-            effectiveFqt,
-            false,
-          ).catch(() => ({ bars: [] as Candle[], hitCap: false }));
-          if (cancelled) return;
-          for (const b of bars) {
-            if (getBucketKeyForBar(b, plan) === key && !bucketBars.has(b.timestamp)) {
-              bucketBars.set(b.timestamp, b);
-            }
-          }
-        } else if (key !== currentBucketKey) {
-          if (key < currentBucketKey) return;
-          bucketBars.clear();
-        }
-        currentBucketKey = key;
-        bucketBars.set(baseCandle.timestamp, baseCandle);
-        const sorted = dedupAndSortCandles(Array.from(bucketBars.values()));
-        if (sorted.length > 0) {
-          effectiveOnCandle(mergeCandleGroup(sorted));
+      const onMinuteBar = (bar: Candle) => {
+        const before = aggregator.currentBucketStart;
+        emit(aggregator.ingest([bar]));
+        const after = aggregator.currentBucketStart;
+        // A new bucket started: re-fetch shortly so the finished bar gets its final
+        // minute and any bucket skipped by a dropped push is filled.
+        if (before !== null && after !== null && after > before && !rolloverTimer) {
+          rolloverTimer = setTimeout(() => {
+            rolloverTimer = null;
+            if (!cancelled) void reconcile();
+          }, FUTU_ROLLOVER_RECONCILE_DELAY_MS);
         }
       };
 
       void this.futu
-        .subscribeKline(
-          subId,
-          instrument,
-          plan.baseTimeframe,
-          effectiveFqt,
-          (baseCandle) => {
-            void handleFutuCustomBar(baseCandle);
-          },
-          onQuote,
-        )
+        .subscribeUsMinuteBars(subId, instrument, effectiveFqt, onMinuteBar)
         .then((unsub) => {
           if (cancelled) {
             unsub();
             return;
           }
           futuUnsub = unsub;
+          void reconcile();
+          reconcileTimer = setInterval(() => void reconcile(), 60_000);
         })
         .catch(() => {
           if (cancelled) return;
@@ -1965,7 +2087,7 @@ export class MarketDataManager {
     }
 
     if (
-      this.settings.mt5Enabled &&
+      this.mt5ServesKlines(instrument, timeframe) &&
       instrument.market !== 'CN_A' &&
       (instrument.source === 'mt5' || !this.isCryptoInstrument(instrument))
     ) {
@@ -2001,15 +2123,32 @@ export class MarketDataManager {
         }
 
         if (isMt5NativeTimeframe(timeframe)) {
+          const emitLive = this.withUsExchangeVolume(instrument, timeframe, (candle) => {
+            if (!cancelled) effectiveOnCandle(candle);
+          });
+          // The stream resumes from the forming bar only: re-send every bar since the
+          // drop so the chart has no hole (it replaces bars it already has).
+          const backfill = async (downSince: number) => {
+            const spanMs = (parseTimeframe(timeframe)?.approxMinutes ?? 1) * 60_000;
+            const limit = Math.min(Math.ceil((Date.now() - downSince) / spanMs) + 3, 500);
+            const bars = await this.getMt5Klines(instrument, timeframe, limit).catch(
+              () => [] as Candle[],
+            );
+            if (cancelled) return;
+            if (bars.length === 0) {
+              this.requestKlineReset(resetId);
+              return;
+            }
+            for (const bar of dedupAndSortCandles(bars)) effectiveOnCandle(bar);
+          };
           try {
             const unsub = await this.mt5.subscribeKline(
               subId,
               instrument,
               timeframe,
-              (candle) => {
-                if (!cancelled) effectiveOnCandle(candle);
-              },
+              emitLive,
               onQuote,
+              (downSince) => void backfill(downSince),
             );
             if (cancelled) {
               unsub();
@@ -2107,10 +2246,14 @@ export class MarketDataManager {
             subId,
             instrument,
             plan.baseTimeframe,
-            (baseCandle) => {
+            this.withUsExchangeVolume(instrument, plan.baseTimeframe, (baseCandle) => {
               void handleMt5CustomBar(baseCandle);
-            },
+            }),
             onQuote,
+            // Resampled bars missed while the stream was down: reload the series.
+            () => {
+              if (!cancelled) this.requestKlineReset(resetId);
+            },
           );
           if (cancelled) {
             unsub();
@@ -2166,7 +2309,12 @@ export class MarketDataManager {
     let failures = 0;
     let lastPollOkAt = 0;
     let lastStaleKickAt = 0;
+    let endedKickFor: number | null = null;
+    let boundaryTimer: ReturnType<typeof setTimeout> | null = null;
+    let boundaryFor: number | null = null;
     const pollMs = instrument.market === 'CRYPTO' ? 3000 : 12000;
+    const intraday = isIntradayTimeframe(timeframe);
+    const spanMs = (parseTimeframe(timeframe)?.approxMinutes ?? 0) * 60_000;
     const effectiveFqt = () => fqt ?? this.settings.defaultFqt;
 
     const emitIfChanged = (bar: Candle) => {
@@ -2253,11 +2401,27 @@ export class MarketDataManager {
         failures += 1;
       } finally {
         inFlight = false;
+        scheduleBoundaryPoll();
         if (rerunRequested && active) {
           rerunRequested = false;
           void reconcileLatestBar();
         }
       }
+    };
+
+    // Poll right after the held bar's period ends, so the next bar shows up within a
+    // couple of seconds instead of at the next regular poll.
+    const scheduleBoundaryPoll = () => {
+      if (!active || !intraday || spanMs <= 0 || !latestBar) return;
+      if (boundaryFor === latestBar.timestamp && boundaryTimer) return;
+      const due = latestBar.timestamp + spanMs + BOUNDARY_POLL_DELAY_MS - Date.now();
+      if (due <= 0 || due > 6 * 60 * 60_000) return;
+      if (boundaryTimer) clearTimeout(boundaryTimer);
+      boundaryFor = latestBar.timestamp;
+      boundaryTimer = setTimeout(() => {
+        boundaryTimer = null;
+        void reconcileLatestBar();
+      }, due);
     };
 
     const refresh = () => {
@@ -2317,14 +2481,28 @@ export class MarketDataManager {
         // scale, so leave it to the reconciliation poll instead of mixing scales.
         if (latestBar && (fqt ?? this.settings.defaultFqt) !== 2) {
           const now = Date.now();
-          if (now - lastPollOkAt > pollMs * 2) {
-            // Polls stalled (sleep / network loss): the bar we hold may already
-            // have closed. Re-sync first instead of painting new prices onto it.
-            if (now - lastStaleKickAt > 3000) {
+          // The held bar's period is over: this tick belongs to the next bar, which
+          // only a poll can open. Fetch it now rather than paint onto the old bar.
+          if (hasIntradayBarEnded(latestBar.timestamp, timeframe, now)) {
+            if (endedKickFor !== latestBar.timestamp || now - lastStaleKickAt > 15_000) {
+              endedKickFor = latestBar.timestamp;
               lastStaleKickAt = now;
               void reconcileLatestBar();
             }
             return;
+          }
+          if (now - lastPollOkAt > pollMs * 2) {
+            if (now - lastStaleKickAt > 3000) {
+              lastStaleKickAt = now;
+              void reconcileLatestBar();
+            }
+            // Only drop SSE ticks when the held bar has genuinely rolled past its
+            // timeframe span (e.g. after sleep). While it is still the active
+            // forming bar (like today's 1d bar), keep live prices flowing so the
+            // chart stays in sync with the watchlist while polling recovers.
+            if (!isBarStillActiveForSse(latestBar.timestamp, timeframe, now)) {
+              return;
+            }
           }
           latestBar = {
             ...latestBar,
@@ -2343,6 +2521,7 @@ export class MarketDataManager {
     return () => {
       active = false;
       clearInterval(timer);
+      if (boundaryTimer) clearTimeout(boundaryTimer);
       this.liveRefreshers.delete(refresh);
       if (stopSse) stopSse();
     };

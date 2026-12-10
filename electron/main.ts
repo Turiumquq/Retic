@@ -12,7 +12,9 @@ import {
   type WebContents,
 } from 'electron';
 import { execFile } from 'node:child_process';
+import dns from 'node:dns';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
 import type {
@@ -46,6 +48,7 @@ import {
 import { MarketDataManager } from './data/index.js';
 import { attachWindowRecovery } from './windowRecovery.js';
 import { launchMt5Terminal } from './data/mt5Terminal.js';
+import { launchFutuOpenD } from './data/futuOpenD.js';
 import { parseCsvKlines } from './data/localCsv.js';
 import { LogoCache } from './data/logos.js';
 import { fetchCompanyFundamentals, FundamentalsCache } from './data/fundamentals.js';
@@ -61,14 +64,59 @@ const hasProxyEnv = Boolean(
     process.env.HTTP_PROXY ||
     process.env.http_proxy,
 );
+const envNoProxy = (process.env.NO_PROXY || process.env.no_proxy || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const mergedNoProxy = Array.from(new Set([...envNoProxy, '127.0.0.1', 'localhost', '::1'])).join(',');
+// Eastmoney's IPv6 edges (`push2` & `push2his`) accept TCP/TLS and then reset
+// the socket right after the HTTP request (`UND_ERR_SOCKET`). Prefer IPv4 DNS
+// answers first, falling back to the OS default for IPv6-only hosts or literals.
+type LookupCallback = (
+  err: NodeJS.ErrnoException | null,
+  address: string | dns.LookupAddress[],
+  family?: number,
+) => void;
+
+const rawDnsLookup = dns.lookup as unknown as (
+  hostname: string,
+  options: dns.LookupOptions,
+  callback: LookupCallback,
+) => void;
+
+function ipv4FirstLookup(
+  hostname: string,
+  options: dns.LookupOptions,
+  callback: LookupCallback,
+): void {
+  if (options.family === 6 || net.isIP(hostname) !== 0) {
+    rawDnsLookup(hostname, options, callback);
+    return;
+  }
+  rawDnsLookup(hostname, { ...options, family: 4 }, (err, address, family) => {
+    if (!err && address && (!Array.isArray(address) || address.length > 0)) {
+      callback(null, address, family);
+      return;
+    }
+    rawDnsLookup(hostname, options, callback);
+  });
+}
+
+const connectOpts = { lookup: ipv4FirstLookup };
+
 setGlobalDispatcher(
   hasProxyEnv
     ? new EnvHttpProxyAgent({
         keepAliveTimeout: 60_000,
         keepAliveMaxTimeout: 120_000,
-        noProxy: process.env.NO_PROXY || process.env.no_proxy || '127.0.0.1,localhost,::1',
+        noProxy: mergedNoProxy,
+        connect: connectOpts,
       })
-    : new Agent({ keepAliveTimeout: 60_000, keepAliveMaxTimeout: 120_000 }),
+    : new Agent({
+        keepAliveTimeout: 60_000,
+        keepAliveMaxTimeout: 120_000,
+        connect: connectOpts,
+      }),
 );
 
 // CRITICAL: Redirect ALL Electron userData / sessionData / cache paths off C: drive
@@ -832,7 +880,7 @@ function registerIpcHandlers(): void {
       const key = subKey(contents, subId);
       orderBookSubs.set(key, { contents, subId });
       dataManager.subscribeOrderBook(key, instrument, (update) =>
-        sendTo(contents, 'market:orderbook-update', update),
+        sendTo(contents, 'market:orderbook-update', { ...update, subId }),
       );
     },
   );
@@ -929,6 +977,20 @@ function registerIpcHandlers(): void {
   ipcMain.handle('mt5:pick-terminal-path', async (_event) => {
     const res = await dialog.showOpenDialog(senderWindow(_event.sender)!, {
       title: '选择 MetaTrader 5 客户端 (terminal64.exe)',
+      properties: ['openFile'],
+      filters: [{ name: '可执行程序', extensions: ['exe'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('futu:launch-opend', async (_event, customPath?: string) => {
+    return await launchFutuOpenD(customPath);
+  });
+
+  ipcMain.handle('futu:pick-opend-path', async (_event) => {
+    const res = await dialog.showOpenDialog(senderWindow(_event.sender)!, {
+      title: '选择富途 OpenD (Futu_OpenD.exe)',
       properties: ['openFile'],
       filters: [{ name: '可执行程序', extensions: ['exe'] }],
     });
@@ -1050,6 +1112,9 @@ void app.whenReady().then(() => {
 
   if (initial.settings.mt5Enabled && initial.settings.mt5AutoLaunchTerminal) {
     void launchMt5Terminal(initial.settings.mt5TerminalPath);
+  }
+  if (initial.settings.futuEnabled && initial.settings.futuAutoLaunchOpenD) {
+    void launchFutuOpenD(initial.settings.futuOpenDPath);
   }
 
   dataManager.setKlineResetListener((key) => {

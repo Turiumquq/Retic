@@ -8,6 +8,7 @@ import type {
   Timeframe,
 } from '../../src/shared/types.js';
 import { aggregateTo4h, parseEastmoneyTimestamp, toFiniteNumber } from './eastmoney.js';
+import { fetchSinaCnMinuteTurnover } from './sina.js';
 
 const QQ_HEADERS = {
   'User-Agent':
@@ -71,7 +72,12 @@ export function parseTencentTimestamp(raw: string): number {
  * Tencent kline row format:
  * [date, open, close, high, low, volume, ...] (O-C-H-L order!)
  */
-export function parseTencentKlineRow(row: unknown[]): Candle | null {
+/**
+ * Tencent kline row: [date, open, close, high, low, volume, …]. Adjusted HK daily+
+ * rows and A-share `newfqkline` rows add [{…}, turnover rate %, turnover in 10k];
+ * pass `withTurnover` to read it. US rows and A-share minute rows carry none.
+ */
+export function parseTencentKlineRow(row: unknown[], withTurnover = false): Candle | null {
   if (!Array.isArray(row) || row.length < 6) return null;
   const timestamp = parseTencentTimestamp(String(row[0] ?? ''));
   const open = Number(row[1]);
@@ -90,6 +96,10 @@ export function parseTencentKlineRow(row: unknown[]): Candle | null {
     return null;
   }
 
+  if (withTurnover && row.length >= 9) {
+    const amount = toFiniteNumber(row[8], 0);
+    if (amount > 0) return { timestamp, open, high, low, close, volume, turnover: amount * 10_000 };
+  }
   return { timestamp, open, high, low, close, volume };
 }
 
@@ -251,13 +261,22 @@ export async function fetchTencentKlines(
                 : 60;
       const reqCount =
         timeframe === '4h' ? Math.min(Math.max(limit * 4 + 8, 24), 640) : Math.min(endTime ? 640 : limit, 640);
+      // mkline rows carry no turnover; Sina's matching minute bars do.
+      const turnoverTask = fetchSinaCnMinuteTurnover(code, mins, reqCount).catch(() => null);
       const url = `https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=${encodeURIComponent(code)},m${mins},,${reqCount}`;
       const res = await fetch(url, { headers: QQ_HEADERS, signal: AbortSignal.timeout(8000) });
       if (!res.ok) throw new Error(`Tencent mkline HTTP ${res.status}`);
       const json = (await res.json()) as { data?: Record<string, Record<string, unknown>> };
       const rows = extractTencentKlineArray(json?.data?.[code], [`m${mins}`]);
-      let candles = rows.map(parseTencentKlineRow).filter((c): c is Candle => c !== null);
+      let candles = rows.map((row) => parseTencentKlineRow(row)).filter((c): c is Candle => c !== null);
       candles.sort((a, b) => a.timestamp - b.timestamp);
+      const turnover = await turnoverTask;
+      if (turnover && turnover.size > 0) {
+        candles = candles.map((c) => {
+          const amount = turnover.get(c.timestamp);
+          return amount ? { ...c, turnover: amount } : c;
+        });
+      }
       if (timeframe === '4h') candles = aggregateTo4h(candles);
       // mkline has no adjustment parameter and always returns 不复权 prices.
       if (fqt === 2) {
@@ -286,10 +305,13 @@ export async function fetchTencentKlines(
 
   const period = timeframe === '1w' ? 'week' : timeframe === '1M' ? 'month' : 'day';
   const adj = fqt === 1 ? 'qfq' : fqt === 2 ? 'hfq' : '';
-  const clampedLimit = Math.min(endTime ? 640 : limit, 640);
+  const clampedLimit = Math.min(endTime ? limit + 2 : limit, 640);
+  const dateRange: TencentDateRange | undefined = endTime
+    ? { end: new Date(endTime + 8 * 60 * 60 * 1000).toISOString().slice(0, 10) }
+    : undefined;
 
-  let sorted = await fetchTencentFqBars(code, period, adj, clampedLimit, secid);
-  if (fqt === 2 && isTencentCnCode(code) && sorted.length >= 2) {
+  let sorted = await fetchTencentFqBars(code, period, adj, clampedLimit, secid, dateRange);
+  if (!endTime && fqt === 2 && isTencentCnCode(code) && sorted.length >= 2) {
     try {
       const raw = await fetchTencentFqBars(code, period, '', 3, secid);
       sorted = repairTencentHfqTail(sorted, raw);
@@ -335,6 +357,8 @@ export function tencentUsSymbolCandidates(code: string, secid?: string): string[
   return [...ordered.map((s) => `${code}${s}`), code];
 }
 
+const TENCENT_KLINE_HOSTS = ['https://ifzq.gtimg.cn', 'https://web.ifzq.gtimg.cn'] as const;
+
 async function fetchTencentFqBars(
   code: string,
   period: 'day' | 'week' | 'month',
@@ -343,41 +367,68 @@ async function fetchTencentFqBars(
   secid?: string,
   dateRange?: TencentDateRange,
 ): Promise<Candle[]> {
-  const isHkOrUs = code.startsWith('hk') || code.startsWith('us');
-  // Tencent's `usfqkline/get` and `hkfqkline/get` return empty payloads when adj is
-  // blank (不复权); unadjusted HK/US bars live on `kline/kline`.
-  const useRawKlineEndpoint = adj === '' && isHkOrUs;
-  const endpoint = useRawKlineEndpoint
-    ? 'https://web.ifzq.gtimg.cn/appstock/app/kline/kline'
+  // Unadjusted (`adj === ''`) bars are served cleanly by `kline/kline` across
+  // A 股 / 港股 / 美股, avoiding both empty `hkfqkline`/`usfqkline` responses
+  // and WAF blocks on `fqkline/get`.
+  const useRawKlineEndpoint = adj === '';
+  const endpointPath = useRawKlineEndpoint
+    ? '/appstock/app/kline/kline'
     : code.startsWith('hk')
-      ? 'https://web.ifzq.gtimg.cn/appstock/app/hkfqkline/get'
+      ? '/appstock/app/hkfqkline/get'
       : code.startsWith('us')
-        ? 'https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get'
-        : 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get';
+        ? '/appstock/app/usfqkline/get'
+        : '/appstock/app/fqkline/get';
 
   const candidates = tencentUsSymbolCandidates(code, secid);
   const start = dateRange?.start ?? '';
   const end = dateRange?.end ?? '';
   let best: Candle[] = [];
 
+  // A 股: `newfqkline` serves raw / qfq / hfq rows with turnover; the older
+  // endpoints stay as a fallback.
+  const isCn = isTencentCnCode(code);
+  const endpoints = [
+    ...(isCn ? [{ path: '/appstock/app/newfqkline/get', withAdj: true }] : []),
+    { path: endpointPath, withAdj: !useRawKlineEndpoint },
+  ];
+
   for (const sym of candidates) {
-    const param = useRawKlineEndpoint
-      ? `${encodeURIComponent(sym)},${period},${start},${end},${limit}`
-      : `${encodeURIComponent(sym)},${period},${start},${end},${limit},${adj}`;
-    const url = `${endpoint}?param=${param}`;
-    const res = await fetch(url, { headers: QQ_HEADERS, signal: AbortSignal.timeout(8000) });
-    if (!res.ok) continue;
-    const json = (await res.json()) as { data?: Record<string, Record<string, unknown>> };
-    const rows = extractTencentKlineArray(json?.data?.[sym], [
-      `${adj}${period}`,
-      period,
-      `qfq${period}`,
-    ]);
+    let rows: unknown[][] = [];
+    // `web.ifzq.gtimg.cn` occasionally triggers Tencent WAF HTTP 501 while
+    // `ifzq.gtimg.cn` serves cleanly; fall back between the two hosts.
+    for (const { path: epPath, withAdj } of endpoints) {
+      const param = withAdj
+        ? `${encodeURIComponent(sym)},${period},${start},${end},${limit},${adj}`
+        : `${encodeURIComponent(sym)},${period},${start},${end},${limit}`;
+      for (const host of TENCENT_KLINE_HOSTS) {
+        const url = `${host}${epPath}?param=${param}`;
+        let res: Response;
+        try {
+          res = await fetch(url, { headers: QQ_HEADERS, signal: AbortSignal.timeout(8000) });
+        } catch {
+          continue;
+        }
+        if (!res.ok) continue;
+        let json: { data?: Record<string, Record<string, unknown>> };
+        try {
+          json = (await res.json()) as { data?: Record<string, Record<string, unknown>> };
+        } catch {
+          continue;
+        }
+        rows = extractTencentKlineArray(json?.data?.[sym], [
+          `${adj}${period}`,
+          period,
+          `qfq${period}`,
+        ]);
+        if (rows.length > 0) break;
+      }
+      if (rows.length > 0) break;
+    }
     if (rows.length === 0) continue;
 
     const dedup = new Map<number, Candle>();
     for (const row of rows) {
-      const c = parseTencentKlineRow(row);
+      const c = parseTencentKlineRow(row, code.startsWith('hk') || isCn);
       if (c) dedup.set(c.timestamp, c);
     }
     const parsed = Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp);
@@ -554,9 +605,18 @@ export async function fetchTencentQuotes(
   instruments: Instrument[],
 ): Promise<Record<string, Quote>> {
   const codeToInst = new Map<string, Instrument>();
+  const codeToAliases = new Map<string, Instrument[]>();
   for (const inst of instruments) {
     const code = secidToTencentCode(inst.secid || inst.id, inst.market);
-    if (code) codeToInst.set(code, inst);
+    if (!code) continue;
+    const primary = codeToInst.get(code);
+    if (!primary) {
+      codeToInst.set(code, inst);
+    } else if (primary.id !== inst.id) {
+      const list = codeToAliases.get(code) ?? [];
+      list.push(inst);
+      codeToAliases.set(code, list);
+    }
   }
   if (codeToInst.size === 0) return {};
 
@@ -566,7 +626,16 @@ export async function fetchTencentQuotes(
   if (!res.ok) throw new Error(`Tencent quote HTTP ${res.status}`);
   const buf = await res.arrayBuffer();
   const text = new TextDecoder('gbk').decode(buf);
-  return parseTencentQuotePayload(text, codeToInst);
+  const quotes = parseTencentQuotePayload(text, codeToInst);
+  for (const [code, aliases] of codeToAliases.entries()) {
+    const primary = codeToInst.get(code);
+    const baseQuote = primary ? quotes[primary.id] : undefined;
+    if (!baseQuote) continue;
+    for (const alias of aliases) {
+      quotes[alias.id] = { ...baseQuote, id: alias.id, symbol: alias.symbol, name: alias.name };
+    }
+  }
+  return quotes;
 }
 
 export function parseTencentOrderBookPayload(

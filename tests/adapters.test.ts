@@ -7,7 +7,10 @@ import type { Instrument } from '../src/shared/types.js';
 import {
   aggregateDailyToPeriod,
   aggregateTo4h,
+  fetchEmJsonWithRetry,
+  getEastmoneyPushCooldownRemainingMs,
   parseEastmoneyKlineLine,
+  resetEastmoneyCircuitsForTest,
   sanitizeEastmoneyQuoteRow,
 } from '../electron/data/eastmoney.js';
 import { parseBinanceKlineRow } from '../electron/data/binance.js';
@@ -15,6 +18,7 @@ import { parseGateKlineRow, toGatePair } from '../electron/data/gate.js';
 import { parseCsvKlines } from '../electron/data/localCsv.js';
 import {
   fetchTencentKlines,
+  fetchTencentQuotes,
   parseTencent5DayMinutePayload,
   parseTencentKlineRow,
   parseTencentQuotePayload,
@@ -22,6 +26,7 @@ import {
   tencentUsSymbolCandidates,
 } from '../electron/data/tencent.js';
 import {
+  fetchSinaQuotes,
   instrumentToSinaQuoteCode,
   isSinaIntradaySeriesStale,
   parseSinaFuturesRow,
@@ -33,13 +38,11 @@ import {
   secidToSinaUsSymbol,
 } from '../electron/data/sina.js';
 import {
-  computeFutuHistoryDateRange,
   FUTU_MARKET,
   instrumentToFutuSecurity,
   parseFutuKLine,
   parseFutuSnapshot,
   timeframeToFutuKLType,
-  timeframeToFutuSubType,
 } from '../electron/data/futu.js';
 import {
   filterAndRankMt5Symbols,
@@ -50,6 +53,7 @@ import {
   resolveMt5InstrumentToFallback,
 } from '../electron/data/mt5.js';
 import { resolveMt5TerminalPath } from '../electron/data/mt5Terminal.js';
+import { resolveFutuOpenDPath } from '../electron/data/futuOpenD.js';
 
 describe('Multi-market Data Adapters', () => {
   it('parses Eastmoney O-C-H-L kline format and CST timestamps accurately', () => {
@@ -131,6 +135,12 @@ describe('Multi-market Data Adapters', () => {
     assert.equal(daily.close, 1460.21);
     assert.equal(daily.high, 1464.99);
     assert.equal(daily.low, 1432.1);
+
+    // Adjusted HK daily rows end with turnover in 10k HKD; A-share rows have none.
+    const hkRow = ['2026-12-09', '346.600', '347.600', '350.400', '344.600', '18319543.000', {}, '0.200', '638150.519'];
+    assert.equal(parseTencentKlineRow(hkRow, true)?.turnover, 6_381_505_190);
+    assert.equal(parseTencentKlineRow(hkRow)?.turnover, undefined);
+    assert.equal(daily.turnover, undefined);
 
     const m5 = parseTencentKlineRow([
       '202611251130',
@@ -408,7 +418,7 @@ describe('Multi-market Data Adapters', () => {
         source: 'eastmoney',
         secid: '100.NDX',
       }),
-      { market: FUTU_MARKET.US, code: '.NDX' },
+      null,
     );
     assert.deepEqual(
       instrumentToFutuSecurity({
@@ -479,12 +489,6 @@ describe('Multi-market Data Adapters', () => {
 
     assert.equal(timeframeToFutuKLType('15m'), 7);
     assert.equal(timeframeToFutuKLType('4h'), 15);
-    assert.equal(timeframeToFutuSubType('15m'), 8);
-    assert.equal(timeframeToFutuSubType('4h'), 21);
-
-    const range = computeFutuHistoryDateRange('1d', 100, Date.parse('2026-11-25T00:00:00+08:00'));
-    assert.equal(range.endTime, '2026-11-25');
-    assert.ok(range.beginTime < range.endTime);
 
     assert.equal(
       parseFutuKLine({ isBlank: true, time: '2026-11-25 10:00:00' }, FUTU_MARKET.HK),
@@ -739,6 +743,25 @@ describe('Multi-market Data Adapters', () => {
     }
   });
 
+  it('resolves Futu OpenD executable from explicit path, nested search roots, or returns null', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'antitrade-opend-'));
+    try {
+      const emptyRoot = path.join(tmpRoot, 'empty');
+      fs.mkdirSync(emptyRoot, { recursive: true });
+      assert.equal(resolveFutuOpenDPath('', [emptyRoot]), null);
+
+      const nestedDir = path.join(tmpRoot, 'Futu_OpenD_9.0', 'Futu_OpenD_9.0_Windows');
+      fs.mkdirSync(nestedDir, { recursive: true });
+      const exePath = path.join(nestedDir, 'FutuOpenD.exe');
+      fs.writeFileSync(exePath, '');
+
+      assert.equal(resolveFutuOpenDPath(exePath, [emptyRoot]), path.resolve(exePath));
+      assert.equal(resolveFutuOpenDPath('', [tmpRoot]), exePath);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it('parses Sina US gb_* regular + extended-hours quotes and Futu pre/post/overnight snapshots', () => {
     assert.equal(parseSinaUsExtendedSession('Dec 01 05:54AM EST'), 'pre');
     assert.equal(parseSinaUsExtendedSession('Nov 30 07:59PM EST'), 'post');
@@ -884,6 +907,43 @@ describe('Multi-market Data Adapters', () => {
     }
   });
 
+  it('passes end date for Tencent historical paging and fails over across Tencent hosts on HTTP 501', async () => {
+    const origFetch = globalThis.fetch;
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: string | URL) => {
+      const url = String(input);
+      seen.push(url);
+      if (url.startsWith('https://ifzq.gtimg.cn/')) {
+        return new Response('<html>waf</html>', { status: 501 });
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            sz300750: {
+              qfqday: [
+                ['2024-04-18', '190', '192', '194', '189', '100'],
+                ['2024-04-19', '192', '193', '195', '191', '120'],
+                ['2024-04-22', '193', '195', '196', '192', '130'],
+              ],
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    try {
+      const endTs = Date.parse('2024-04-22T00:00:00+08:00');
+      const bars = await fetchTencentKlines('0.300750', '1d', 50, 1, 'CN_A', endTs);
+      assert.equal(bars.length, 2, 'strictly earlier than endTime');
+      assert.equal(seen.length, 2, 'fails over from 501 host to mirror host');
+      assert.ok(seen[0].includes('param=sz300750,day,,2024-04-22,52,qfq'));
+      assert.ok(seen[1].startsWith('https://web.ifzq.gtimg.cn/'));
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   it('detects stale frozen Sina intraday series and maps MT5 instruments to free fallbacks', () => {
     const nowMs = Date.parse('2026-12-08T12:00:00Z');
     assert.equal(
@@ -962,5 +1022,102 @@ describe('Multi-market Data Adapters', () => {
       secid: 'GER40',
     });
     assert.equal(fbNone, null);
+  });
+
+  it('uses progressive backoff and single-probe half-open recovery for Eastmoney push circuit', async () => {
+    resetEastmoneyCircuitsForTest();
+    const origFetch = globalThis.fetch;
+    const origNow = Date.now;
+    let fakeNow = 1_000_000;
+    let calls = 0;
+    let shouldFail = true;
+    Date.now = () => fakeNow;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      if (shouldFail) throw new Error('socket closed');
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      // Two failures trip the breaker to 60s
+      await assert.rejects(() => fetchEmJsonWithRetry('https://push2his.eastmoney.com/test', 1000));
+      await assert.rejects(() => fetchEmJsonWithRetry('https://push2his.eastmoney.com/test', 1000));
+      assert.equal(calls, 4); // 2 attempts each before trip
+      assert.equal(getEastmoneyPushCooldownRemainingMs('push2his'), 60_000);
+
+      // During cooldown, fails fast without invoking fetch
+      await assert.rejects(() => fetchEmJsonWithRetry('https://push2his.eastmoney.com/test', 1000));
+      assert.equal(calls, 4);
+
+      // Advance past 60s: half-open probe makes only 1 attempt and backs off to 180s
+      fakeNow += 61_000;
+      await assert.rejects(() => fetchEmJsonWithRetry('https://push2his.eastmoney.com/test', 1000));
+      assert.equal(calls, 5);
+      assert.equal(getEastmoneyPushCooldownRemainingMs('push2his'), 180_000);
+
+      // Advance past 180s and recover: resets breaker cleanly
+      fakeNow += 181_000;
+      shouldFail = false;
+      const res = await fetchEmJsonWithRetry<{ ok: boolean }>('https://push2his.eastmoney.com/test', 1000);
+      assert.equal(res.ok, true);
+      assert.equal(getEastmoneyPushCooldownRemainingMs('push2his'), 0);
+
+      // TimeoutError skips the 2nd retry attempt so failover happens promptly
+      const beforeTimeoutCalls = calls;
+      globalThis.fetch = (async () => {
+        calls += 1;
+        const err = new Error('timed out');
+        err.name = 'TimeoutError';
+        throw err;
+      }) as typeof fetch;
+      await assert.rejects(() => fetchEmJsonWithRetry('https://push2his.eastmoney.com/test', 1000));
+      assert.equal(calls - beforeTimeoutCalls, 1);
+    } finally {
+      globalThis.fetch = origFetch;
+      Date.now = origNow;
+      resetEastmoneyCircuitsForTest();
+    }
+  });
+
+  it('fans out Tencent and Sina quotes when multiple instruments map to the same upstream code', async () => {
+    const origFetch = globalThis.fetch;
+    const encoder = new TextEncoder();
+    const nvda: Instrument = { id: '105.NVDA', symbol: 'NVDA', name: 'NVIDIA', market: 'US', source: 'eastmoney', secid: '105.NVDA' };
+    const mt5Nvda: Instrument = { id: 'mt5:NVDA.NAS', symbol: 'NVDA.NAS', name: 'NVDA MT5', market: 'US', source: 'mt5', secid: '105.NVDA' };
+    const xau: Instrument = { id: '122.XAU', symbol: 'XAU', name: 'Gold', market: 'FUTURES', source: 'eastmoney', secid: '122.XAU' };
+    const mt5Xau: Instrument = { id: 'mt5:XAUUSD', symbol: 'XAUUSD', name: 'XAUUSD', market: 'FUTURES', source: 'mt5', secid: '122.XAU' };
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('qt.gtimg.cn')) {
+        const fields = Array(40).fill('0');
+        fields[3] = '185.5';
+        fields[4] = '180.0';
+        fields[5] = '181.0';
+        fields[31] = '5.5';
+        fields[32] = '3.06';
+        fields[33] = '186.0';
+        fields[34] = '180.5';
+        return new Response(encoder.encode(`v_usNVDA="${fields.join('~')}";`), { status: 200 });
+      }
+      return new Response(
+        encoder.encode('var hq_str_hf_XAU="4680.5,0,4680.1,4680.9,4700.0,4650.0,10:00:00,4660.0,4665.0,100";'),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    try {
+      const qq = await fetchTencentQuotes([nvda, mt5Nvda]);
+      assert.equal(qq['105.NVDA']?.price, 185.5);
+      assert.equal(qq['mt5:NVDA.NAS']?.price, 185.5);
+      assert.equal(qq['mt5:NVDA.NAS']?.id, 'mt5:NVDA.NAS');
+
+      const sina = await fetchSinaQuotes([xau, mt5Xau]);
+      assert.equal(sina['122.XAU']?.price, 4680.5);
+      assert.equal(sina['mt5:XAUUSD']?.price, 4680.5);
+      assert.equal(sina['mt5:XAUUSD']?.id, 'mt5:XAUUSD');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

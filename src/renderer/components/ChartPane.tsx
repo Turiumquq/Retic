@@ -94,6 +94,7 @@ import {
   syncIndicatorsOnChart,
   applyIndicatorPrecisionOnChart,
   syncPercentageYAxisBaseline,
+  refreshPercentageYAxisBase,
   syncUsSessionBackground,
   timeframeToPeriod,
   updateChartDrawing,
@@ -124,6 +125,7 @@ import {
   formatVolumeCompact,
 } from '../utils/chartFormat.js';
 import { getEffectivePrecision } from '../utils/watchlistUtils.js';
+import { LiveBarBuffer, placeOlderBar } from '../utils/liveBars.js';
 import {
   getKlineSnapshot,
   resolveEmptyInitRetryDelayMs,
@@ -678,7 +680,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     };
     chart.subscribeAction('onPaneDrag', onPaneDrag);
 
-    const onViewChange = () => setViewRev((n) => n + 1);
+    const onViewChange = () => {
+      refreshPercentageYAxisBase(chart);
+      setViewRev((n) => n + 1);
+    };
     chart.subscribeAction('onZoom', onViewChange);
     chart.subscribeAction('onScroll', onViewChange);
     chart.subscribeAction('onVisibleRangeChange', onViewChange);
@@ -704,110 +709,163 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       setReloadNonce((n) => n + 1);
     });
 
-    const offLive = window.tradingAPI.onKlineUpdate(({ subId: incomingId, candle }) => {
-      if (replayDataRef.current) return;
-      if (incomingId === subId && liveCbRef.current) {
-        if (chart.getDataList().length === 0) {
-          // Live stream is already delivering ticks while history is still empty:
-          // pull full history instead of dropping ticks forever.
-          const now = Date.now();
-          if (now - lastEmptyHealAtRef.current >= 2500) {
-            lastEmptyHealAtRef.current = now;
-            clearEmptyRetry();
-            chart.resetData();
-          }
-          return;
-        }
-        const curSlot = slotRef.current;
-        const filter = effectiveSessionFilterRef.current;
-        if (isAreaChartRef.current) {
-          const curSettings = settingsRef.current;
-          const cache = rawAreaBarsCacheRef.current;
-          if (cache && cache.bars.length > 0) {
-            const lastIdx = cache.bars.length - 1;
-            if (cache.bars[lastIdx].timestamp === candle.timestamp) {
-              cache.bars[lastIdx] = candle;
-            } else if (candle.timestamp > cache.bars[lastIdx].timestamp) {
-              cache.bars.push(candle);
-            }
-          }
-          if (
-            isUsSessionInstrument(curSlot.instrument) &&
-            filter !== 'all' &&
-            !doesBarMatchUsSessionFilter(candle.timestamp, curSlot.timeframe, filter)
-          ) {
-            return;
-          }
-          if (areaDayOffsetRef.current > 0) return;
-          const activeDay = areaDayInfoRef.current.dayKey;
-          const tickDay = getAreaTradingDayKey(
-            candle.timestamp,
-            curSlot.instrument,
-            curSettings.timezone,
-          );
-          if (activeDay && tickDay !== activeDay) {
-            rawAreaBarsCacheRef.current = null;
-            setReloadNonce((n) => n + 1);
-            return;
-          }
-          const tlState = areaTimelineStateRef.current;
-          if (!tlState) {
-            liveCbRef.current(candle);
-            syncLastBarHud(chart);
-            setDataRev((n) => n + 1);
-            return;
-          }
-          const slotIdx = resolveSlotIndexForTimestamp(
-            candle.timestamp,
-            tlState.timeline,
-            tlState.closeStamped,
-          );
-          if (slotIdx < 0 || slotIdx >= tlState.timeline.totalSlots) return;
-          if (slotIdx < tlState.lastSlot) return;
+    // Live bars are applied once per frame: a burst of ticks costs one chart update
+    // and one React render instead of one each.
+    const liveBuffer = new LiveBarBuffer<Candle>();
+    let liveFlushRaf: number | null = null;
+    let liveFlushTimer: ReturnType<typeof setTimeout> | null = null;
+    const cancelLiveFlush = () => {
+      if (liveFlushRaf !== null) cancelAnimationFrame(liveFlushRaf);
+      if (liveFlushTimer !== null) clearTimeout(liveFlushTimer);
+      liveFlushRaf = null;
+      liveFlushTimer = null;
+    };
 
-          const dataList = chart.getDataList();
-          const prevClose = dataList[dataList.length - 1]?.close ?? candle.close;
-          if (slotIdx > tlState.lastSlot) {
-            for (let gap = tlState.lastSlot + 1; gap < slotIdx; gap++) {
-              liveCbRef.current({
-                timestamp: tlState.timeline.slotTimestamps[gap],
-                open: prevClose,
-                high: prevClose,
-                low: prevClose,
-                close: prevClose,
-                volume: 0,
-              });
-            }
-            liveCbRef.current({
-              ...candle,
-              timestamp: tlState.timeline.slotTimestamps[slotIdx],
-            });
-            tlState.lastSlot = slotIdx;
-            fitFixedSessionAreaViewport(chart, {
-              totalSlots: tlState.timeline.totalSlots,
-              lastSlot: slotIdx,
-              endInset: areaEndInsetRef.current,
-            });
+    /** Writes a bar behind the last one in place, then re-feeds the last bar to redraw. */
+    const applyOlderBar = (bar: KLineData): boolean => {
+      const feed = liveCbRef.current;
+      const list = chart.getDataList();
+      const last = list[list.length - 1];
+      if (!feed || !last || !placeOlderBar(list, bar)) return false;
+      feed(last);
+      return true;
+    };
+
+    /** Applies one live bar; true when the chart changed. */
+    const applyLiveCandle = (candle: Candle): boolean => {
+      const feed = liveCbRef.current;
+      if (!feed) return false;
+      if (chart.getDataList().length === 0) {
+        // Live stream is already delivering ticks while history is still empty:
+        // pull full history instead of dropping ticks forever.
+        const now = Date.now();
+        if (now - lastEmptyHealAtRef.current >= 2500) {
+          lastEmptyHealAtRef.current = now;
+          clearEmptyRetry();
+          chart.resetData();
+        }
+        return false;
+      }
+      const curSlot = slotRef.current;
+      const filter = effectiveSessionFilterRef.current;
+      if (isAreaChartRef.current) {
+        const curSettings = settingsRef.current;
+        const cache = rawAreaBarsCacheRef.current;
+        if (cache && cache.bars.length > 0) {
+          const lastIdx = cache.bars.length - 1;
+          if (cache.bars[lastIdx].timestamp === candle.timestamp) {
+            cache.bars[lastIdx] = candle;
+          } else if (candle.timestamp > cache.bars[lastIdx].timestamp) {
+            cache.bars.push(candle);
           } else {
-            liveCbRef.current({
-              ...candle,
-              timestamp: tlState.timeline.slotTimestamps[slotIdx],
-            });
+            placeOlderBar(cache.bars, candle);
           }
-          syncLastBarHud(chart);
-          setDataRev((n) => n + 1);
-          return;
         }
         if (
+          isUsSessionInstrument(curSlot.instrument) &&
           filter !== 'all' &&
           !doesBarMatchUsSessionFilter(candle.timestamp, curSlot.timeframe, filter)
         ) {
-          return;
+          return false;
         }
-        liveCbRef.current(candle);
+        if (areaDayOffsetRef.current > 0) return false;
+        const activeDay = areaDayInfoRef.current.dayKey;
+        const tickDay = getAreaTradingDayKey(
+          candle.timestamp,
+          curSlot.instrument,
+          curSettings.timezone,
+        );
+        if (activeDay && tickDay !== activeDay) {
+          // A late correction of the previous day's last bar is not a new day.
+          if (tickDay < activeDay) return false;
+          rawAreaBarsCacheRef.current = null;
+          setReloadNonce((n) => n + 1);
+          return false;
+        }
+        const tlState = areaTimelineStateRef.current;
+        if (!tlState) {
+          const list = chart.getDataList();
+          if (candle.timestamp < list[list.length - 1].timestamp) return applyOlderBar(candle);
+          feed(candle);
+          return true;
+        }
+        const slotIdx = resolveSlotIndexForTimestamp(
+          candle.timestamp,
+          tlState.timeline,
+          tlState.closeStamped,
+        );
+        if (slotIdx < 0 || slotIdx >= tlState.timeline.totalSlots) return false;
+        if (slotIdx < tlState.lastSlot) {
+          return applyOlderBar({ ...candle, timestamp: tlState.timeline.slotTimestamps[slotIdx] });
+        }
+
+        const dataList = chart.getDataList();
+        const prevClose = dataList[dataList.length - 1]?.close ?? candle.close;
+        if (slotIdx > tlState.lastSlot) {
+          for (let gap = tlState.lastSlot + 1; gap < slotIdx; gap++) {
+            feed({
+              timestamp: tlState.timeline.slotTimestamps[gap],
+              open: prevClose,
+              high: prevClose,
+              low: prevClose,
+              close: prevClose,
+              volume: 0,
+            });
+          }
+          feed({
+            ...candle,
+            timestamp: tlState.timeline.slotTimestamps[slotIdx],
+          });
+          tlState.lastSlot = slotIdx;
+          fitFixedSessionAreaViewport(chart, {
+            totalSlots: tlState.timeline.totalSlots,
+            lastSlot: slotIdx,
+            endInset: areaEndInsetRef.current,
+          });
+        } else {
+          feed({
+            ...candle,
+            timestamp: tlState.timeline.slotTimestamps[slotIdx],
+          });
+        }
+        return true;
+      }
+      if (
+        filter !== 'all' &&
+        !doesBarMatchUsSessionFilter(candle.timestamp, curSlot.timeframe, filter)
+      ) {
+        return false;
+      }
+      const list = chart.getDataList();
+      if (candle.timestamp < list[list.length - 1].timestamp) return applyOlderBar(candle);
+      feed(candle);
+      return true;
+    };
+
+    const flushLive = () => {
+      cancelLiveFlush();
+      if (replayDataRef.current || !liveCbRef.current) {
+        liveBuffer.clear();
+        return;
+      }
+      let changed = false;
+      for (const candle of liveBuffer.drain()) {
+        if (applyLiveCandle(candle)) changed = true;
+      }
+      if (changed) {
         syncLastBarHud(chart);
         setDataRev((n) => n + 1);
       }
+    };
+
+    const offLive = window.tradingAPI.onKlineUpdate(({ subId: incomingId, candle }) => {
+      if (replayDataRef.current) return;
+      if (incomingId !== subId || !liveCbRef.current) return;
+      liveBuffer.add(candle);
+      // The frame callback is the usual path; the timer keeps bars flowing while the
+      // window is hidden and frames are paused.
+      if (liveFlushRaf === null) liveFlushRaf = requestAnimationFrame(flushLive);
+      if (liveFlushTimer === null) liveFlushTimer = setTimeout(flushLive, 250);
     });
 
     chart.setDataLoader({
@@ -894,10 +952,14 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               const retryKey = `area|${curSlot.instrument.id}|${filter}`;
               const attempt =
                 emptyRetryRef.current.key === retryKey ? emptyRetryRef.current.count : 0;
-              const retryDelay = resolveEmptyInitRetryDelayMs(attempt, {
-                isLocal: curSlot.instrument.source === 'local',
-                hasSessionFilter: false,
-              });
+              const isMt5Disabled = curSlot.instrument.source === 'mt5' && !curSettings.mt5Enabled;
+              const retryDelay =
+                isMt5Disabled || attempt >= 2
+                  ? null
+                  : resolveEmptyInitRetryDelayMs(attempt, {
+                      isLocal: curSlot.instrument.source === 'local',
+                      hasSessionFilter: false,
+                    });
               if (retryDelay !== null) {
                 clearEmptyRetry();
                 emptyRetryRef.current.key = retryKey;
@@ -1148,12 +1210,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               const attempt =
                 emptyRetryRef.current.key === retryKey ? emptyRetryRef.current.count : 0;
               const isMt5Disabled = curSlot.instrument.source === 'mt5' && !curSettings.mt5Enabled;
-              const retryDelay = isMt5Disabled
-                ? null
-                : resolveEmptyInitRetryDelayMs(attempt, {
-                    isLocal: curSlot.instrument.source === 'local',
-                    hasSessionFilter: filter !== 'all',
-                  });
+              const retryDelay =
+                isMt5Disabled || attempt >= 2
+                  ? null
+                  : resolveEmptyInitRetryDelayMs(attempt, {
+                      isLocal: curSlot.instrument.source === 'local',
+                      hasSessionFilter: filter !== 'all',
+                    });
               if (retryDelay !== null) {
                 clearEmptyRetry();
                 emptyRetryRef.current.key = retryKey;
@@ -1204,10 +1267,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             clearEmptyRetry();
             emptyRetryRef.current.key = retryKey;
             emptyRetryRef.current.count = attempt + 1;
-            const retryDelay = resolveEmptyInitRetryDelayMs(attempt, {
-              isLocal: false,
-              hasSessionFilter: false,
-            });
+            const retryDelay =
+              attempt >= 2
+                ? null
+                : resolveEmptyInitRetryDelayMs(attempt, {
+                    isLocal: false,
+                    hasSessionFilter: false,
+                  });
             if (retryDelay !== null) {
               emptyRetryRef.current.timer = setTimeout(() => {
                 emptyRetryRef.current.timer = null;
@@ -1230,6 +1296,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         }
       },
       subscribeBar: ({ callback }) => {
+        liveBuffer.clear();
+        cancelLiveFlush();
         liveCbRef.current = callback;
         const curSlot = slotRef.current;
         void window.tradingAPI.subscribeKline(
@@ -1241,6 +1309,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         );
       },
       unsubscribeBar: () => {
+        liveBuffer.clear();
+        cancelLiveFlush();
         liveCbRef.current = null;
         void window.tradingAPI.unsubscribeKline(subId);
       },
@@ -1398,6 +1468,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       chart.unsubscribeAction('onVisibleRangeChange', onViewChange);
       offLive();
       offReset();
+      cancelLiveFlush();
+      liveBuffer.clear();
       liveCbRef.current = null;
       void window.tradingAPI.unsubscribeKline(subId);
       cleanupChartCustomRuntimes(chart);
@@ -1535,7 +1607,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       instrument: slot.instrument,
       fallbackTimezone: settings.timezone,
       showVwap: settings.areaShowVwap !== false,
-      showHighLowMark: settings.showHighLowMark,
       baseline: areaBaseline,
       precision: effectivePrecision,
       yAxisPosition: settings.yAxisPosition,
@@ -1544,15 +1615,12 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       fontFamily: labOverrides?.highLowFont ?? labOverrides?.fontFamily,
       vwapColor: labOverrides?.areaVwapColor,
       baselineColor: labOverrides?.areaBaselineColor,
-      highColor: labOverrides?.highColor,
-      lowColor: labOverrides?.lowColor,
     });
   }, [
     isAreaChart,
     slot.instrument,
     settings.timezone,
     settings.areaShowVwap,
-    settings.showHighLowMark,
     settings.yAxisPosition,
     areaBaseline?.price,
     areaBaseline?.label,
@@ -2351,6 +2419,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     ? formatTurnoverCompact(hoverTooltip.bar.turnover)
     : null;
   const tooltipCardHeight = tooltipTurnover ? 228 : 206;
+  const hudTurnover = hudBar ? formatTurnoverCompact(hudBar.turnover) : null;
   const tooltipLeft = hoverTooltip
     ? hoverTooltip.x + 18 + tooltipCardWidth > hostW - 10
       ? Math.max(10, hoverTooltip.x - tooltipCardWidth - 18)
@@ -2452,25 +2521,91 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   };
 
   const canvasMenuNodes: ContextMenuNode[] = [];
-  if (canvasMenu?.price !== undefined) {
-    const price = canvasMenu.price;
+  if (canvasMenu) {
+    const menuDrawingCount = drawingsMap[getDrawingKey(slot)]?.length ?? 0;
+    const sep = (key: string) => {
+      if (canvasMenuNodes.length > 0) canvasMenuNodes.push({ type: 'separator', key });
+    };
     canvasMenuNodes.push({
       type: 'item',
-      key: 'alert',
-      label: `在 ${price.toFixed(effectivePrecision)} 添加警报`,
-      onClick: () => openAlertEditor({ instrument: slot.instrument, price }),
-    });
-  }
-  if (isUsSession && !isAreaChart) {
-    if (canvasMenuNodes.length > 0) canvasMenuNodes.push({ type: 'separator', key: 'sep-rth' });
-    canvasMenuNodes.push({
-      type: 'item',
-      key: 'rth',
-      label: '仅显示常规时段',
-      checked: rthOnly,
+      key: 'reset-view',
+      label: '重置图表视图',
       onClick: () => {
-        updateSettings({ usRegularHoursOnly: !rthOnly });
+        const chart = chartRef.current;
+        if (!chart) return;
+        if (!isAreaChart) {
+          restoreCandleBarSpace(chart);
+          chart.scrollToRealTime();
+        }
+        handleResetYAxisAuto();
       },
+    });
+    if (canvasMenu.price !== undefined) {
+      const price = canvasMenu.price;
+      const priceText = price.toFixed(effectivePrecision);
+      sep('sep-price');
+      canvasMenuNodes.push(
+        {
+          type: 'item',
+          key: 'copy-price',
+          label: `复制价格 ${priceText}`,
+          onClick: () => {
+            void navigator.clipboard.writeText(priceText);
+          },
+        },
+        {
+          type: 'item',
+          key: 'alert',
+          label: `在 ${priceText} 添加警报`,
+          onClick: () => openAlertEditor({ instrument: slot.instrument, price }),
+        },
+      );
+    }
+    if (isUsIntraday && !isAreaChart) {
+      sep('sep-rth');
+      canvasMenuNodes.push({
+        type: 'item',
+        key: 'rth',
+        label: '仅显示常规时段',
+        checked: rthOnly,
+        onClick: () => {
+          updateSettings({ usRegularHoursOnly: !rthOnly });
+        },
+      });
+    }
+    if (menuDrawingCount > 0 || activeIndicators.length > 0) {
+      sep('sep-remove');
+      if (menuDrawingCount > 0) {
+        canvasMenuNodes.push({
+          type: 'item',
+          key: 'remove-drawings',
+          label: `移除 ${menuDrawingCount} 个绘图`,
+          danger: true,
+          onClick: () => {
+            setActiveDrawingTool(null);
+            useAppStore.getState().dispatchDrawingCommand(slot.slotId, 'clear');
+          },
+        });
+      }
+      if (activeIndicators.length > 0) {
+        const ids = activeIndicators.map((ind) => ind.instanceId);
+        canvasMenuNodes.push({
+          type: 'item',
+          key: 'remove-indicators',
+          label: `移除 ${ids.length} 个指标`,
+          danger: true,
+          onClick: () => {
+            for (const id of ids) removeIndicator(slot.slotId, id);
+          },
+        });
+      }
+    }
+    sep('sep-settings');
+    canvasMenuNodes.push({
+      type: 'item',
+      key: 'settings',
+      label: '设置…',
+      onClick: () => openSettingsAt('chart'),
     });
   }
   const alertMenuNodes: ContextMenuNode[] = alertMenu
@@ -2635,7 +2770,6 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           if ((e.target as HTMLElement).closest('button, input, .chart-hud')) return;
           const rect = e.currentTarget.getBoundingClientRect();
           const price = priceAtHostY(e.clientY - rect.top);
-          if (price === null && (!isUsSession || isAreaChart)) return;
           setCanvasMenu({ x: e.clientX, y: e.clientY, price: price ?? undefined });
         }}
         onMouseLeave={() => {
@@ -2984,6 +3118,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                     <span style={{ color: 'var(--text-muted)' }}>
                       量 {formatVolumeCompact(hudBar.volume)}
                     </span>
+                    {hudTurnover && (
+                      <span style={{ color: 'var(--text-muted)' }}>额 {hudTurnover}</span>
+                    )}
                   </>
                 ) : (
                   <>
@@ -3007,6 +3144,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                     <span style={{ color: 'var(--text-muted)' }}>
                       量 {formatVolumeCompact(hudBar.volume)}
                     </span>
+                    {hudTurnover && (
+                      <span style={{ color: 'var(--text-muted)' }}>额 {hudTurnover}</span>
+                    )}
                   </>
                 )}
               </div>
@@ -3482,6 +3622,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           snapshot={editingSnapshot}
           precision={effectivePrecision}
           bars={chartRef.current?.getDataList() ?? []}
+          logScale={slot.yAxisMode === 'logarithm'}
           onPreview={handlePreviewModal}
           onConfirm={handleConfirmModal}
           onCancel={handleCancelModal}
