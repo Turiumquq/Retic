@@ -1,0 +1,18 @@
+{
+  "productName": "Retic 安装程序",
+  "identifier": "com.retic.setup",
+  "build": {
+    "frontendDist": "./ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["../resources/icon/icon.ico"]
+  }
+}

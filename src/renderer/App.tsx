@@ -12,6 +12,7 @@ import { IndicatorParamsModal } from './components/IndicatorParamsModal.js';
 import { ScriptEditorDrawer } from './components/ScriptEditorDrawer.js';
 import { SettingsModal } from './components/SettingsModal.js';
 import { AlertEditorModal } from './components/AlertEditorModal.js';
+import { AlertToastStack } from './components/AlertToastStack.js';
 import { QuickTimeframeModal } from './components/QuickTimeframeModal.js';
 import { ThemeLabPanel } from './components/ThemeLabPanel.js';
 import { FundamentalsDrawer } from './components/fundamentals/FundamentalsDrawer.js';
@@ -67,6 +68,15 @@ export const App: React.FC = () => {
     };
     const timer = setInterval(tick, 15_000);
     return () => clearInterval(timer);
+  }, []);
+
+  // Clicking a Windows alert notification opens its symbol in the active chart.
+  useEffect(() => {
+    const off = window.tradingAPI?.onAlertNotificationClick?.((instrument) => {
+      const s = useAppStore.getState();
+      s.setSlotInstrument(s.activeSlotId, instrument);
+    });
+    return () => off?.();
   }, []);
 
   useEffect(() => {
@@ -346,6 +356,7 @@ export const App: React.FC = () => {
       <QuickTimeframeModal seed={quickTfSeed} onClose={() => setQuickTfSeed(null)} />
 
       <AppTooltip />
+      <AlertToastStack />
 
       {toast && (
         <div className={`app-toast ${toast.tone}`}>

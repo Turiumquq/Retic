@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Retic 安装程序</title>
+<link rel="stylesheet" href="setup.css">
+</head>
+<body data-state="start">
+  <!-- Harbor dawn: ring-halftone sky, brightening as the install runs (dawn.js) -->
+  <canvas class="sky" id="sky" aria-hidden="true"></canvas>
+
+  <header class="title" data-tauri-drag-region>
+    <span class="ctl">
+      <button id="min" aria-label="最小化"><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></button>
+      <button id="close" aria-label="关闭"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
+    </span>
+  </header>
+
+  <main class="col">
+    <img class="logo" src="logo.png" alt="">
+    <h1 id="h1">Retic</h1>
+    <p class="sub" id="sub"></p>
+  </main>
+
+  <section class="act">
+    <div class="pane start">
+      <button class="btn" id="go">安装</button>
+      <div class="path" id="pathrow">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4.5a1 1 0 0 1 1-1h3.2l1.5 1.6h6.3a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg>
+        <span id="path"></span>
+        <button class="link" id="change">更改</button>
+      </div>
+    </div>
+    <div class="pane busy">
+      <div class="track"><div class="fill"></div></div>
+      <b class="pct" id="pct">0%</b>
+    </div>
+    <div class="pane done">
+      <button class="btn" id="launch">启动 Retic</button>
+      <label class="check"><input type="checkbox" id="shortcut" checked>创建桌面快捷方式</label>
+    </div>
+    <div class="pane fail">
+      <button class="btn" id="retry">重试</button>
+    </div>
+  </section>
+
+  <script src="dawn.js"></script>
+  <script src="setup.js"></script>
+</body>
+</html>

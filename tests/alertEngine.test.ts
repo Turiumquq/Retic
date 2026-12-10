@@ -223,3 +223,148 @@ test('optional fields survive persistence and drag edits; full edits replace the
   assert.equal(edited.message, undefined);
   assert.equal(describeAlert(a, 2), '任一方向穿越 10.00 且 价格大于等于 9.00');
 });
+
+// ---------------------------------------------------------------------------
+// Indicator / script-signal alerts
+
+import { evaluateBarAlert, type BarFrame } from '../src/shared/alertEngine.js';
+import { describeBarTrigger } from '../src/renderer/utils/alertToast.js';
+
+const kdj = {
+  source: 'builtin' as const,
+  name: 'KDJ',
+  calcParams: [9, 3, 3],
+  lineTitles: { k: 'K', d: 'D', j: 'J' },
+};
+
+function frame(left: Array<number | null>, right: Array<number | null>, extra: Partial<BarFrame> = {}): BarFrame {
+  const n = left.length;
+  return {
+    times: Array.from({ length: n }, (_, i) => (i + 1) * 1000),
+    high: Array.from({ length: n }, () => 110),
+    low: Array.from({ length: n }, () => 90),
+    close: Array.from({ length: n }, () => 100),
+    left,
+    right,
+    ...extra,
+  };
+}
+
+test('indicator conditions persist and read as one line of text', () => {
+  const cond: AlertCondition = {
+    kind: 'indicator',
+    timeframe: '15m',
+    indicator: kdj,
+    left: { type: 'line', line: 'j' },
+    op: 'crossUp',
+    right: { type: 'value', value: 100 },
+    confirm: 'close',
+  };
+  const a = normalizeAlert(JSON.parse(JSON.stringify(make(cond))));
+  assert.deepEqual(a?.condition, cond);
+  assert.equal(describeAlertCondition(cond, 2), '15m KDJ(9,3,3) J 上穿 100');
+  assert.equal(describeAlertCondition(cond, 2, false), 'KDJ(9,3,3) J 上穿 100');
+  const kd: AlertCondition = { ...cond, left: { type: 'line', line: 'k' }, right: { type: 'line', line: 'd' } };
+  assert.equal(describeAlertCondition(kd, 2, false), 'KDJ(9,3,3) K 上穿 D');
+  const ema: AlertCondition = {
+    ...cond,
+    indicator: { source: 'builtin', name: 'EMA', calcParams: [20], lineTitles: { ema1: 'EMA20' } },
+    left: { type: 'price' },
+    op: 'touch',
+    right: { type: 'line', line: 'ema1' },
+  };
+  assert.equal(describeAlertCondition(ema, 2, false), '价格触碰 EMA20');
+  // No line on either side, or a bad op, is not an indicator alert.
+  assert.equal(normalizeAlert({ id: 'x', instrument: inst, condition: { ...cond, left: { type: 'price' }, right: { type: 'value', value: 1 } } }), null);
+  assert.equal(normalizeAlert({ id: 'y', instrument: inst, condition: { ...cond, op: 'nope' } }), null);
+});
+
+test('script signal conditions persist with the script name for text', () => {
+  const cond: AlertCondition = {
+    kind: 'signal',
+    timeframe: '1h',
+    scriptId: 's1',
+    scriptTitle: 'EMA双均线',
+    signal: '买',
+    confirm: 'live',
+  };
+  const a = normalizeAlert(JSON.parse(JSON.stringify(make(cond))));
+  assert.deepEqual(a?.condition, cond);
+  assert.equal(describeAlertCondition(cond, 2, false), 'EMA双均线：买');
+});
+
+test('close-confirm crossing records the first bar, then fires once per new bar', () => {
+  const a = make({
+    kind: 'indicator',
+    timeframe: '15m',
+    indicator: kdj,
+    left: { type: 'line', line: 'j' },
+    op: 'crossUp',
+    right: { type: 'value', value: 100 },
+    confirm: 'close',
+  }, 'every', 0);
+  const f1 = frame([90, 95], [100, 100]);
+  const r1 = evaluateBarAlert(a, f1, 1);
+  assert.equal(r1.fire, false);
+  assert.equal(r1.next.lastBarTime, 2000);
+  const f2 = frame([90, 95, 101], [100, 100, 100]);
+  const r2 = evaluateBarAlert(r1.next, f2, 2);
+  assert.equal(r2.fire, true);
+  assert.equal(r2.next.lastBarTime, 3000);
+  // Same bar again: judged already.
+  assert.equal(evaluateBarAlert(r2.next, f2, 3).fire, false);
+});
+
+test('line-vs-line crossing, touch and levels', () => {
+  const base = {
+    kind: 'indicator' as const,
+    timeframe: '1h' as const,
+    indicator: kdj,
+    confirm: 'live' as const,
+  };
+  const cross = make({ ...base, left: { type: 'line', line: 'k' }, op: 'crossUp', right: { type: 'line', line: 'd' } });
+  assert.equal(evaluateBarAlert(cross, frame([20, 24], [22, 22]), 1).fire, true);
+  assert.equal(evaluateBarAlert(cross, frame([20, 21], [22, 22]), 1).fire, false);
+
+  const touch = make({ ...base, left: { type: 'price' }, op: 'touch', right: { type: 'line', line: 'ema1' } });
+  assert.equal(evaluateBarAlert(touch, frame([100, 100], [80, 95]), 1).fire, true);
+  assert.equal(evaluateBarAlert(touch, frame([100, 100], [80, 120]), 1).fire, false);
+
+  // Live alerts fire at most once per bar.
+  const gt = make({ ...base, left: { type: 'line', line: 'j' }, op: 'gt', right: { type: 'value', value: 100 } }, 'every', 0);
+  const r = evaluateBarAlert(gt, frame([90, 105], [100, 100]), 1);
+  assert.equal(r.fire, true);
+  assert.equal(r.next.firedBarTime, 2000);
+  assert.equal(evaluateBarAlert({ ...r.next, armed: undefined }, frame([90, 106], [100, 100]), 2).fire, false);
+});
+
+test('script signals fire on the bar where the signal is on', () => {
+  const a = make({ kind: 'signal', timeframe: '1h', scriptId: 's1', signal: '买', confirm: 'live' });
+  assert.equal(evaluateBarAlert(a, frame([1, 1], [1, 1], { signal: [true, false] }), 1).fire, false);
+  assert.equal(evaluateBarAlert(a, frame([1, 1], [1, 1], { signal: [false, true] }), 1).fire, true);
+});
+
+test('alert card readings list the indicator lines at the trigger bar', () => {
+  const a = make({
+    kind: 'indicator',
+    timeframe: '15m',
+    indicator: kdj,
+    left: { type: 'line', line: 'j' },
+    op: 'crossUp',
+    right: { type: 'value', value: 100 },
+    confirm: 'close',
+  });
+  const f = frame([90, 101.04], [100, 100]);
+  const output = {
+    lines: [
+      { key: 'k', title: 'K', bar: false },
+      { key: 'd', title: 'D', bar: false },
+      { key: 'j', title: 'J', bar: false },
+    ],
+    values: { k: [80, 86.4], d: [78, 79.1], j: [90, 101.04] },
+  };
+  const { values, spark } = describeBarTrigger(a, f, 1, 2, output);
+  assert.equal(values, 'K 86.4 · D 79.1 · J 101.04');
+  assert.equal(spark.level, 100);
+  assert.deepEqual(spark.dot, { index: 1, value: 100 });
+});

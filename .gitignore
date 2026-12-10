@@ -11,3 +11,4 @@ mt5-gateway/.pytest_cache/
 mt5-gateway/logs/
 *.bak
 *.lnk
+release/

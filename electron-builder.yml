@@ -1,0 +1,58 @@
+# Windows installer for GitHub Releases: `npm run dist` → release/Retic-Setup-<version>.exe
+# (per-user install, data in %APPDATA%\Retic). The NSIS installer built here is the inner one:
+# installer/ (Tauri) embeds it, draws its own window and runs it silently (scripts/build-setup.mjs).
+# Run directly, it is the classic wizard (also the fallback when WebView2 is missing).
+appId: com.retic.desktop # must match APP_USER_MODEL_ID in electron/main.ts
+productName: Retic
+copyright: Copyright © 2026 Retic
+
+directories:
+  output: release
+  buildResources: resources
+
+# main / preload / renderer are bundled by scripts/build.mjs: no node_modules needed.
+files:
+  - dist/**/*
+  - package.json
+  - '!**/*.map'
+  - '!node_modules/**/*'
+
+extraResources:
+  - from: resources/icon
+    to: icon
+    filter:
+      - icon.ico
+      - icon-256.png
+  - from: mt5-gateway
+    to: mt5-gateway
+    filter:
+      - '*.py'
+      - '!test_*.py'
+      - requirements.txt
+      - start.bat
+
+win:
+  icon: resources/icon/icon.ico
+  target:
+    - target: nsis
+      arch: x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  shortcutName: Retic
+  artifactName: Retic-${version}-nsis.${ext}
+  # Fixed: installer/src/main.rs reads the install folder from the registry keys named by it.
+  guid: 45024e17-36a8-5a6e-a7ff-d917430386ad
+  # Art: python scripts/installer-art.py
+  installerSidebar: resources/installer/sidebar.bmp
+  uninstallerSidebar: resources/installer/sidebar.bmp
+  installerHeader: resources/installer/header.bmp
+  include: resources/installer/installer.nsh
+  # Chinese on Chinese systems, English elsewhere.
+  installerLanguages:
+    - zh_CN
+    - en_US
+  multiLanguageInstaller: true
+  displayLanguageSelector: false

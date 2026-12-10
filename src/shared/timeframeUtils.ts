@@ -190,6 +190,14 @@ export function formatTimeframeLabel(tf: string): string {
   return parseTimeframe(tf)?.label ?? tf;
 }
 
+/** Compact code for dense UI: 15m, 1h, 4h, 1D, 1W, 1M. */
+export function formatTimeframeShort(tf: string): string {
+  const p = parseTimeframe(tf);
+  if (!p) return tf;
+  const unit = p.unit === 'd' ? 'D' : p.unit === 'w' ? 'W' : p.unit;
+  return `${p.span}${unit}`;
+}
+
 export function formatTimeframeFullLabel(tf: string): string {
   return parseTimeframe(tf)?.fullLabel ?? tf;
 }

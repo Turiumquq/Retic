@@ -2,10 +2,15 @@ import type {
   AlertChangeTrigger,
   AlertCloseTrigger,
   AlertCondition,
+  AlertConfirm,
   AlertDraft,
   AlertFilter,
+  AlertIndicatorRef,
   AlertNotify,
+  AlertOperand,
   AlertPriceTrigger,
+  AlertSeriesOp,
+  BarAlertCondition,
   Instrument,
   PriceAlert,
   Timeframe,
@@ -65,7 +70,22 @@ export const CLOSE_TRIGGER_LABELS: Record<AlertCloseTrigger, string> = {
   below: '收盘跌破',
 };
 
+export const SERIES_OP_LABELS: Record<AlertSeriesOp, string> = {
+  crossUp: '上穿',
+  crossDown: '下穿',
+  cross: '穿越',
+  gt: '大于',
+  lt: '小于',
+  touch: '触碰',
+};
+
+export const CONFIRM_LABELS: Record<AlertConfirm, string> = {
+  close: 'K 线收盘时',
+  live: '实时',
+};
+
 const PRICE_TRIGGERS = Object.keys(PRICE_TRIGGER_LABELS) as AlertPriceTrigger[];
+const SERIES_OPS = Object.keys(SERIES_OP_LABELS) as AlertSeriesOp[];
 const CHANGE_TRIGGERS = Object.keys(CHANGE_TRIGGER_LABELS) as AlertChangeTrigger[];
 const CLOSE_TRIGGERS = Object.keys(CLOSE_TRIGGER_LABELS) as AlertCloseTrigger[];
 
@@ -77,9 +97,77 @@ function optionalTime(n: unknown): number | undefined {
   return typeof n === 'number' && Number.isFinite(n) ? n : undefined;
 }
 
+function normalizeInputs(raw: unknown): Record<string, number | string | boolean> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number | string | boolean> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'number' ? Number.isFinite(v) : typeof v === 'string' || typeof v === 'boolean') {
+      out[k] = v as number | string | boolean;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeIndicatorRef(raw: unknown): AlertIndicatorRef | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if ((r.source !== 'builtin' && r.source !== 'script') || typeof r.name !== 'string' || !r.name) return null;
+  const ref: AlertIndicatorRef = { source: r.source, name: r.name };
+  if (Array.isArray(r.calcParams)) {
+    const params = r.calcParams.filter((n): n is number => typeof n === 'number' && Number.isFinite(n));
+    if (params.length > 0) ref.calcParams = params;
+  }
+  const inputs = normalizeInputs(r.inputs);
+  if (inputs) ref.inputs = inputs;
+  if (typeof r.title === 'string' && r.title) ref.title = r.title;
+  if (r.lineTitles && typeof r.lineTitles === 'object') {
+    const titles: Record<string, string> = {};
+    for (const [k, v] of Object.entries(r.lineTitles as Record<string, unknown>)) {
+      if (typeof v === 'string') titles[k] = v;
+    }
+    ref.lineTitles = titles;
+  }
+  return ref;
+}
+
+function normalizeOperand(raw: unknown): AlertOperand | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  if (o.type === 'price') return { type: 'price' };
+  if (o.type === 'line' && typeof o.line === 'string' && o.line) return { type: 'line', line: o.line };
+  if (o.type === 'value' && typeof o.value === 'number' && Number.isFinite(o.value)) {
+    return { type: 'value', value: o.value };
+  }
+  return null;
+}
+
 function normalizeCondition(raw: Record<string, unknown>): AlertCondition | null {
   const cond = raw.condition as Record<string, unknown> | undefined;
   if (cond && typeof cond === 'object') {
+    const confirm: AlertConfirm = cond.confirm === 'live' ? 'live' : 'close';
+    if (cond.kind === 'indicator' && parseTimeframe(cond.timeframe)) {
+      const indicator = normalizeIndicatorRef(cond.indicator);
+      const left = normalizeOperand(cond.left);
+      const right = normalizeOperand(cond.right);
+      const op = SERIES_OPS.includes(cond.op as AlertSeriesOp) ? (cond.op as AlertSeriesOp) : null;
+      if (!indicator || !left || !right || !op || left.type === 'value') return null;
+      if (left.type !== 'line' && right.type !== 'line') return null;
+      return { kind: 'indicator', timeframe: cond.timeframe as Timeframe, indicator, left, op, right, confirm };
+    }
+    if (cond.kind === 'signal' && parseTimeframe(cond.timeframe)) {
+      if (typeof cond.scriptId !== 'string' || !cond.scriptId) return null;
+      if (typeof cond.signal !== 'string' || !cond.signal) return null;
+      const inputs = normalizeInputs(cond.inputs);
+      return {
+        kind: 'signal',
+        timeframe: cond.timeframe as Timeframe,
+        scriptId: cond.scriptId,
+        ...(inputs ? { inputs } : {}),
+        ...(typeof cond.scriptTitle === 'string' && cond.scriptTitle ? { scriptTitle: cond.scriptTitle } : {}),
+        signal: cond.signal,
+        confirm,
+      };
+    }
     if (cond.kind === 'price' && positive(cond.price)) {
       const trigger = PRICE_TRIGGERS.includes(cond.trigger as AlertPriceTrigger)
         ? (cond.trigger as AlertPriceTrigger)
@@ -148,6 +236,7 @@ export function normalizeAlert(raw: unknown): PriceAlert | null {
     lastTriggeredAt: optionalTime(r.lastTriggeredAt) ?? optionalTime(r.triggeredAt),
     armed: r.armed === false ? false : undefined,
     lastBarTime: optionalTime(r.lastBarTime),
+    firedBarTime: optionalTime(r.firedBarTime),
     filters: Array.isArray(r.filters)
       ? (r.filters.map(normalizeFilter).filter(Boolean) as AlertFilter[])
       : undefined,
@@ -180,13 +269,19 @@ export function isAlertLive(a: PriceAlert, now = Date.now()): boolean {
   return alertStatus(a, now) === 'live';
 }
 
+/** Conditions judged on polled K lines of a timeframe rather than on live quotes. */
+export function isBarCondition(cond: AlertCondition): cond is BarAlertCondition {
+  return cond.kind === 'close' || cond.kind === 'indicator' || cond.kind === 'signal';
+}
+
 /** Price shown as a line on the chart (price and close conditions). */
 export function alertLinePrice(a: PriceAlert): number | null {
-  return a.condition.kind === 'change' ? null : a.condition.price;
+  const c = a.condition;
+  return c.kind === 'price' || c.kind === 'close' ? c.price : null;
 }
 
 export function withAlertPrice(cond: AlertCondition, price: number): AlertCondition {
-  return cond.kind === 'change' ? cond : { ...cond, price };
+  return cond.kind === 'price' || cond.kind === 'close' ? { ...cond, price } : cond;
 }
 
 /** Fresh alert from editor fields; runtime state cleared. */
@@ -344,6 +439,85 @@ export function evaluateCloseAlert(
   return { fire: true, next: fired(next, now) };
 }
 
+/** Bars plus the series an indicator / signal alert compares, all index-aligned (oldest first). */
+export interface BarFrame {
+  times: number[];
+  high: number[];
+  low: number[];
+  close: number[];
+  /** Resolved operands: price → close, line → the line, value → constant. */
+  left?: Array<number | null>;
+  right?: Array<number | null>;
+  /** Signal alerts: whether the signal is on at each bar. */
+  signal?: boolean[];
+}
+
+function at(series: Array<number | null> | undefined, i: number): number | null {
+  const v = series?.[i];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/**
+ * Evaluates an indicator / signal alert on the newest bar of the frame.
+ * 'close' frames hold only closed bars and judge each bar once; the first
+ * evaluation after creation only records the bar for crossing-type ops.
+ * 'live' frames end with the forming bar and fire at most once per bar.
+ */
+export function evaluateBarAlert(
+  a: PriceAlert,
+  frame: BarFrame,
+  now: number,
+  quote?: QuoteSample,
+): { fire: boolean; next: PriceAlert } {
+  const cond = a.condition;
+  const n = frame.times.length;
+  const none = { fire: false, next: a };
+  if ((cond.kind !== 'indicator' && cond.kind !== 'signal') || !isAlertLive(a, now) || n < 2) return none;
+  const i = n - 1;
+  const t = frame.times[i];
+  const live = cond.confirm === 'live';
+  const level = cond.kind === 'indicator' && (cond.op === 'gt' || cond.op === 'lt');
+  let next = a;
+  if (live) {
+    if (a.firedBarTime === t) return none;
+  } else {
+    if (a.lastBarTime !== undefined && t <= a.lastBarTime) return none;
+    next = { ...a, lastBarTime: t };
+    if (a.lastBarTime === undefined && !level) return { fire: false, next };
+  }
+  const ok = filtersHold(a.filters, quote);
+  const mark = live ? { firedBarTime: t } : {};
+
+  if (cond.kind === 'indicator' && level) {
+    const l = at(frame.left, i);
+    const r = at(frame.right, i);
+    const holds = l !== null && r !== null && (cond.op === 'gt' ? l > r : l < r);
+    const res = evaluateLevel(next, ok && holds, now);
+    return res.fire ? { fire: true, next: { ...res.next, ...mark } } : res;
+  }
+
+  let hit = false;
+  if (cond.kind === 'signal') {
+    hit = frame.signal?.[i] === true;
+  } else if (cond.op === 'touch') {
+    const lineSide = cond.left.type === 'line' && cond.right.type === 'price' ? frame.left : frame.right;
+    const v = at(lineSide, i);
+    hit = v !== null && frame.low[i] <= v && v <= frame.high[i];
+  } else {
+    const l = at(frame.left, i);
+    const r = at(frame.right, i);
+    const lp = at(frame.left, i - 1);
+    const rp = at(frame.right, i - 1);
+    if (l !== null && r !== null && lp !== null && rp !== null) {
+      const up = lp <= rp && l > r;
+      const down = lp >= rp && l < r;
+      hit = cond.op === 'crossUp' ? up : cond.op === 'crossDown' ? down : up || down;
+    }
+  }
+  if (!hit || !ok || inCooldown(a, now)) return { fire: false, next };
+  return { fire: true, next: fired(next, now, mark) };
+}
+
 const SCAN_STEP_MS = 5 * 60_000;
 
 /**
@@ -420,12 +594,57 @@ function fmt(n: number, precision: number): string {
   return n.toFixed(precision);
 }
 
-/** One-line condition text, e.g. "向上穿越 123.45"、"1h 收盘站上 10.20"、"涨幅达到 5%". */
-export function describeAlertCondition(cond: AlertCondition, precision: number): string {
+/** Indicator readings: up to 4 decimals, trailing zeros dropped. */
+/** Readable indicator value: price precision (at least 2) from 1 up, 4 places below 1; no trailing zeros. */
+export function formatIndicatorValue(v: number, precision = 2): string {
+  const places = Math.abs(v) >= 1 ? Math.max(2, precision) : Math.max(4, precision);
+  return String(Number(v.toFixed(Math.min(places, 10))));
+}
+
+/** "KDJ(9,3,3)" for built-ins, the script name for scripts. */
+export function indicatorLabel(ref: AlertIndicatorRef): string {
+  if (ref.source === 'script') return ref.title ?? '自编指标';
+  return ref.calcParams && ref.calcParams.length > 0 ? `${ref.name}(${ref.calcParams.join(',')})` : ref.name;
+}
+
+export function lineTitle(ref: AlertIndicatorRef, line: string): string {
+  return ref.lineTitles?.[line] ?? line.toUpperCase();
+}
+
+/** A line title that already names its indicator (MA5, EMA20, RSI6) needs no prefix. */
+function lineNamesIndicator(ref: AlertIndicatorRef, title: string): boolean {
+  return ref.source === 'builtin' && title.toUpperCase().startsWith(ref.name.toUpperCase());
+}
+
+/** e.g. "KDJ(9,3,3) J 上穿 100"、"价格触碰 EMA20"、"KDJ(9,3,3) K 上穿 D". */
+function describeIndicatorCondition(cond: Extract<AlertCondition, { kind: 'indicator' }>, precision: number): string {
+  const ref = cond.indicator;
+  let prefixed = false;
+  const side = (o: AlertOperand): string => {
+    if (o.type === 'price') return '价格';
+    if (o.type === 'value') return formatIndicatorValue(o.value);
+    const title = lineTitle(ref, o.line);
+    if (prefixed || lineNamesIndicator(ref, title)) return title;
+    prefixed = true;
+    return `${indicatorLabel(ref)} ${title}`;
+  };
+  const op = SERIES_OP_LABELS[cond.op];
+  const left = side(cond.left);
+  const right = cond.right.type === 'value' && cond.left.type === 'price' ? fmt(cond.right.value, precision) : side(cond.right);
+  return cond.left.type === 'price' ? `价格${op} ${right}` : `${left} ${op} ${right}`;
+}
+
+/**
+ * One-line condition text, e.g. "向上穿越 123.45"、"1h 收盘站上 10.20"、"涨幅达到 5%"、
+ * "15m KDJ(9,3,3) J 上穿 100". `withTimeframe` false drops the timeframe prefix.
+ */
+export function describeAlertCondition(cond: AlertCondition, precision: number, withTimeframe = true): string {
   if (cond.kind === 'price') return `${PRICE_TRIGGER_LABELS[cond.trigger]} ${fmt(cond.price, precision)}`;
   if (cond.kind === 'change') return `${CHANGE_TRIGGER_LABELS[cond.trigger]} ${cond.percent}%`;
-  const tf = parseTimeframe(cond.timeframe);
-  return `${tf?.label ?? cond.timeframe} ${CLOSE_TRIGGER_LABELS[cond.trigger]} ${fmt(cond.price, precision)}`;
+  const tf = withTimeframe ? `${parseTimeframe(cond.timeframe)?.label ?? cond.timeframe} ` : '';
+  if (cond.kind === 'close') return `${tf}${CLOSE_TRIGGER_LABELS[cond.trigger]} ${fmt(cond.price, precision)}`;
+  if (cond.kind === 'indicator') return `${tf}${describeIndicatorCondition(cond, precision)}`;
+  return `${tf}${cond.scriptTitle ?? '自编指标'}：${cond.signal}`;
 }
 
 export function describeAlertFilter(f: AlertFilter, precision: number): string {
@@ -434,8 +653,11 @@ export function describeAlertFilter(f: AlertFilter, precision: number): string {
 }
 
 /** Main condition plus every extra condition, joined with "且". */
-export function describeAlert(a: PriceAlert, precision: number): string {
-  return [describeAlertCondition(a.condition, precision), ...(a.filters ?? []).map((f) => describeAlertFilter(f, precision))].join(' 且 ');
+export function describeAlert(a: PriceAlert, precision: number, withTimeframe = true): string {
+  return [
+    describeAlertCondition(a.condition, precision, withTimeframe),
+    ...(a.filters ?? []).map((f) => describeAlertFilter(f, precision)),
+  ].join(' 且 ');
 }
 
 /** Default price trigger for a price picked relative to the current quote. */

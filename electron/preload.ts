@@ -66,6 +66,15 @@ const api: TradingAPI = {
       ipcRenderer.removeListener('state:shared-changed', handler);
     };
   },
+  showAlertNotification: (payload: { title: string; body: string; instrument: Instrument }) =>
+    ipcRenderer.invoke('alert:notify', payload),
+  onAlertNotificationClick: (callback: (instrument: Instrument) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, instrument: Instrument) => callback(instrument);
+    ipcRenderer.on('alert:open-instrument', handler);
+    return () => {
+      ipcRenderer.removeListener('alert:open-instrument', handler);
+    };
+  },
   setWindowTheme: (resolvedTheme: 'dark' | 'light') =>
     ipcRenderer.invoke('window:set-theme', resolvedTheme),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),

@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import type {
   AppSettings,
+  BarAlertCondition,
+  Candle,
   CandleChartType,
   ChartKind,
   ChartSlotState,
@@ -37,14 +39,23 @@ import {
   closePollIntervalMs,
   createAlert,
   DEFAULT_ALERT_NOTIFY,
-  describeAlert,
+  evaluateBarAlert,
   evaluateCloseAlert,
   evaluateQuoteAlert,
   isAlertLive,
+  isBarCondition,
   normalizeAlerts,
   reviseAlert,
 } from '../../shared/alertEngine.js';
 import { playAlertChime } from '../utils/alertSound.js';
+import {
+  describeBarTrigger,
+  quoteSpark,
+  toastTitle,
+  type AlertSpark,
+  type AlertToastItem,
+} from '../utils/alertToast.js';
+import { buildBarFrame } from '../engine/alertSeries.js';
 import { getEffectivePrecision } from '../utils/watchlistUtils.js';
 import {
   buildWatchlistFromInstruments,
@@ -56,6 +67,7 @@ import {
 import {
   canonicalizeTimeframe,
   compareTimeframes,
+  formatTimeframeShort,
   getAllTimeframes,
   isBuiltinTimeframe,
   parseTimeframe,
@@ -183,6 +195,8 @@ interface AppStore extends PersistedState {
 
   // Price alerts (persisted) and bar replay (session only)
   alerts: PriceAlert[];
+  /** Fired-alert cards, newest first (session only, main window). */
+  alertToasts: AlertToastItem[];
   /** Ask the toolbar alert menu to open its editor (new alert or an existing one). */
   alertEditorRequest: AlertEditorRequest | null;
   replaySlotId: string | null;
@@ -350,6 +364,8 @@ interface AppStore extends PersistedState {
   updateAlert: (id: string, patch: Partial<AlertDraft>) => void;
   removeAlert: (id: string) => void;
   clearTriggeredAlerts: () => void;
+  dismissAlertToast: (id: string) => void;
+  clearAlertToasts: () => void;
   checkAlerts: () => void;
   /** Polls close-confirm alerts; with `quotes`, also refreshes quotes of alert symbols. */
   pollAlerts: (quotes: boolean) => Promise<void>;
@@ -417,25 +433,70 @@ const lastAlertPrices = new Map<string, number>();
 const closeAlertNextPoll = new Map<string, number>();
 let closePollRunning = false;
 
+function barSeriesKey(instrument: Instrument, timeframe: Timeframe): string {
+  return `${instrument.id}|${timeframe}`;
+}
+
+/** Quote alerts, and bar alerts whose extra conditions read the quote. */
+function needsQuote(a: PriceAlert): boolean {
+  return !isBarCondition(a.condition) || (a.filters?.length ?? 0) > 0;
+}
+
+const MAX_ALERT_TOASTS = 50;
+let alertToastSeq = 0;
+
+/** Readings and trend picture captured when a bar alert fires. */
+interface AlertTrigger {
+  values: string;
+  spark?: AlertSpark;
+}
+
 function announceAlert(
   alert: PriceAlert,
   price: number | undefined,
-  state: Pick<AppStore, 'showToast' | 'watchlistMeta'>,
+  get: () => AppStore,
+  set: (partial: Partial<AppStore> | ((s: AppStore) => Partial<AppStore>)) => void,
+  trigger?: AlertTrigger,
 ): void {
-  const name = alert.instrument.name || alert.instrument.symbol;
+  const state = get();
   const precision = getEffectivePrecision(alert.instrument, state.watchlistMeta[alert.instrument.id]);
-  const cond = alert.message ?? describeAlert(alert, precision);
-  const text =
-    price !== undefined && Number.isFinite(price) ? `${cond}，现价 ${price.toFixed(precision)}` : cond;
+  const { title, detail } = toastTitle(alert, precision);
+  const hasPrice = price !== undefined && Number.isFinite(price);
+  const values = trigger?.values ?? (hasPrice ? `现价 ${price.toFixed(precision)}` : '');
   const notify = alert.notify ?? DEFAULT_ALERT_NOTIFY;
-  if (notify.toast) state.showToast(`警报：${name} ${text}`, 'info');
-  if (notify.sound) playAlertChime();
-  try {
-    if (notify.system && typeof Notification !== 'undefined') {
-      new Notification(`${name} 警报`, { body: text });
+  const cond = alert.condition;
+  const id = `alert-toast-${++alertToastSeq}`;
+  if (notify.toast) {
+    const item: AlertToastItem = {
+      id,
+      alertId: alert.id,
+      instrument: alert.instrument,
+      timeframe: isBarCondition(cond) ? cond.timeframe : undefined,
+      title,
+      detail,
+      values,
+      at: Date.now(),
+      spark: trigger?.spark,
+    };
+    set((s) => ({ alertToasts: [item, ...s.alertToasts].slice(0, MAX_ALERT_TOASTS) }));
+    // Quote alerts have no bars at hand: fetch a few for the card's trend picture.
+    if (!trigger && window.tradingAPI) {
+      void window.tradingAPI
+        .getKlines({ instrument: alert.instrument, timeframe: '5m' as Timeframe, limit: 40, fqt: state.settings.defaultFqt })
+        .then((bars) => {
+          if (!bars || bars.length < 2) return;
+          const spark = quoteSpark(alert, bars);
+          set((s) => ({ alertToasts: s.alertToasts.map((t) => (t.id === id ? { ...t, spark } : t)) }));
+        })
+        .catch(() => undefined);
     }
-  } catch {
-    // notifications unavailable
+  }
+  if (notify.sound) playAlertChime();
+  if (notify.system && !document.hasFocus()) {
+    const name = alert.instrument.symbol || alert.instrument.name;
+    const tf = isBarCondition(cond) ? ` ${formatTimeframeShort(cond.timeframe)}` : '';
+    const body = [title, values].filter(Boolean).join('\n');
+    void window.tradingAPI?.showAlertNotification?.({ title: `${name}${tf}`, body, instrument: alert.instrument });
   }
 }
 
@@ -682,6 +743,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   screenshotCommand: null,
   toast: null,
   alerts: [],
+  alertToasts: [],
   alertEditorRequest: null,
   replaySlotId: null,
   drawingHistory: {},
@@ -1049,7 +1111,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     // Alerts made or edited in another window are judged here at once, as local ones are.
     if (patch.alerts && isMainWindow()) {
       applied.checkAlerts();
-      if (applied.alerts.some((a) => a.condition.kind === 'close')) void applied.pollAlerts(false);
+      if (applied.alerts.some((a) => isBarCondition(a.condition))) void applied.pollAlerts(false);
     }
   },
 
@@ -1873,7 +1935,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       uniqueMap.set(activeInst.id, activeInst);
     }
     for (const alert of state.alerts) {
-      if (isAlertLive(alert) && alert.condition.kind !== 'close') {
+      if (isAlertLive(alert) && needsQuote(alert)) {
         uniqueMap.set(alert.instrument.id, alert.instrument);
       }
     }
@@ -1910,7 +1972,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const fired: PriceAlert[] = [];
     let changed = false;
     const next = state.alerts.map((a) => {
-      if (a.condition.kind === 'close') return a;
+      if (isBarCondition(a.condition)) return a;
       const q = state.quotes[a.instrument.id];
       if (!q) return a;
       const r = evaluateQuoteAlert(a, lastAlertPrices.get(a.instrument.id), q, now);
@@ -1925,7 +1987,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!changed) return;
     set({ alerts: next });
     schedulePersist(get);
-    for (const a of fired) announceAlert(a, state.quotes[a.instrument.id]?.price, get());
+    for (const a of fired) announceAlert(a, state.quotes[a.instrument.id]?.price, get, set);
   },
 
   pollAlerts: async (quotes) => {
@@ -1934,7 +1996,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const live = get().alerts.filter(isAlertLive);
     if (quotes) {
       const insts = new Map<string, Instrument>();
-      for (const a of live) if (a.condition.kind !== 'close') insts.set(a.instrument.id, a.instrument);
+      for (const a of live) if (needsQuote(a)) insts.set(a.instrument.id, a.instrument);
       if (insts.size > 0) {
         try {
           const nextQuotes = await api.getQuotes([...insts.values()]);
@@ -1947,46 +2009,89 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
     if (closePollRunning) return;
     const now = Date.now();
-    const series = new Map<string, { instrument: Instrument; timeframe: Timeframe }>();
+    const due = new Set<string>();
     for (const a of live) {
-      if (a.condition.kind !== 'close') continue;
-      const key = `${a.instrument.id}|${a.condition.timeframe}`;
-      // A new alert records its first bar right away, even if the series was just polled.
-      if (a.lastBarTime !== undefined && (closeAlertNextPoll.get(key) ?? 0) > now) continue;
-      series.set(key, { instrument: a.instrument, timeframe: a.condition.timeframe });
+      const c = a.condition;
+      if (!isBarCondition(c)) continue;
+      const key = barSeriesKey(a.instrument, c.timeframe);
+      // A new close-confirm alert records its first bar right away, even if the series was just polled.
+      const fresh = (c.kind === 'close' || c.confirm === 'close') && a.lastBarTime === undefined;
+      if (fresh || (closeAlertNextPoll.get(key) ?? 0) <= now) due.add(key);
     }
-    if (series.size === 0) return;
+    if (due.size === 0) return;
     closePollRunning = true;
     try {
-      for (const [key, s] of series) {
-        closeAlertNextPoll.set(key, now + closePollIntervalMs(s.timeframe));
-        let bars: Array<{ timestamp: number; close: number }>;
+      for (const key of due) {
+        const group = get().alerts.filter(
+          (a) => isAlertLive(a) && isBarCondition(a.condition) && barSeriesKey(a.instrument, a.condition.timeframe) === key,
+        );
+        if (group.length === 0) continue;
+        const first = group[0].condition as BarAlertCondition;
+        const instrument = group[0].instrument;
+        const timeframe = first.timeframe;
+        const history = group.some((a) => a.condition.kind !== 'close');
+        const liveMode = group.some((a) => {
+          const c = a.condition;
+          return (c.kind === 'indicator' || c.kind === 'signal') && c.confirm === 'live';
+        });
+        const interval = closePollIntervalMs(timeframe);
+        closeAlertNextPoll.set(key, now + (liveMode ? Math.min(interval, 15_000) : interval));
+        let bars: Candle[];
         try {
           bars = await api.getKlines({
-            instrument: s.instrument,
-            timeframe: s.timeframe,
-            limit: 4,
+            instrument,
+            timeframe,
+            limit: history ? 600 : 40,
             fqt: get().settings.defaultFqt,
           });
         } catch {
           continue;
         }
-        const closed = closedBarsOf(bars ?? [], s.timeframe, Date.now(), s.instrument).slice(-2);
-        const at = Date.now();
-        const fired: PriceAlert[] = [];
-        let changed = false;
-        const next = get().alerts.map((a) => {
-          if (a.condition.kind !== 'close' || `${a.instrument.id}|${a.condition.timeframe}` !== key) return a;
-          const r = evaluateCloseAlert(a, closed, at, get().quotes[a.instrument.id]);
-          if (r.next !== a) changed = true;
-          if (r.fire) fired.push(r.next);
-          return r.next;
-        });
-        if (!changed) continue;
-        set({ alerts: next });
+        const all = [...(bars ?? [])].sort((x, y) => x.timestamp - y.timestamp);
+        const closed = closedBarsOf(all, timeframe, Date.now(), instrument);
+        const quote = get().quotes[instrument.id];
+        const precision = getEffectivePrecision(instrument, get().watchlistMeta[instrument.id]);
+        const updates = new Map<string, PriceAlert>();
+        const fired: Array<{ alert: PriceAlert; trigger: AlertTrigger; price: number | undefined }> = [];
+        for (const a of group) {
+          const at = Date.now();
+          const c = a.condition;
+          if (c.kind === 'close') {
+            const r = evaluateCloseAlert(a, closed.slice(-2), at, quote);
+            if (r.next !== a) updates.set(a.id, r.next);
+            if (r.fire) {
+              const built = await buildBarFrame(r.next, closed, []);
+              const trigger = built
+                ? describeBarTrigger(r.next, built.frame, closed.length - 1, precision, null)
+                : { values: '' };
+              fired.push({ alert: r.next, trigger, price: closed[closed.length - 1]?.close });
+            }
+            continue;
+          }
+          if (c.kind !== 'indicator' && c.kind !== 'signal') continue;
+          const candles = c.confirm === 'live' ? all : closed;
+          let built: Awaited<ReturnType<typeof buildBarFrame>> = null;
+          try {
+            built = await buildBarFrame(a, candles, get().scripts);
+          } catch {
+            built = null;
+          }
+          if (!built) continue;
+          const r = evaluateBarAlert(a, built.frame, at, quote);
+          if (r.next !== a) updates.set(a.id, r.next);
+          if (r.fire) {
+            const trigger = describeBarTrigger(r.next, built.frame, candles.length - 1, precision, built.output);
+            fired.push({ alert: r.next, trigger, price: candles[candles.length - 1]?.close });
+          }
+        }
+        if (updates.size === 0) continue;
+        // Replace only alerts nobody edited while the bars were loading.
+        const original = new Map(group.map((a) => [a.id, a]));
+        set((cur) => ({
+          alerts: cur.alerts.map((a) => (updates.has(a.id) && original.get(a.id) === a ? updates.get(a.id)! : a)),
+        }));
         schedulePersist(get);
-        const lastClose = closed[closed.length - 1]?.close;
-        for (const a of fired) announceAlert(a, lastClose, get());
+        for (const f of fired) announceAlert(f.alert, f.price, get, set, f.trigger);
       }
     } finally {
       closePollRunning = false;
@@ -2063,7 +2168,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set((state) => ({ alerts: [...state.alerts, alert] }));
     schedulePersist(get);
     get().checkAlerts();
-    if (alert.condition.kind === 'close') void get().pollAlerts(false);
+    if (isBarCondition(alert.condition)) void get().pollAlerts(false);
   },
 
   updateAlert: (id, patch) => {
@@ -2078,13 +2183,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!revised) return;
     schedulePersist(get);
     get().checkAlerts();
-    if ((revised as PriceAlert).condition.kind === 'close') void get().pollAlerts(false);
+    if (isBarCondition((revised as PriceAlert).condition)) void get().pollAlerts(false);
   },
 
   removeAlert: (id) => {
     set((state) => ({ alerts: state.alerts.filter((a) => a.id !== id) }));
     schedulePersist(get);
   },
+
+  dismissAlertToast: (id) => set((state) => ({ alertToasts: state.alertToasts.filter((t) => t.id !== id) })),
+
+  clearAlertToasts: () => set({ alertToasts: [] }),
 
   clearTriggeredAlerts: () => {
     set((state) => ({ alerts: state.alerts.filter(isAlertLive) }));

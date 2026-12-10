@@ -335,10 +335,61 @@ export type AlertChangeTrigger = 'up' | 'down' | 'either';
 /** 指定周期 K 线收盘由下向上站上 / 由上向下跌破。 */
 export type AlertCloseTrigger = 'above' | 'below';
 
+/** An indicator an alert reads: a built-in (klinecharts) one or a user script. */
+export interface AlertIndicatorRef {
+  source: 'builtin' | 'script';
+  /** Built-in indicator name (KDJ, EMA…) or the script id. */
+  name: string;
+  /** Built-in calc params, e.g. [9, 3, 3]. */
+  calcParams?: number[];
+  /** Script input overrides. */
+  inputs?: Record<string, number | string | boolean>;
+  /** Display name kept for text (script name at creation). */
+  title?: string;
+  /** Line key → display title (K, EMA20, 快线…), captured when the alert was made. */
+  lineTitles?: Record<string, string>;
+}
+
+/** One side of an indicator comparison: the bar close, a line of the indicator, or a number. */
+export type AlertOperand =
+  | { type: 'price' }
+  | { type: 'line'; line: string }
+  | { type: 'value'; value: number };
+
+/** 上穿 / 下穿 / 穿越 / 大于 / 小于 / 触碰（K 线最高最低价碰到线）. */
+export type AlertSeriesOp = 'crossUp' | 'crossDown' | 'cross' | 'gt' | 'lt' | 'touch';
+
+/** When a bar-based condition is judged: on the closed bar, or live on the forming bar. */
+export type AlertConfirm = 'close' | 'live';
+
 export type AlertCondition =
   | { kind: 'price'; trigger: AlertPriceTrigger; price: number }
   | { kind: 'change'; trigger: AlertChangeTrigger; percent: number }
-  | { kind: 'close'; trigger: AlertCloseTrigger; price: number; timeframe: Timeframe };
+  | { kind: 'close'; trigger: AlertCloseTrigger; price: number; timeframe: Timeframe }
+  | {
+      kind: 'indicator';
+      timeframe: Timeframe;
+      indicator: AlertIndicatorRef;
+      left: AlertOperand;
+      op: AlertSeriesOp;
+      right: AlertOperand;
+      confirm: AlertConfirm;
+    }
+  | {
+      kind: 'signal';
+      timeframe: Timeframe;
+      /** Script id; signals are its markers and alertcondition() calls. */
+      scriptId: string;
+      inputs?: Record<string, number | string | boolean>;
+      /** Script name at creation, for text when the script is gone. */
+      scriptTitle?: string;
+      /** Signal title (marker text or alertCondition title). */
+      signal: string;
+      confirm: AlertConfirm;
+    };
+
+/** Conditions judged on K lines of a timeframe (polled), not on live quotes. */
+export type BarAlertCondition = Extract<AlertCondition, { kind: 'close' | 'indicator' | 'signal' }>;
 
 export type AlertFrequency = 'once' | 'every';
 
@@ -368,8 +419,10 @@ export interface PriceAlert {
   lastTriggeredAt?: number;
   /** Level conditions (gte / lte / change) re-arm only after the condition stops holding. */
   armed?: boolean;
-  /** 'close' alerts: open time of the last closed bar already evaluated. */
+  /** Bar alerts: open time of the last closed bar already evaluated. */
   lastBarTime?: number;
+  /** Live bar alerts: open time of the bar that last fired (fires at most once per bar). */
+  firedBarTime?: number;
   filters?: AlertFilter[];
   /** After this time the alert no longer fires. */
   expiresAt?: number;
@@ -551,6 +604,9 @@ export interface TradingAPI {
   /** Answers whether a tab dragged from another window lands on this window's tab bar. */
   onTabDrop?: (handler: (request: TabDropRequest) => TabDropAnswer) => () => void;
   onSharedStateChanged?: (callback: (patch: Partial<PersistedState>) => void) => () => void;
+  /** Windows notification for a fired alert; clicking it focuses the window and opens the symbol. */
+  showAlertNotification?: (payload: { title: string; body: string; instrument: Instrument }) => Promise<void>;
+  onAlertNotificationClick?: (callback: (instrument: Instrument) => void) => () => void;
   setWindowTheme: (resolvedTheme: 'dark' | 'light') => Promise<void>;
   minimizeWindow: () => Promise<void>;
   toggleMaximizeWindow: () => Promise<boolean>;

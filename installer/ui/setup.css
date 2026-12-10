@@ -1,0 +1,78 @@
+/* Retic setup window, 780×460: the app's dark palette, Harbor dawn sky on the right. */
+
+@property --p { syntax: '<number>'; inherits: true; initial-value: 0; }
+
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body {
+  overflow: hidden; user-select: none; cursor: default;
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: #ececed; background: #100f0f; -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; background: none; border: none; padding: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid rgba(236, 236, 237, 0.4); outline-offset: 2px; }
+
+/* Sky: the right part of the window, fading into the page on its left edge. */
+.sky {
+  position: fixed; top: 0; right: 0; width: 470px; height: 100%;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 150px);
+  mask-image: linear-gradient(to right, transparent, #000 150px);
+}
+
+/* Title bar: draggable. */
+.title {
+  position: fixed; inset: 0 0 auto 0; height: 40px; z-index: 2;
+  display: flex; align-items: center;
+}
+.ctl { margin-left: auto; align-self: stretch; display: flex; }
+.ctl button { width: 46px; display: grid; place-items: center; color: rgba(255, 255, 255, 0.72); transition: background 0.2s, color 0.2s, opacity 0.2s; }
+.ctl button:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.ctl #close:hover { background: #c42b1c; color: #fff; }
+.ctl svg { width: 10px; height: 10px; fill: none; stroke: currentColor; }
+body[data-state='busy'] #close { opacity: 0.3; pointer-events: none; }
+
+/* Left column */
+.col { position: fixed; left: 52px; top: 108px; width: 300px; }
+.logo { display: block; width: 68px; height: 68px; border-radius: 17px; }
+body[data-state='done'] .logo { animation: hop 0.6s cubic-bezier(0.3, 1.6, 0.5, 1) 0.15s both; }
+@keyframes hop { 40% { transform: translateY(-6px); } }
+h1 { margin-top: 34px; font-size: 32px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
+/* The product name on the first screen, sized to the logo. */
+body[data-state='start'] h1 { font-size: 44px; line-height: 1.15; }
+.sub { margin-top: 8px; font-size: 13px; line-height: 1.6; color: #85858b; }
+.sub:empty { display: none; }
+
+/* Actions: one pane per state, fading in. */
+.act { position: fixed; left: 52px; top: 322px; width: 300px; }
+.pane { display: none; }
+body[data-state='start'] .pane.start, body[data-state='busy'] .pane.busy,
+body[data-state='done'] .pane.done, body[data-state='fail'] .pane.fail { display: block; animation: rise 0.35s ease-out both; }
+.enter { animation: rise 0.35s ease-out both; }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+
+.btn {
+  width: 200px; height: 42px; border-radius: 8px; font-size: 14px; font-weight: 600;
+  color: #111112; background: #ececed; transition: background 0.15s, transform 0.1s;
+}
+.btn:hover { background: #ffffff; }
+.btn:active { transform: translateY(1px); }
+
+.path { margin-top: 14px; display: flex; align-items: center; gap: 7px; font-size: 12px; color: #85858b; white-space: nowrap; }
+.path svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
+#path { overflow: hidden; text-overflow: ellipsis; }
+.link { margin-left: 4px; font-size: 12px; color: #a9a9ae; }
+.link:hover { color: #ececed; text-decoration: underline; text-underline-offset: 3px; }
+
+body[data-state='busy'] .pane.busy { display: flex; align-items: center; gap: 12px; }
+.track { width: 240px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+.fill { width: calc(min(var(--p), 1) * 100%); height: 100%; border-radius: 2px; background: linear-gradient(90deg, #61687b, #b18886 60%, #d9ab9e); }
+.pct { font-size: 12px; font-weight: 400; color: #a9a9ae; min-width: 34px; }
+
+.check { margin-top: 14px; display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: #a9a9ae; cursor: pointer; }
+.check input {
+  appearance: none; width: 15px; height: 15px; margin: 0; display: grid; place-items: center; cursor: pointer;
+  border-radius: 4px; border: 1.5px solid rgba(255, 255, 255, 0.3); transition: background 0.15s, border-color 0.15s;
+}
+.check input:checked { background: #ececed; border-color: #ececed; }
+.check input:checked::after { content: ''; width: 3.5px; height: 7.5px; border: solid #111112; border-width: 0 1.6px 1.6px 0; transform: translateY(-1px) rotate(45deg); }

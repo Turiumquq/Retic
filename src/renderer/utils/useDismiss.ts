@@ -78,6 +78,30 @@ export function useBackdropDismiss(
 }
 
 /**
+ * Esc for a modal dialog, one layer per press: while a popover from inside it
+ * (SelectBox menu, color picker) is open, Esc is left to that popover; only
+ * the next press cancels the dialog. Runs in the window capture phase and
+ * stops there, so the app-wide Esc handler never also fires.
+ */
+export function useModalEscape(active: boolean, onEscape: () => void): void {
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
+
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (document.querySelector('[data-popover-layer]')) return;
+      e.stopPropagation();
+      e.preventDefault();
+      onEscapeRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [active]);
+}
+
+/**
  * Close a popover when the user presses Escape or presses the mouse anywhere
  * outside `anchorRef`. Unlike a full-screen transparent backdrop, the outside
  * press is NOT swallowed: the clicked button/chart still receives it.

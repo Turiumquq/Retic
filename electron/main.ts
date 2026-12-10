@@ -6,6 +6,7 @@ import {
   ipcMain,
   Menu,
   nativeTheme,
+  Notification,
   powerMonitor,
   screen,
   type WebContents,
@@ -74,6 +75,11 @@ setGlobalDispatcher(
 // into a portable `userdata/` folder alongside the project / executable, while
 // honoring explicit `--user-data-dir` / env overrides for isolated runs.
 const portableBaseDir = app.isPackaged ? path.dirname(app.getPath('exe')) : process.cwd();
+// An installed copy (it has an uninstaller beside it) keeps data in %APPDATA%\Retic: updates
+// replace the install folder, which would wipe a userdata folder inside it.
+const isInstalled =
+  app.isPackaged &&
+  fs.existsSync(path.join(path.dirname(app.getPath('exe')), 'Uninstall Retic.exe'));
 const explicitUserData =
   app.commandLine.getSwitchValue('user-data-dir') ||
   process.env.RETIC_USER_DATA_DIR ||
@@ -81,7 +87,9 @@ const explicitUserData =
   '';
 const portableUserDataDir = explicitUserData
   ? path.resolve(explicitUserData)
-  : path.resolve(portableBaseDir, 'userdata');
+  : isInstalled
+    ? path.join(app.getPath('appData'), 'Retic')
+    : path.resolve(portableBaseDir, 'userdata');
 const windowStateFile = path.join(portableUserDataDir, 'window-state.json');
 fs.mkdirSync(portableUserDataDir, { recursive: true });
 app.setPath('userData', portableUserDataDir);
@@ -90,8 +98,34 @@ app.setPath('crashDumps', path.join(portableUserDataDir, 'crashes'));
 app.setPath('logs', path.join(portableUserDataDir, 'logs'));
 // Own taskbar group on Windows, so the taskbar shows the window icon instead of electron.exe's.
 const APP_USER_MODEL_ID = 'com.retic.desktop';
-const APP_ICON_PATH = path.join(__dirname, '..', '..', 'resources', 'icon', 'icon.ico');
-if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_ID);
+// Packaged builds carry the icons and the MT5 gateway as plain files in resources/.
+const RESOURCES_DIR = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', '..', 'resources');
+const APP_ICON_PATH = path.join(RESOURCES_DIR, 'icon', 'icon.ico');
+const MT5_GATEWAY_DIR = app.isPackaged
+  ? path.join(process.resourcesPath, 'mt5-gateway')
+  : path.resolve(portableBaseDir, 'mt5-gateway');
+
+/**
+ * Windows names a toast by its AppUserModelID. Without a Start-menu shortcut carrying that ID
+ * (dev runs, a moved or unregistered copy) it would show "com.retic.desktop": register a display name and icon for
+ * it under the current user, which needs no admin rights.
+ */
+function registerNotificationIdentity(): void {
+  if (process.platform !== 'win32') return;
+  const key = `HKCU\\Software\\Classes\\AppUserModelId\\${APP_USER_MODEL_ID}`;
+  const icon = path.join(RESOURCES_DIR, 'icon', 'icon-256.png');
+  const values: Array<[string, string]> = [['DisplayName', 'Retic']];
+  if (fs.existsSync(icon)) values.push(['IconUri', icon]);
+  for (const [name, data] of values) {
+    execFile('reg', ['add', key, '/v', name, '/t', 'REG_SZ', '/d', data, '/f'], { windowsHide: true }, () => {
+      // Best effort: toasts still work, only under the raw ID.
+    });
+  }
+}
+if (process.platform === 'win32') {
+  app.setAppUserModelId(APP_USER_MODEL_ID);
+  registerNotificationIdentity();
+}
 // Keep minidumps locally (never uploaded) so a crash after sleep leaves evidence.
 crashReporter.start({ uploadToServer: false });
 // Chromium's native occlusion tracking marks the window hidden when the lid
@@ -100,6 +134,8 @@ crashReporter.start({ uploadToServer: false });
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 let mainWindow: BrowserWindow | null = null;
+/** Shown alert notifications, kept referenced so their click handlers survive GC. */
+const liveNotifications = new Set<Notification>();
 /** Torn-off windows by id; each shows its own tabs. */
 const detachedWindows = new Map<string, BrowserWindow>();
 /** App windows, most recently focused first: stands in for z-order when finding the window under the cursor. */
@@ -638,6 +674,34 @@ function registerIpcHandlers(): void {
     done?.(value);
   });
 
+  // Fired alerts while the window is in the background: a Windows toast that brings
+  // the window back and opens the symbol when clicked.
+  ipcMain.handle(
+    'alert:notify',
+    (event, payload: { title: string; body: string; instrument: Instrument }) => {
+      if (!Notification.isSupported()) return;
+      const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+      const note = new Notification({
+        title: payload.title,
+        body: payload.body,
+        icon: fs.existsSync(APP_ICON_PATH) ? APP_ICON_PATH : undefined,
+      });
+      liveNotifications.add(note);
+      const release = () => liveNotifications.delete(note);
+      note.on('close', release);
+      note.on('failed', release);
+      note.on('click', () => {
+        release();
+        if (!win || win.isDestroyed()) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        win.webContents.send('alert:open-instrument', payload.instrument);
+      });
+      note.show();
+    },
+  );
+
   ipcMain.handle('window:set-theme', (event, resolvedTheme: 'dark' | 'light') => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return;
@@ -981,7 +1045,7 @@ void app.whenReady().then(() => {
   dataManager = new MarketDataManager(
     store,
     initial.settings,
-    path.resolve(portableBaseDir, 'mt5-gateway'),
+    MT5_GATEWAY_DIR,
   );
 
   if (initial.settings.mt5Enabled && initial.settings.mt5AutoLaunchTerminal) {

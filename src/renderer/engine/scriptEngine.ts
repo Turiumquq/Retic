@@ -62,12 +62,20 @@ export interface MarkerSpec {
   fontSize?: number;
 }
 
+/** A named condition the script exposes to alerts (alertCondition). */
+export interface AlertConditionSpec {
+  title: string;
+  condition: boolean[];
+}
+
 export interface CompiledPlotResult {
   plots: Array<PlotLineSpec | PlotHistSpec>;
   areas: PlotAreaSpec[];
   hlines: HLineSpec[];
   markers: MarkerSpec[];
   inputs: ScriptInputDef[];
+  /** Conditions declared with alertCondition(), for alerts only (not drawn). */
+  alerts?: AlertConditionSpec[];
 }
 
 export type ScriptRunResponse =
@@ -187,6 +195,7 @@ export function executeScript(
   const areas: PlotAreaSpec[] = [];
   const hlines: HLineSpec[] = [];
   const markers: MarkerSpec[] = [];
+  const alertConditions: AlertConditionSpec[] = [];
 
   const input = (
     name: string,
@@ -331,6 +340,12 @@ export function executeScript(
     });
   };
 
+  const alertCondition = (conditionSeries: unknown, title?: string): void => {
+    const name = String(title ?? '').trim() || `条件 ${alertConditions.length + 1}`;
+    if (alertConditions.some((a) => a.title === name)) return;
+    alertConditions.push({ title: name, condition: normalizeCondition(conditionSeries, len) });
+  };
+
   const envKeys = [
     'open',
     'high',
@@ -379,6 +394,7 @@ export function executeScript(
     'hline',
     'plotMarker',
     'plotLabel',
+    'alertCondition',
     // Shadow sensitive globals
     'window',
     'document',
@@ -444,6 +460,7 @@ export function executeScript(
     hline,
     plotMarker,
     plotLabel,
+    alertCondition,
     // Shadowed globals
     undefined,
     undefined,
@@ -467,7 +484,7 @@ export function executeScript(
     const elapsedMs = Math.max(0.01, Number((performance.now() - start).toFixed(2)));
     return {
       ok: true,
-      result: { plots, areas, hlines, markers, inputs },
+      result: { plots, areas, hlines, markers, inputs, alerts: alertConditions },
       inputs,
       elapsedMs,
     };
