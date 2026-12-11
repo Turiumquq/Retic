@@ -13,7 +13,7 @@ const body = document.body;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function mock(cmd) {
-  const dir = 'C:\\Users\\Turium\\AppData\\Local\\Programs\\Retic';
+  const dir = 'C:\\Users\\you\\AppData\\Local\\Programs\\Retic';
   const installed = params.get('installed');
   if (cmd === 'info') {
     return Promise.resolve({ version: '1.0.0', installed: installed ? { version: installed, dir } : null, defaultDir: dir, shortcut: true, demo: true });
