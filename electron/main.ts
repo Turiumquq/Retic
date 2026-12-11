@@ -152,6 +152,10 @@ const APP_ICON_PATH = path.join(RESOURCES_DIR, 'icon', 'icon.ico');
 const MT5_GATEWAY_DIR = app.isPackaged
   ? path.join(process.resourcesPath, 'mt5-gateway')
   : path.resolve(portableBaseDir, 'mt5-gateway');
+// Built by scripts/build-mt5-python.mjs; dev runs fall back to the system python without it.
+const MT5_BUNDLED_PYTHON = app.isPackaged
+  ? path.join(process.resourcesPath, 'mt5-python', 'python.exe')
+  : path.resolve(portableBaseDir, '.cache', 'mt5-python', 'python.exe');
 
 /**
  * Windows names a toast by its AppUserModelID. Without a Start-menu shortcut carrying that ID
@@ -1134,6 +1138,11 @@ void app.whenReady().then(() => {
     store,
     initial.settings,
     MT5_GATEWAY_DIR,
+    {
+      bundledPython: MT5_BUNDLED_PYTHON,
+      // The install folder is replaced on update: keep the bar cache and logs in user data.
+      dataDir: app.isPackaged ? path.join(portableUserDataDir, 'mt5-gateway') : undefined,
+    },
   );
 
   if (initial.settings.mt5Enabled && initial.settings.mt5AutoLaunchTerminal) {

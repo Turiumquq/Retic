@@ -24,7 +24,20 @@ describe('kline snapshots', () => {
 
   it('returns a saved series within its age limit', () => {
     saveKlineSnapshot('BTC|1h', [bar(1)], 0);
-    assert.equal(getKlineSnapshot('BTC|1h', '1h', 3600_000)?.length, 1);
+    assert.equal(getKlineSnapshot('BTC|1h', '1h', 20 * 60_000)?.length, 1);
+  });
+
+  it('drops a snapshot once a newer bar may have opened, so live bars cannot leave a gap', () => {
+    const t = Date.UTC(2026, 11, 10, 15, 31, 10);
+    saveKlineSnapshot('NVDA|5m', [bar(1)], t);
+    assert.ok(getKlineSnapshot('NVDA|5m', '5m', t + 60_000), 'same 5m bar');
+    assert.equal(getKlineSnapshot('NVDA|5m', '5m', Date.UTC(2026, 11, 10, 15, 35, 0)), null);
+    saveKlineSnapshot('NVDA|1d', [bar(1)], Date.UTC(2026, 11, 10, 14, 10));
+    assert.equal(
+      getKlineSnapshot('NVDA|1d', '1d', Date.UTC(2026, 11, 10, 14, 31)),
+      null,
+      'daily: the 09:30 ET open falls on a half hour',
+    );
   });
 
   it('drops a snapshot older than 200 bar periods', () => {

@@ -317,3 +317,16 @@ export function countBarsInRecentMonths(
   while (first > 0 && timestamps[first - 1] >= cutoff) first -= 1;
   return { bars: n - first, covered: timestamps[0] < cutoff };
 }
+
+/**
+ * Whether a bar may have opened between `savedAt` and `now`. Cached bars from
+ * then are behind: the live stream would append the current bar right after their last
+ * one, leaving the bars in between missing (a gap) until a fresh copy fills them.
+ * Windows are the bar period, capped at 30 min so the half-hour starts of hourly and
+ * longer bars (09:30, 22:30) count as well.
+ */
+export function mayHaveNewBar(savedAt: number, now: number, barMinutes: number): boolean {
+  const windowMs = Math.min(barMinutes, 30) * 60_000;
+  if (!(windowMs > 0)) return true;
+  return Math.floor(now / windowMs) !== Math.floor(savedAt / windowMs);
+}

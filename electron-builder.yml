@@ -30,6 +30,12 @@ extraResources:
       - '!test_*.py'
       - requirements.txt
       - start.bat
+  # Embeddable Python + gateway packages, built by scripts/build-mt5-python.mjs.
+  - from: .cache/mt5-python
+    to: mt5-python
+    filter:
+      - '**/*'
+      - '!.retic-build.json'
 
 win:
   icon: resources/icon/icon.ico

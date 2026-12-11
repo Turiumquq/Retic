@@ -23,7 +23,7 @@ import {
   QuoteBasisStabilizer,
   reconcileUsRegularMt5Quote,
 } from '../../src/shared/quoteUtils.js';
-import { isBuiltinTimeframe, parseTimeframe } from '../../src/shared/timeframeUtils.js';
+import { isBuiltinTimeframe, mayHaveNewBar, parseTimeframe } from '../../src/shared/timeframeUtils.js';
 import {
   aggregateUsRthCandles,
   canResampleUsRthFrom30m,
@@ -102,7 +102,7 @@ import {
   isFutuUsIntradayTimeframe,
 } from './futuIntraday.js';
 import { isMt5NativeTimeframe, Mt5GatewayClient, resolveMt5InstrumentToFallback } from './mt5.js';
-import { Mt5GatewayProcessManager } from './mt5GatewayProcess.js';
+import { Mt5GatewayProcessManager, type Mt5GatewayProcessOptions } from './mt5GatewayProcess.js';
 import { rankSearchResults } from './searchRank.js';
 import { isCryptoContract } from '../../src/shared/cryptoContract.js';
 import { isBinanceFuturesReachable } from './binance.js';
@@ -141,6 +141,7 @@ interface KlineSubscriptionMeta {
 /** Live polling backfills up to this many bars before asking the chart to reload. */
 const BACKFILL_LIMITS = [8, 400] as const;
 const KLINE_RESET_DEBOUNCE_MS = 8000;
+const KLINE_CACHE_TTL_MS = 12_000;
 const PINNED_FAILURES_BEFORE_REPIN = 3;
 const FUTU_RECONCILE_MAX_MINUTES = 240;
 const FUTU_ROLLOVER_RECONCILE_DELAY_MS = 3000;
@@ -228,6 +229,7 @@ export class MarketDataManager {
     store: LocalStore,
     initialSettings: AppSettings,
     mt5GatewayDir = path.resolve(process.cwd(), 'mt5-gateway'),
+    mt5Options?: Mt5GatewayProcessOptions,
   ) {
     this.store = store;
     this.settings = initialSettings;
@@ -243,7 +245,7 @@ export class MarketDataManager {
       gatewayUrl: initialSettings.mt5GatewayUrl,
       autoStart: initialSettings.mt5AutoStart,
     });
-    this.mt5Process = new Mt5GatewayProcessManager(mt5GatewayDir);
+    this.mt5Process = new Mt5GatewayProcessManager(mt5GatewayDir, mt5Options);
     warmupCryptoPairs({
       binanceRestUrl: initialSettings.binanceRestUrl,
       gateRestUrl: initialSettings.gateRestUrl,
@@ -601,7 +603,15 @@ export class MarketDataManager {
     const filterTag = applyUsFilter ? effectiveFilter : 'all';
     const cacheKey = `${instrument.id}|${timeframe}|${limit}|${endTime ?? 'latest'}|${effectiveFqt}|${this.settings.cryptoProvider}|${this.futuServesKlines(instrument, timeframe) ? 'futu' : 'free'}|${mt5Tag}|${filterTag}`;
     const cached = this.klineCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
+    const now = Date.now();
+    if (
+      cached &&
+      cached.expiresAt > now &&
+      // A bar that opened since then would be missing: the live stream would append
+      // after the cached last bar and leave a gap.
+      (endTime !== undefined ||
+        !mayHaveNewBar(cached.expiresAt - KLINE_CACHE_TTL_MS, now, parseTimeframe(timeframe)?.approxMinutes ?? 60))
+    ) {
       return cached.data;
     }
 
@@ -629,7 +639,7 @@ export class MarketDataManager {
 
     if (bars.length > 0) {
       this.klineCache.set(cacheKey, {
-        expiresAt: Date.now() + 12000,
+        expiresAt: Date.now() + KLINE_CACHE_TTL_MS,
         data: bars,
       });
       if (this.klineCache.size > 120) {

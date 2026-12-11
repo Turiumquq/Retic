@@ -1,61 +1,56 @@
 <p align="center">
-  <img src="resources/icon/icon-256.png" width="96" alt="Retic">
+  <img src="resources/icon/icon-256.png" width="88" alt="Retic">
 </p>
 
 <h1 align="center">Retic</h1>
 
-一个 Windows 上的看盘软件。A 股、港股、美股、外汇、期货、加密货币，放在同一个窗口里看。
+<p align="center">
+  Windows 上的多市场看盘软件 · 免登录 · 国内直连
+</p>
 
-不用注册，不用登录，在国内打开就能用。
+<p align="center">
+  <a href="https://github.com/Turiumquq/Retic/releases"><img src="https://img.shields.io/badge/release-v1.0.0-57606a?style=flat-square&labelColor=24292f" alt="Release v1.0.0"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-57606a?style=flat-square&labelColor=24292f" alt="Windows x64">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-57606a?style=flat-square&labelColor=24292f" alt="GPL-3.0 License"></a>
+</p>
+
+<p align="center">
+  <a href="#下载与安装">下载安装</a> ·
+  <a href="#功能一览">功能一览</a> ·
+  <a href="#市场与数据源">数据源</a> ·
+  <a href="#进阶数据源可选">富途 OpenD / MT5</a> ·
+  <a href="#自己编译">自己编译</a>
+</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
   <img alt="Retic 主界面" src="docs/images/hero.png">
 </picture>
 
+A 股、港股、美股、外汇、期货、加密货币，放在同一个窗口里看。不用注册，不用登录，在国内打开就能用。
+
 做它是因为 TradingView 在国内用起来太折腾：要翻墙，好用的功能要付费，A 股数据也一般。国内的行情软件又各管一摊，看美股一个、看币一个、看 A 股再开一个。所以干脆自己写了一个，界面和操作尽量贴近 TradingView，数据全部走国内能直连的源。
 
-[下载最新版](https://github.com/Turiumquq/Retic/releases) · 目前只有 Windows 版
+自选、画线、脚本和设置全部存在本地，没有账号体系，没有广告弹窗。支持深色和浅色两套主题。
 
-## 先说富途 OpenD
+## 市场与数据源
 
-不接任何账户，Retic 也能用，数据来自东方财富、新浪、腾讯、币安这些免费源。但如果你主要看美股和港股，强烈建议接上富途 OpenD，体验差别很大：
+| 市场 | 免费直连源 | 可选专业源 | 说明 |
+|---|---|---|---|
+| A 股 / 港股 | 东方财富、腾讯、新浪 | 富途 OpenD | A 股支持复权切换，带公司 logo 与财报数据 |
+| 美股 | 东方财富、新浪、腾讯 | 富途 OpenD / MT5 | 支持盘前盘后报价；接富途可看连续盘前/盘后/夜盘分钟 K 线 |
+| 指数 / 期货 | 东方财富、新浪 | — | 国内主流期货与全球主要指数 |
+| 外汇 / 贵金属 | 新浪、东方财富 | MT5 | 接 MT5 终端可走券商实时行情 |
+| 加密货币 | 币安、Gate | — | 现货与永续合约，含深度盘口与逐笔成交 |
+| 本地 CSV | 本地文件 | — | 导入自定义历史 K 线，支持周期重采样与回放 |
 
-- 美股 1 分钟到 1 小时的 K 线能看到盘前、盘后和夜盘，而且是连续的，不会每天断成一截一截
-- 美股、港股、A 股的报价换成券商实时数据
-- 能看深度盘口和逐笔成交
+免费源挂了会自动切下一个。同一张图从头到尾只用一个源，不同源的 K 线时间戳对不齐，混着用会出现断层。
 
-接入方法：
-
-1. 准备一个富途账户。牛牛号、手机号、邮箱都行，**不需要开证券户**。第一次登录 OpenD 要做个问卷、点几个协议，做完重新登录就好。
-2. 下载 OpenD：[Windows 版](https://www.futunn.com/download/fetch-lasted-link?name=opend-windows)（[其他平台和历史版本](https://www.futunn.com/download/OpenAPI)）
-3. 打开 OpenD 登录，然后在 Retic 的「设置 → 数据 → 富途 OpenD」里打开开关。Retic 会自己找 OpenD 装在哪，之后也可以直接在设置里启动它。
-
-### 关于额度
-
-OpenD 有两种额度，富途按你账户的资产自动给，不用申请：
-
-- **订阅额度**：同一时间能订阅多少只股票的实时数据。一只股票订一种数据（报价、盘口、逐笔……）占 1 个，退订就还回来。Retic 只订你正在看的那几只，切走了会自动退订。
-- **历史 K 线额度**：最近 7 天里拉过多少只不同股票的历史 K 线。同一只股票 7 天内反复看、换周期，都只算 1 个。
-
-| 账户情况 | 订阅额度 | 历史 K 线额度 |
-|---|--:|--:|
-| 总资产不到 1 万港元（没开户也算这一档） | 100 | 100 |
-| 总资产到 1 万港元 | 300 | 300 |
-| 总资产到 50 万港元，或者月交易超过 200 笔 / 成交额超过 200 万港元 | 1000 | 1000 |
-| 总资产到 500 万港元，或者月交易超过 2000 笔 / 成交额超过 2000 万港元 | 2000 | 2000 |
-
-自己看盘的话，免费的 100 个基本够用。富途那边连不上的时候，Retic 会自动换回免费数据源，图不会断。
-
-额度规则以[富途官方说明](https://openapi.futunn.com/futu-api-doc/intro/authority.html)为准，他们可能会调整。
-
-## 能做什么
+## 功能一览
 
 ### 一个搜索框搜所有市场
 
-`Ctrl + K` 搜代码或名字，股票、指数、外汇、期货、加密现货和永续合约都在一起。美股有盘前盘后报价，A 股可以选复权方式，A 股和港股显示真实的公司 logo。
-
-数据源挂了会自动换下一个。同一张图从头到尾只用一个源，不同源的 K 线时间戳对不齐，混着用会出现断层。
+`Ctrl + K` 搜代码或名字，股票、指数、外汇、期货、加密现货、永续合约以及本地 CSV 都在一起。美股有盘前盘后报价，A 股可以选复权方式，A 股和港股显示真实的公司 logo。
 
 ![搜索](docs/images/search.png)
 
@@ -107,19 +102,77 @@ alertCondition(crossOver(a, b), '金叉');
 
 ![基本面](docs/images/fundamentals.png)
 
-### 多窗口
+### 多窗口与分屏
 
-标签页拖出来就是一个独立窗口，拖回任意一个标签栏就合并回去。一个标签页里也可以分成两格或四格，同时看几个品种。适合多屏用户。
+标签页拖出来就是一个独立窗口，拖回任意一个标签栏就合并回去。一个标签页里也可以分成两格或四格，同时看几个品种，适合多屏用户。
 
-## MT5（可选）
+## 下载与安装
 
-如果你有 MT5 账户，外汇、贵金属和差价合约可以走 MT5 的实时数据。需要本机装好 MT5 终端和 Python 3，然后装一下依赖：
+前往 [Releases 页面](https://github.com/Turiumquq/Retic/releases) 下载最新的 Windows 安装包（`Retic-Setup-*.exe`，仅支持 Windows x64）。
+
+- 支持自定义安装目录，用户数据独立保存在 `%APPDATA%\Retic`，覆盖升级不会丢失自选、画线和脚本。
+- 个人项目未购买代码签名证书，首次运行如果弹出 Windows SmartScreen 拦截提示，点击「更多信息 → 仍要运行」即可。
+
+## 进阶数据源（可选）
+
+不接任何账户，Retic 也能用。如果你需要更完整的美股盘前盘后分钟图或实时盘口，可以按需接入以下数据源。
+
+### 富途 OpenD
+
+如果你主要看美股和港股，建议接上富途 OpenD，体验差别很大：
+
+- 美股 1 分钟到 1 小时的 K 线能看到盘前、盘后和夜盘，而且是连续的，不会每天断成一截一截
+- 美股、港股、A 股的报价换成券商实时数据
+- 能看深度盘口和逐笔成交
+
+接入方法：
+
+1. **准备富途账户并下载 OpenD**
+   牛牛号、手机号、邮箱都行，**不需要开证券户**。下载 OpenD：[Windows 版](https://www.futunn.com/download/fetch-lasted-link?name=opend-windows)（[其他平台和历史版本](https://www.futunn.com/download/OpenAPI)）。首次登录 OpenD 需要完成富途的问卷和协议，做完后重新登录一次。
+2. **在 OpenD 里开启 WebSocket**
+   Retic 走的是 WebSocket 端口（默认 `33333`），不是 OpenD 默认开启的 TCP 端口 `11111`，登录前需要先配好：
+   - 图形界面版：点击右侧「高级设置」旁的 **更多选项**，填好 **WebSocket监听地址**（`127.0.0.1`）、**WebSocket端口**（`33333`）和 **WebSocket鉴权密钥**（自定义，如 `123`）；私钥和证书留空即可，然后点击登录。
+   - 命令行版：在 `FutuOpenD.xml` 中配置 `<websocket_port>33333</websocket_port>` 和 `<websocket_key_md5>`。
+
+   | 1. 展开「高级设置 → 更多选项」 | 2. 填写 WebSocket 地址、端口与鉴权密钥 |
+   |---|---|
+   | ![OpenD 展开更多选项](docs/images/opend-step1.png) | ![OpenD 配置 WebSocket](docs/images/opend-step2.jpg) |
+
+3. **在 Retic 里启用并填好密钥**
+   打开「设置 → 数据 → 富途 OpenD」，勾选 **启用富途 OpenD**（地址 `127.0.0.1`、端口 `33333` 默认不用改）。如果 OpenD 设了密钥，在 **WebSocket 密钥** 里填同样的**明文**即可（内部会自动做 MD5）。
+4. **自动启动（可选）**
+   勾选 **随终端自动打开 OpenD** 后，Retic 会自动扫描常见安装目录拉起它。如果 OpenD 解压在桌面或下载目录没检测到，在 **OpenD 程序** 右侧点「选择」手动指定一次 `Futu_OpenD.exe` 即可。
+
+富途连不上的时候，Retic 会自动换回免费数据源，图不会断。
+
+<details>
+<summary>查看富途 OpenD 额度说明</summary>
+
+OpenD 有两种额度，富途按账户资产自动给，不用申请：
+
+- **订阅额度**：同一时间能订阅多少只股票的实时数据。一只股票订一种数据（报价、盘口、逐笔……）占 1 个，退订就还回来。Retic 只订你正在看的那几只，切走了会自动退订。
+- **历史 K 线额度**：最近 7 天里拉过多少只不同股票的历史 K 线。同一只股票 7 天内反复看、换周期，都只算 1 个。
+
+| 账户情况 | 订阅额度 | 历史 K 线额度 |
+|---|--:|--:|
+| 总资产不到 1 万港元（没开户也算这一档） | 100 | 100 |
+| 总资产到 1 万港元 | 300 | 300 |
+| 总资产到 50 万港元，或者月交易超过 200 笔 / 成交额超过 200 万港元 | 1000 | 1000 |
+| 总资产到 500 万港元，或者月交易超过 2000 笔 / 成交额超过 2000 万港元 | 2000 | 2000 |
+
+自己看盘的话，免费的 100 个基本够用。额度规则以[富途官方说明](https://openapi.futunn.com/futu-api-doc/intro/authority.html)为准，他们可能会调整。
+
+</details>
+
+### MT5
+
+如果你有 MT5 账户，外汇、贵金属和差价合约可以走 MT5 的实时数据。本机装好 MT5 终端并登录账户，然后在「设置 → 数据 → MT5」里打开开关，Retic 会自动启动本地网关。网关需要的 Python 环境已经打在安装包里，不用另外安装。
+
+从源码运行时，网关会使用系统里的 `python`（64 位，3.10–3.12），需要先装依赖：
 
 ```powershell
 pip install -r mt5-gateway/requirements.txt
 ```
-
-之后在「设置 → 数据 → MT5」里打开就行，Retic 会自己启动本地网关。
 
 ## 常用快捷键
 
@@ -136,17 +189,34 @@ pip install -r mt5-gateway/requirements.txt
 
 ## 自己编译
 
+需要 Node.js 20+：
+
 ```powershell
 npm install
 npm run dev
 ```
 
-打包成安装包：
+打包成完整安装包（包含自定义安装向导，需要本机已装 Rust 工具链，以及带 pip 的 Python 用来下载 MT5 网关依赖）：
 
 ```powershell
 npm run dist
 ```
 
+如果本地没有 Rust，也可以只打标准 NSIS 安装包：
+
+```powershell
+npm run build
+npm run mt5-python
+npx electron-builder --win
+```
+
 ## 说明
 
-免费数据源多少会有延迟，偶尔也会出错。这是个人做的看盘工具，不提供交易功能，里面的任何东西都不构成投资建议。
+- **支持平台**：目前只做 Windows，暂无 macOS / Linux 计划。
+- **数据与免责**：免费数据源多少会有延迟，偶尔也会出错。这是个人做的看盘工具，不提供交易功能，里面的任何东西都不构成投资建议。
+
+## 致谢与协议
+
+图表渲染基于 [KLineChart](https://github.com/klinecharts/KLineChart)，桌面框架使用 Electron 与 React。
+
+本项目采用 [GNU General Public License v3.0](LICENSE) 开源。

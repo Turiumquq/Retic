@@ -62,7 +62,19 @@ def log(msg: str) -> None:
 
 
 def start_gateway() -> subprocess.Popen:
-    cmd = [sys.executable, "-m", "uvicorn", "server:app", "--host", HOST, "--port", str(PORT)]
+    cmd = [
+        sys.executable,
+        "-u",
+        "-m",
+        "uvicorn",
+        "server:app",
+        "--app-dir",
+        str(GATEWAY_DIR),
+        "--host",
+        HOST,
+        "--port",
+        str(PORT),
+    ]
     log(f"starting gateway: {' '.join(cmd)}")
     return subprocess.Popen(cmd, cwd=str(GATEWAY_DIR))
 

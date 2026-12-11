@@ -16,7 +16,7 @@ function mock(cmd) {
   const dir = 'C:\\Users\\Turium\\AppData\\Local\\Programs\\Retic';
   const installed = params.get('installed');
   if (cmd === 'info') {
-    return Promise.resolve({ version: '0.1.0', installed: installed ? { version: installed, dir } : null, defaultDir: dir, shortcut: true, demo: true });
+    return Promise.resolve({ version: '1.0.0', installed: installed ? { version: installed, dir } : null, defaultDir: dir, shortcut: true, demo: true });
   }
   if (cmd === 'install') return sleep(5000).then(() => (params.has('fail') ? Promise.reject('安装程序返回错误代码 2') : null));
   return Promise.resolve(null);

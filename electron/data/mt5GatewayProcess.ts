@@ -13,20 +13,31 @@ const SPAWN_WAIT_TIMEOUT_MS = 4_000;
  * restarts). Output goes to mt5-gateway/logs/gateway.log instead of an unread
  * pipe, which would otherwise fill up and block the gateway.
  */
+export interface Mt5GatewayProcessOptions {
+  /** python.exe shipped with the installer; the system `python` when it is missing (dev). */
+  bundledPython?: string;
+  /** Where cache.db and logs/ go; the gateway folder itself is replaced on update. */
+  dataDir?: string;
+}
+
 export class Mt5GatewayProcessManager {
   private readonly gatewayDir: string;
+  private readonly dataDir: string;
+  private readonly bundledPython: string | undefined;
   private child: ChildProcess | null = null;
   private activePort: string | null = null;
   private inFlight: Promise<boolean> | null = null;
   private lastSpawnAttemptAt = 0;
   private unavailableUntil = 0;
 
-  constructor(gatewayDir: string) {
+  constructor(gatewayDir: string, options?: Mt5GatewayProcessOptions) {
     this.gatewayDir = gatewayDir;
+    this.dataDir = options?.dataDir ?? gatewayDir;
+    this.bundledPython = options?.bundledPython;
   }
 
   get logPath(): string {
-    return path.join(this.gatewayDir, 'logs', 'gateway.log');
+    return path.join(this.dataDir, 'logs', 'gateway.log');
   }
 
   clearCooldown(): void {
@@ -103,14 +114,35 @@ export class Mt5GatewayProcessManager {
       this.unavailableUntil = Date.now() + UNAVAILABLE_COOLDOWN_MS;
       return false;
     }
+    // -u: the embeddable Python ignores PYTHONUNBUFFERED (its ._pth implies -I).
     const args = fs.existsSync(supervisorPath)
-      ? ['supervisor.py']
-      : ['-m', 'uvicorn', 'server:app', '--host', '127.0.0.1', '--port', String(port)];
+      ? ['-u', 'supervisor.py']
+      : [
+          '-u',
+          '-m',
+          'uvicorn',
+          'server:app',
+          '--app-dir',
+          this.gatewayDir,
+          '--host',
+          '127.0.0.1',
+          '--port',
+          String(port),
+        ];
+
+    const pythonExe =
+      this.bundledPython && fs.existsSync(this.bundledPython) ? this.bundledPython : 'python';
+    const cacheDbPath = path.join(this.dataDir, 'cache.db');
+    try {
+      fs.mkdirSync(this.dataDir, { recursive: true });
+    } catch {
+      // ignore
+    }
 
     let logFd: number | null = null;
     try {
       logFd = this.openLog();
-      const proc = spawn('python', args, {
+      const proc = spawn(pythonExe, args, {
         cwd: this.gatewayDir,
         windowsHide: true,
         stdio: logFd === null ? 'ignore' : ['ignore', logFd, logFd],
@@ -119,6 +151,7 @@ export class Mt5GatewayProcessManager {
           PYTHONUNBUFFERED: '1',
           MT5_GATEWAY_HOST: '127.0.0.1',
           MT5_GATEWAY_PORT: String(port),
+          MT5_CACHE_DB: cacheDbPath,
           // Supervisor exits (and stops the gateway) if the app dies without cleanup.
           MT5_SUPERVISOR_PARENT_PID: String(process.pid),
         },

@@ -1,5 +1,5 @@
 import type { Candle, Timeframe } from '../../shared/types.js';
-import { parseTimeframe } from '../../shared/timeframeUtils.js';
+import { mayHaveNewBar, parseTimeframe } from '../../shared/timeframeUtils.js';
 
 /**
  * Last loaded bars per chart key, kept for the session so switching back to a
@@ -37,7 +37,7 @@ export function getKlineSnapshot(
   if (!hit) return null;
   const minutes = parseTimeframe(timeframe)?.approxMinutes ?? 60;
   const maxAge = Math.min(MAX_AGE_BARS * minutes * 60_000, MAX_AGE_MS);
-  if (now - hit.savedAt > maxAge) {
+  if (now - hit.savedAt > maxAge || mayHaveNewBar(hit.savedAt, now, minutes)) {
     snapshots.delete(key);
     return null;
   }
