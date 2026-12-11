@@ -61,6 +61,7 @@ html[data-theme='dark'] {
   --success: #12b886;
   --success-soft: rgba(18, 184, 134, 0.14);
   --amber: #e0a629;
+  --alert-line: #a78bfa;
 
   --radius-card: 8px;
   --radius-control: 6px;
@@ -122,6 +123,7 @@ html[data-theme='light'] {
   --success: #00a86b;
   --success-soft: rgba(0, 168, 107, 0.11);
   --amber: #d97706;
+  --alert-line: #7c3aed;
 }
 
 /* Accent */
@@ -9779,7 +9781,7 @@ html[data-motion='reduced'] .app-tooltip {
   left: 0;
   right: 0;
   top: 4px;
-  border-top: 1px dashed var(--amber);
+  border-top: 1px dashed var(--alert-line);
 }
 
 /* A drawing tool or bar replay owns the canvas clicks: the line stays visible only. */
@@ -9798,26 +9800,37 @@ body.alert-line-dragging * {
   user-select: none !important;
 }
 
+/* Sits against the price axis, beside the symbol's last-price label. */
 .chart-alert-tag {
   position: absolute;
-  right: 6px;
-  top: -5px;
-  height: 18px;
-  padding: 0 6px;
+  right: 0;
+  top: -7px;
+  height: 22px;
+  padding: 0 8px 0 6px;
   display: inline-flex;
   align-items: center;
-  border-radius: 4px;
-  background: var(--amber);
-  color: #141415;
-  font-size: var(--axis-font-size);
-  font-weight: 600;
+  gap: 4px;
+  border: 1px solid var(--alert-line);
+  border-radius: 4px 0 0 4px;
+  background: var(--bg-elevated);
+  color: var(--alert-line);
+  font-size: 12.5px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+
+.chart-alert-tag svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
 }
 
 .chart-alert-line.axis-left .chart-alert-tag {
   right: auto;
-  left: 6px;
+  left: 0;
+  border-radius: 0 4px 4px 0;
 }
 
 /* ============================================================================

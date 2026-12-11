@@ -16,6 +16,7 @@ import dns from 'node:dns';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
 import type {
   CustomScript,
@@ -149,6 +150,7 @@ const APP_USER_MODEL_ID = 'com.retic.desktop';
 // Packaged builds carry the icons and the MT5 gateway as plain files in resources/.
 const RESOURCES_DIR = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', '..', 'resources');
 const APP_ICON_PATH = path.join(RESOURCES_DIR, 'icon', 'icon.ico');
+const APP_ICON_PNG_PATH = path.join(RESOURCES_DIR, 'icon', 'icon-256.png');
 const MT5_GATEWAY_DIR = app.isPackaged
   ? path.join(process.resourcesPath, 'mt5-gateway')
   : path.resolve(portableBaseDir, 'mt5-gateway');
@@ -165,8 +167,13 @@ const MT5_BUNDLED_PYTHON = app.isPackaged
 function registerNotificationIdentity(): void {
   if (process.platform !== 'win32') return;
   const key = `HKCU\\Software\\Classes\\AppUserModelId\\${APP_USER_MODEL_ID}`;
-  const icon = path.join(RESOURCES_DIR, 'icon', 'icon-256.png');
-  const values: Array<[string, string]> = [['DisplayName', 'Retic']];
+  const icon = APP_ICON_PNG_PATH;
+  // CustomActivator routes clicks on toasts in the notification center back to this app
+  // when no Start-menu shortcut carries the activator (dev runs).
+  const values: Array<[string, string]> = [
+    ['DisplayName', 'Retic'],
+    ['CustomActivator', TOAST_ACTIVATOR_CLSID],
+  ];
   if (fs.existsSync(icon)) values.push(['IconUri', icon]);
   for (const [name, data] of values) {
     execFile('reg', ['add', key, '/v', name, '/t', 'REG_SZ', '/d', data, '/f'], { windowsHide: true }, () => {
@@ -174,8 +181,15 @@ function registerNotificationIdentity(): void {
     });
   }
 }
+/**
+ * Fixed, so a toast left in the notification center still reaches the app after a restart.
+ * It is the one already on the dev Start-menu shortcut (Electron.lnk): Electron rewrites
+ * that shortcut, dropping its icon, whenever the ID differs.
+ */
+const TOAST_ACTIVATOR_CLSID = '{1FB31D56-AE10-4C87-891F-D019642167D9}';
 if (process.platform === 'win32') {
   app.setAppUserModelId(APP_USER_MODEL_ID);
+  app.setToastActivatorCLSID(TOAST_ACTIVATOR_CLSID);
   registerNotificationIdentity();
 }
 // Keep minidumps locally (never uploaded) so a crash after sleep leaves evidence.
@@ -186,8 +200,11 @@ crashReporter.start({ uploadToServer: false });
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 let mainWindow: BrowserWindow | null = null;
-/** Shown alert notifications, kept referenced so their click handlers survive GC. */
-const liveNotifications = new Set<Notification>();
+/** Recent alert notifications, kept referenced while they may still be in the notification center. */
+const liveNotifications: Notification[] = [];
+const MAX_LIVE_NOTIFICATIONS = 30;
+/** Alert toast clicked before any window could take it (the app was started by the click). */
+let pendingAlertInstrument: Instrument | null = null;
 /** Torn-off windows by id; each shows its own tabs. */
 const detachedWindows = new Map<string, BrowserWindow>();
 /** App windows, most recently focused first: stands in for z-order when finding the window under the cursor. */
@@ -339,6 +356,50 @@ function buildAppWindow(
   return win;
 }
 
+const xmlEscape = (v: string) =>
+  v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** Alert toast whose launch arguments carry the symbol, so a click can open it at any time. */
+function alertToastXml(title: string, body: string, launch: string, icon?: string): string {
+  const image = icon
+    ? `<image placement="appLogoOverride" src="${xmlEscape(pathToFileURL(icon).href)}"/>`
+    : '';
+  return (
+    `<toast launch="${xmlEscape(launch)}" activationType="foreground">` +
+    `<visual><binding template="ToastGeneric"><text>${xmlEscape(title)}</text>` +
+    `<text>${xmlEscape(body)}</text>${image}</binding></visual></toast>`
+  );
+}
+
+/**
+ * Windows only lets the foreground app raise a window; from a toast click the window
+ * would just flash in the taskbar. Pinning it on top for a moment brings it forward.
+ */
+function bringWindowToFront(win: BrowserWindow): void {
+  if (win.isMinimized()) win.restore();
+  win.show();
+  if (process.platform === 'win32') {
+    win.setAlwaysOnTop(true);
+    win.focus();
+    win.setAlwaysOnTop(false);
+  }
+  win.moveTop();
+  win.focus();
+}
+
+function openAlertFromNotification(instrument: Instrument | null, contentsId?: number): void {
+  const win =
+    (contentsId !== undefined
+      ? BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.id === contentsId)
+      : undefined) ?? (mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined);
+  if (!win) {
+    pendingAlertInstrument = instrument;
+    return;
+  }
+  bringWindowToFront(win);
+  if (instrument) win.webContents.send('alert:open-instrument', instrument);
+}
+
 function createWindow(initialTheme: 'dark' | 'light'): void {
   const displays = screen.getAllDisplays().map((d) => d.workArea);
   const savedWindowState = loadWindowState(windowStateFile, displays);
@@ -358,6 +419,18 @@ function createWindow(initialTheme: 'dark' | 'light'): void {
   if (savedWindowState.isMaximized) {
     mainWindow.maximize();
   }
+
+  // The app was started by clicking an alert toast: open its symbol once the page listens.
+  mainWindow.webContents.once('did-finish-load', () => {
+    const instrument = pendingAlertInstrument;
+    pendingAlertInstrument = null;
+    if (!instrument) return;
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('alert:open-instrument', instrument);
+      }
+    }, 1500);
+  });
 
   let lastNormalBounds = mainWindow.getNormalBounds();
   let windowSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -732,27 +805,34 @@ function registerIpcHandlers(): void {
     'alert:notify',
     (event, payload: { title: string; body: string; instrument: Instrument }) => {
       if (!Notification.isSupported()) return;
-      const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
-      const note = new Notification({
-        title: payload.title,
-        body: payload.body,
-        icon: fs.existsSync(APP_ICON_PATH) ? APP_ICON_PATH : undefined,
-      });
-      liveNotifications.add(note);
-      const release = () => liveNotifications.delete(note);
-      note.on('close', release);
-      note.on('failed', release);
-      note.on('click', () => {
-        release();
-        if (!win || win.isDestroyed()) return;
-        if (win.isMinimized()) win.restore();
-        win.show();
-        win.focus();
-        win.webContents.send('alert:open-instrument', payload.instrument);
-      });
+      const launch = JSON.stringify({ alert: payload.instrument, contents: event.sender.id });
+      const icon = fs.existsSync(APP_ICON_PNG_PATH) ? APP_ICON_PNG_PATH : undefined;
+      const note = new Notification(
+        process.platform === 'win32'
+          ? { toastXml: alertToastXml(payload.title, payload.body, launch, icon) }
+          : { title: payload.title, body: payload.body, icon },
+      );
+      liveNotifications.push(note);
+      if (liveNotifications.length > MAX_LIVE_NOTIFICATIONS) liveNotifications.shift();
+      if (process.platform !== 'win32') {
+        note.on('click', () => openAlertFromNotification(payload.instrument, event.sender.id));
+      }
       note.show();
     },
   );
+  if (process.platform === 'win32') {
+    // Every toast click lands here: the banner, the notification center long after the toast
+    // object is gone, or a click that started the app.
+    Notification.handleActivation((details) => {
+      let parsed: { alert?: Instrument; contents?: number } = {};
+      try {
+        parsed = JSON.parse(details.arguments);
+      } catch {
+        // A toast from an older version: just bring the window back.
+      }
+      openAlertFromNotification(parsed.alert ?? null, parsed.contents);
+    });
+  }
 
   ipcMain.handle('window:set-theme', (event, resolvedTheme: 'dark' | 'light') => {
     const win = BrowserWindow.fromWebContents(event.sender);

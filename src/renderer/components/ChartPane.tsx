@@ -56,6 +56,7 @@ import {
 } from '../../shared/indicatorLayoutUtils.js';
 import { formatTimeframeLabel, parseTimeframe } from '../../shared/timeframeUtils.js';
 import { alertLinePrice, isAlertLive, withAlertPrice } from '../../shared/alertEngine.js';
+import { AlertIcon } from './ToolbarIcons.js';
 import {
   formatBarCountdown,
   isMarketTradingAt,
@@ -3049,10 +3050,11 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                   }}
                 >
                   <span className="chart-alert-tag mono">
-                    {a.condition.kind === 'close'
-                      ? `${formatTimeframeLabel(a.condition.timeframe)} 收盘`
-                      : '警报'}{' '}
-                    {linePrice.toFixed(effectivePrecision)}
+                    <AlertIcon />
+                    {a.condition.kind === 'close' && (
+                      <span>{formatTimeframeLabel(a.condition.timeframe)} 收盘</span>
+                    )}
+                    <span>{linePrice.toFixed(effectivePrecision)}</span>
                   </span>
                 </div>
               );
