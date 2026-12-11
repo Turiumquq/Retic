@@ -359,7 +359,9 @@ function buildAppWindow(
 }
 
 const RELEASES_PAGE = 'https://github.com/Turiumquq/Retic/releases';
-const LATEST_RELEASE_API = 'https://api.github.com/repos/Turiumquq/Retic/releases/latest';
+// RETIC_UPDATE_API points the check at another feed, for testing the update prompt.
+const LATEST_RELEASE_API =
+  process.env.RETIC_UPDATE_API || 'https://api.github.com/repos/Turiumquq/Retic/releases/latest';
 
 /** -1, 0 or 1 comparing dotted versions such as "1.0.0" and "v1.2". */
 function compareVersions(a: string, b: string): number {

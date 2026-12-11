@@ -11278,3 +11278,31 @@ body.tl-picking-active .theme-lab-panel button * {
   font-size: 11px;
   color: var(--text-muted);
 }
+
+/* ============================================================================
+   Update available: a dot on the settings button and on 关于
+   ============================================================================ */
+.tb-btn.has-update {
+  position: relative;
+}
+
+.tb-btn.has-update::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 1.5px var(--bg-titlebar);
+}
+
+.update-dot {
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--danger);
+  flex: none;
+}

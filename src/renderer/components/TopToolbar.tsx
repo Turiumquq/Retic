@@ -100,6 +100,8 @@ export const TopToolbar: React.FC = () => {
     setSearchOpen,
     setIndicatorModalOpen,
     setSettingsOpen,
+    openSettingsAt,
+    updateAvailable,
     setWatchlistOpen,
     setSlotTimeframe,
     setSlotIntraday,
@@ -135,6 +137,8 @@ export const TopToolbar: React.FC = () => {
       setSearchOpen: s.setSearchOpen,
       setIndicatorModalOpen: s.setIndicatorModalOpen,
       setSettingsOpen: s.setSettingsOpen,
+      openSettingsAt: s.openSettingsAt,
+      updateAvailable: s.updateCheck?.status === 'available',
       setWatchlistOpen: s.setWatchlistOpen,
       setSlotTimeframe: s.setSlotTimeframe,
       setSlotIntraday: s.setSlotIntraday,
@@ -622,9 +626,9 @@ export const TopToolbar: React.FC = () => {
         )}
 
         <button
-          className="tb-btn"
-          onClick={() => setSettingsOpen(true)}
-          aria-label="设置"
+          className={`tb-btn${updateAvailable ? ' has-update' : ''}`}
+          onClick={() => (updateAvailable ? openSettingsAt('about') : setSettingsOpen(true))}
+          aria-label={updateAvailable ? '设置（有新版本）' : '设置'}
         >
           <SettingsIcon />
         </button>

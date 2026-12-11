@@ -168,9 +168,11 @@ const SettingRow: React.FC<{
 
 /** Version and the update check against the latest GitHub release. */
 const AboutSection: React.FC = () => {
-  const [result, setResult] = React.useState<UpdateCheckResult | null>(null);
+  const stored = useAppStore((s) => s.updateCheck);
+  const setUpdateCheck = useAppStore((s) => s.setUpdateCheck);
+  const [result, setResult] = React.useState<UpdateCheckResult | null>(stored);
   const [checking, setChecking] = React.useState(false);
-  const [version, setVersion] = React.useState('');
+  const version = result?.current ?? '';
 
   const check = React.useCallback(async () => {
     const api = window.tradingAPI;
@@ -178,9 +180,9 @@ const AboutSection: React.FC = () => {
     setChecking(true);
     const r = await api.checkForUpdate();
     setResult(r);
-    setVersion(r.current);
+    if (r.status !== 'error') setUpdateCheck(r);
     setChecking(false);
-  }, []);
+  }, [setUpdateCheck]);
 
   React.useEffect(() => {
     void check();
@@ -309,6 +311,7 @@ export const SettingsModal: React.FC = () => {
     resolvedTheme,
     settingsTab,
     setSettingsTab,
+    updateAvailable,
     settings,
     updateSettings,
     resetSettingsToDefault,
@@ -339,6 +342,7 @@ export const SettingsModal: React.FC = () => {
       resolvedTheme: s.resolvedTheme,
       settingsTab: s.settingsTab,
       setSettingsTab: s.setSettingsTab,
+      updateAvailable: s.updateCheck?.status === 'available',
       settings: s.settings,
       updateSettings: s.updateSettings,
       resetSettingsToDefault: s.resetSettingsToDefault,
@@ -580,6 +584,9 @@ export const SettingsModal: React.FC = () => {
                     <Icon />
                   </span>
                   <span>{item.label}</span>
+                  {item.key === 'about' && updateAvailable && (
+                    <span className="update-dot" aria-label="有新版本" />
+                  )}
                 </button>
               );
             })}

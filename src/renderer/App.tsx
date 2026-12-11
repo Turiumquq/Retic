@@ -70,6 +70,24 @@ export const App: React.FC = () => {
     return () => clearInterval(timer);
   }, []);
 
+  // Looks for a new release a little after start and then twice a day; a newer one puts
+  // a dot on the settings button.
+  useEffect(() => {
+    const api = window.tradingAPI;
+    if (!api?.checkForUpdate || (api.windowId && api.windowId !== 'main')) return;
+    const run = async () => {
+      const result = await api.checkForUpdate!();
+      const s = useAppStore.getState();
+      if (result.status !== 'error') s.setUpdateCheck(result);
+    };
+    const first = setTimeout(() => void run(), 15_000);
+    const timer = setInterval(() => void run(), 12 * 60 * 60 * 1000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, []);
+
   // Clicking a Windows alert notification opens its symbol in the active chart.
   useEffect(() => {
     const off = window.tradingAPI?.onAlertNotificationClick?.((instrument) => {

@@ -24,6 +24,7 @@ import type {
   UsSessionFilter,
   WatchlistCollection,
   WatchlistFolder,
+  UpdateCheckResult,
   WatchlistItemMeta,
   WorkspaceTab,
   YAxisScaleMode,
@@ -181,6 +182,8 @@ interface AppStore extends PersistedState {
   searchOpen: boolean;
   indicatorModalOpen: boolean;
   settingsOpen: boolean;
+  /** Last update check; 'available' marks the settings button. */
+  updateCheck: UpdateCheckResult | null;
   themeLabOpen: boolean;
   themeLabRev: number;
   settingsTab: SettingsTab;
@@ -370,6 +373,7 @@ interface AppStore extends PersistedState {
   setSearchOpen: (open: boolean) => void;
   setIndicatorModalOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
+  setUpdateCheck: (result: UpdateCheckResult) => void;
   setThemeLabOpen: (open: boolean) => void;
   bumpThemeLabRev: () => void;
   setSettingsTab: (tab: SettingsTab) => void;
@@ -795,6 +799,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   searchOpen: false,
   indicatorModalOpen: false,
   settingsOpen: false,
+  updateCheck: null,
   themeLabOpen: false,
   themeLabRev: 0,
   settingsTab: 'appearance',
@@ -2547,6 +2552,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setSearchOpen: (open) => set({ searchOpen: open }),
   setIndicatorModalOpen: (open) => set({ indicatorModalOpen: open }),
   setSettingsOpen: (open) => set({ settingsOpen: open }),
+  setUpdateCheck: (updateCheck) => set({ updateCheck }),
   setThemeLabOpen: (open) => set({ themeLabOpen: open }),
   bumpThemeLabRev: () => set((s) => ({ themeLabRev: s.themeLabRev + 1 })),
   setSettingsTab: (settingsTab) => set({ settingsTab }),
