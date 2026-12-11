@@ -17,3 +17,4 @@ CLAUDE.md
 # Internal notes and drafts stay local; only the README screenshots are published.
 /docs/*
 !/docs/images/
+.claude/
