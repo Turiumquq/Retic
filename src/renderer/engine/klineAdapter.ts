@@ -3581,6 +3581,8 @@ let suppressOnRemoved = false;
 export interface DrawingEventCallbacks {
   onChanged: () => void;
   onDone?: () => void;
+  /** A drawing was just placed by the user. */
+  onCreated?: (overlayId: string, name: string) => void;
   onCanceled?: () => void;
   onSelected?: (overlayId: string) => void;
   onDeselected?: (overlayId: string) => void;
@@ -3916,6 +3918,7 @@ export function startInteractiveDrawing(
       callbacks.onChanged();
       callbacks.onSelected?.(overlay.id);
       callbacks.onDone?.();
+      callbacks.onCreated?.(overlay.id, toolName);
     },
     fixedZLevel: true, // see restoreChartDrawings
     onSelected: ({ overlay }) => callbacks.onSelected?.(overlay.id),

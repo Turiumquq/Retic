@@ -1,6 +1,11 @@
-import type { OverlayFigure } from 'klinecharts';
+import { registerFigure, utils, type Chart, type OverlayFigure } from 'klinecharts';
 import { registerOverlay } from './registerDrawingOverlay.js';
-import { fillAlpha, normalizeDrawingConfig } from '../drawingConfig.js';
+import {
+  DRAWING_TOOL_META,
+  fillAlpha,
+  normalizeDrawingConfig,
+  type DrawingConfig,
+} from '../drawingConfig.js';
 import {
   computeArrowHeadPoints,
   computeRotatedRectCorners,
@@ -10,6 +15,231 @@ import {
   sampleQuadraticBezier,
   type Point2D,
 } from './overlayMath.js';
+import {
+  NOTE_PIN,
+  SIGNPOST_STEM,
+  SPEECH_BUBBLE,
+  buildDrawingTextFigure,
+  isDrawingTextEditing,
+} from './textEditing.js';
+
+/** Note boxes take the theme's panel fill (white in the light theme) and its neutral border. */
+let paperCache: { theme: string; fill: string; border: string } | null = null;
+function paper(): { fill: string; border: string } {
+  const root = document.documentElement;
+  const theme = root.dataset.theme ?? '';
+  if (paperCache?.theme !== theme) {
+    const css = getComputedStyle(root);
+    const dark = theme === 'dark';
+    paperCache = {
+      theme,
+      fill: css.getPropertyValue('--bg-elevated').trim() || (dark ? '#1e1e20' : '#ffffff'),
+      border:
+        css.getPropertyValue('--border-strong').trim() || (dark ? 'rgba(255, 255, 255, 0.15)' : '#d4d4d4'),
+    };
+  }
+  return paperCache;
+}
+
+const PAPER_FIGURE = 'antitrade_paper_shape';
+let paperFigureRegistered = false;
+
+/**
+ * A filled outline with a soft shadow under it, so a white note box still stands
+ * apart from a white chart. The border is drawn without the shadow.
+ */
+function ensurePaperFigure(): void {
+  if (paperFigureRegistered) return;
+  paperFigureRegistered = true;
+  registerFigure<{ coordinates: Point2D[] }, { color: string; borderColor: string; borderSize: number }>({
+    name: PAPER_FIGURE,
+    draw: (ctx, attrs, styles) => {
+      const pts = attrs.coordinates;
+      if (pts.length < 3) return;
+      const path = () => {
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.closePath();
+      };
+      const dark = document.documentElement.dataset.theme === 'dark';
+      ctx.save();
+      ctx.shadowColor = dark ? 'rgba(0, 0, 0, 0.45)' : 'rgba(15, 23, 42, 0.14)';
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 1;
+      ctx.fillStyle = styles.color;
+      path();
+      ctx.fill();
+      ctx.restore();
+      if (styles.borderSize > 0) {
+        ctx.save();
+        ctx.lineWidth = styles.borderSize;
+        ctx.strokeStyle = styles.borderColor;
+        ctx.lineJoin = 'round';
+        path();
+        ctx.stroke();
+        ctx.restore();
+      }
+    },
+    checkEventOn: (p, attrs) => {
+      const pts = attrs.coordinates;
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const a = pts[i];
+        const b = pts[j];
+        if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) {
+          inside = !inside;
+        }
+      }
+      return inside;
+    },
+  });
+}
+
+type Side = 'top' | 'right' | 'bottom' | 'left';
+interface Tail {
+  side: Side;
+  /** Base corners along the side, in clockwise order. */
+  from: number;
+  to: number;
+  tip: Point2D;
+}
+
+/** Rounded box outline, clockwise from the top-left, with an optional tail cut into one side. */
+function bubbleOutline(L: number, T: number, R: number, B: number, r: number, tail?: Tail): Point2D[] {
+  const pts: Point2D[] = [];
+  const arc = (cx: number, cy: number, a0: number) => {
+    for (let i = 0; i <= 4; i++) {
+      const a = ((a0 + (90 * i) / 4) * Math.PI) / 180;
+      pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+    }
+  };
+  const side = (s: Side, at: (u: number) => Point2D) => {
+    if (tail?.side === s) pts.push(at(tail.from), tail.tip, at(tail.to));
+  };
+  arc(L + r, T + r, 180);
+  side('top', (u) => ({ x: u, y: T }));
+  arc(R - r, T + r, 270);
+  side('right', (u) => ({ x: R, y: u }));
+  arc(R - r, B - r, 0);
+  side('bottom', (u) => ({ x: u, y: B }));
+  arc(L + r, B - r, 90);
+  side('left', (u) => ({ x: L, y: u }));
+  return pts;
+}
+
+/** Tail from the side of the box that faces `tip`, centred where the line from the box centre leaves it. */
+function tailToward(L: number, T: number, R: number, B: number, r: number, tip: Point2D): Tail | undefined {
+  if (tip.x >= L && tip.x <= R && tip.y >= T && tip.y <= B) return undefined;
+  const cx = (L + R) / 2;
+  const cy = (T + B) / 2;
+  const dx = tip.x - cx;
+  const dy = tip.y - cy;
+  const w = R - L;
+  const h = B - T;
+  const clamp = (u: number, lo: number, hi: number, half: number) =>
+    lo + half > hi - half ? (lo + hi) / 2 : Math.min(Math.max(u, lo + half), hi - half);
+  if (Math.abs(dx) * h > Math.abs(dy) * w) {
+    const half = Math.min(7, (h - 2 * r) / 2);
+    const u = clamp(cy + (dy * (w / 2)) / Math.abs(dx), T + r, B - r, half);
+    return dx > 0
+      ? { side: 'right', from: u - half, to: u + half, tip }
+      : { side: 'left', from: u + half, to: u - half, tip };
+  }
+  const half = Math.min(7, (w - 2 * r) / 2);
+  const u = clamp(cx + (dx * (h / 2)) / Math.abs(dy), L + r, R - r, half);
+  return dy > 0
+    ? { side: 'bottom', from: u + half, to: u - half, tip }
+    : { side: 'top', from: u - half, to: u + half, tip };
+}
+
+/** Speech-bubble tail: from the bottom edge just right of the box's corner down to the anchor. */
+function speechTail(tip: Point2D) {
+  return (): Tail => ({
+    side: 'bottom',
+    from: tip.x + SPEECH_BUBBLE.tailWidth,
+    to: tip.x,
+    tip,
+  });
+}
+
+/**
+ * A bubble drawn as one outline (box and tail) around its text: opaque panel-color
+ * fill with a soft shadow, a thin neutral border, and text in the drawing's color. `tail` places the tail; by default it
+ * points from the box towards `tip`.
+ */
+function framedBubble(
+  chart: Chart,
+  id: string,
+  name: string,
+  coordinates: Point2D[],
+  cfg: DrawingConfig,
+  color: string,
+  tip: Point2D,
+  tail?: (L: number, T: number, R: number, B: number) => Tail | undefined,
+): OverlayFigure[] {
+  ensurePaperFigure();
+  const base = chart.getStyles()?.overlay?.text;
+  const fig = buildDrawingTextFigure(name, coordinates, cfg, color, base?.weight);
+  if (!fig) return [];
+  if (!fig.attrs.text) fig.attrs.text = DRAWING_TOOL_META[name]?.defaultText ?? '';
+  const st = fig.styles;
+  const padL = st.paddingLeft ?? 0;
+  const padR = st.paddingRight ?? 0;
+  const padT = st.paddingTop ?? 0;
+  const padB = st.paddingBottom ?? 0;
+  const width =
+    padL +
+    utils.calcTextWidth(fig.attrs.text, st.size, st.weight ?? base?.weight ?? 'normal', st.family ?? base?.family) +
+    padR;
+  const height = padT + st.size + padB;
+  const L = fig.attrs.align === 'center' ? fig.attrs.x - width / 2 : fig.attrs.x;
+  const T = fig.attrs.baseline === 'middle' ? fig.attrs.y - height / 2 : fig.attrs.y - height;
+  const R = L + width;
+  const B = T + height;
+  const radius = st.borderRadius ?? 4;
+  const outline = bubbleOutline(L, T, R, B, radius, tail ? tail(L, T, R, B) : tailToward(L, T, R, B, radius, tip));
+  const figures: OverlayFigure[] = [
+    {
+      type: PAPER_FIGURE,
+      attrs: { coordinates: outline },
+      styles: { color: paper().fill, borderColor: paper().border, borderSize: 1 },
+    },
+  ];
+  if (!isDrawingTextEditing(id)) figures.push({ type: 'text', ...fig });
+  return figures;
+}
+
+/** Teardrop outline: round head around `head`, point at `tip`. */
+function pinOutline(tip: Point2D, head: Point2D, r: number): Point2D[] {
+  const d = Math.hypot(tip.x - head.x, tip.y - head.y);
+  const down = Math.atan2(tip.y - head.y, tip.x - head.x);
+  const spread = Math.acos(Math.min(1, r / d));
+  const from = down + spread;
+  const to = down - spread + Math.PI * 2;
+  const pts: Point2D[] = [{ x: tip.x, y: tip.y }];
+  const steps = 24;
+  for (let i = 0; i <= steps; i++) {
+    const a = from + ((to - from) * i) / steps;
+    pts.push({ x: head.x + Math.cos(a) * r, y: head.y + Math.sin(a) * r });
+  }
+  return pts;
+}
+
+/** The tool's text figure, or none while the inline editor is showing that text. */
+function textFigure(
+  id: string,
+  name: string,
+  coordinates: Point2D[],
+  cfg: DrawingConfig,
+  color: string,
+): OverlayFigure[] {
+  if (isDrawingTextEditing(id)) return [];
+  const fig = buildDrawingTextFigure(name, coordinates, cfg, color);
+  if (!fig) return [];
+  if (!fig.attrs.text) fig.attrs.text = DRAWING_TOOL_META[name]?.defaultText ?? '';
+  return [{ type: 'text', ...fig }];
+}
 
 export function registerShapeAnnotationOverlays(): void {
   // 1. Freehand Brush (respects DrawingConfig)
@@ -187,7 +417,8 @@ export function registerShapeAnnotationOverlays(): void {
     registerOverlay({
       name,
       totalStep: 2,
-      needDefaultPointFigure: true,
+      // The mark itself shows the point and is what you press to move it: no handle dot over it.
+      needDefaultPointFigure: false,
       needDefaultXAxisFigure: true,
       needDefaultYAxisFigure: true,
       createPointFigures: ({ coordinates, overlay }) => {
@@ -255,7 +486,7 @@ export function registerShapeAnnotationOverlays(): void {
               align: 'center',
               baseline: dir === 'down' ? 'bottom' : 'top',
             },
-            styles: { style: 'fill', color, backgroundColor: 'transparent', borderSize: 0, size: 11 },
+            styles: { style: 'fill', color, backgroundColor: 'transparent', borderSize: 0, size: 13 },
           });
         }
         return figures;
@@ -836,7 +1067,8 @@ export function registerShapeAnnotationOverlays(): void {
   registerOverlay({
     name: 'textNote',
     totalStep: 2,
-    needDefaultPointFigure: true,
+    // No handle dot over the text: the text itself is what you press to move it.
+    needDefaultPointFigure: false,
     needDefaultXAxisFigure: false,
     needDefaultYAxisFigure: false,
     createPointFigures: ({ chart, coordinates, overlay }) => {
@@ -846,32 +1078,17 @@ export function registerShapeAnnotationOverlays(): void {
         overlay.styles?.line?.color || chart.getStyles()?.overlay?.line?.color || '#ececed';
       const cfg = normalizeDrawingConfig('textNote', overlay.extendData, defaultColor);
       return [
-        {
-          type: 'text',
-          attrs: {
-            x: c0.x,
-            y: c0.y,
-            text: cfg.text || '文字标注',
-            align: 'left',
-            baseline: 'middle',
-          },
-          styles: {
-            style: 'fill',
-            color: cfg.color || defaultColor,
-            backgroundColor: 'transparent',
-            borderSize: 0,
-            size: Math.max(12, Math.round((cfg.lineWidth ?? 1.5) * 8)),
-          },
-        },
+        ...textFigure(overlay.id, 'textNote', coordinates, cfg, cfg.color || defaultColor),
       ];
     },
   });
 
-  // 20. Simple Annotation (1-click callout bubble)
+  // 20. Speech bubble (1-click): the tail tip is the anchor.
   registerOverlay({
     name: 'simpleAnnotation',
     totalStep: 2,
-    needDefaultPointFigure: true,
+    // The tail tip marks the point; the bubble is what you press to move it.
+    needDefaultPointFigure: false,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
     createPointFigures: ({ chart, coordinates, overlay }) => {
@@ -880,75 +1097,17 @@ export function registerShapeAnnotationOverlays(): void {
       const defaultColor =
         overlay.styles?.line?.color || chart.getStyles()?.overlay?.line?.color || '#5e8bff';
       const cfg = normalizeDrawingConfig('simpleAnnotation', overlay.extendData, defaultColor);
-      const accentColor = cfg.color || defaultColor;
-      const text = cfg.text || '关键位';
-      const startX = c0.x;
-      const startY = c0.y - 6;
-      const lineEndY = startY - 40;
-      const arrowEndY = lineEndY - 5;
-      return [
-        {
-          type: 'line',
-          ignoreEvent: true,
-          attrs: {
-            coordinates: [
-              { x: startX, y: startY },
-              { x: startX, y: lineEndY },
-            ],
-          },
-          styles: {
-            style: 'dashed',
-            dashedValue: [3, 3],
-            color: accentColor,
-            size: 1,
-          },
-        },
-        {
-          type: 'polygon',
-          ignoreEvent: true,
-          attrs: {
-            coordinates: [
-              { x: startX, y: lineEndY },
-              { x: startX - 4, y: arrowEndY },
-              { x: startX + 4, y: arrowEndY },
-            ],
-          },
-          styles: {
-            style: 'fill',
-            color: accentColor,
-            borderSize: 0,
-          },
-        },
-        {
-          type: 'text',
-          attrs: {
-            x: startX,
-            y: arrowEndY - 1,
-            text,
-            align: 'center',
-            baseline: 'bottom',
-          },
-          styles: {
-            style: 'fill',
-            color: '#ffffff',
-            backgroundColor: hexToRgba(accentColor, 0.92),
-            borderRadius: 4,
-            size: 11,
-            paddingLeft: 7,
-            paddingRight: 7,
-            paddingTop: 3,
-            paddingBottom: 3,
-          },
-        },
-      ];
+      const color = cfg.color || defaultColor;
+      return framedBubble(chart, overlay.id, 'simpleAnnotation', coordinates, cfg, color, c0, speechTail(c0));
     },
   });
 
-  // 21. Note Pin (1-click)
+  // 21. Note Pin (1-click): teardrop pin, label beside its head.
   registerOverlay({
     name: 'notePin',
     totalStep: 2,
-    needDefaultPointFigure: true,
+    // The pin marks the point; a handle would ring it a second time.
+    needDefaultPointFigure: false,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
     createPointFigures: ({ chart, coordinates, overlay }) => {
@@ -958,32 +1117,25 @@ export function registerShapeAnnotationOverlays(): void {
         overlay.styles?.line?.color || chart.getStyles()?.overlay?.line?.color || '#2962ff';
       const cfg = normalizeDrawingConfig('notePin', overlay.extendData, defaultColor);
       const color = cfg.color || defaultColor;
+      const head = { x: c0.x, y: c0.y - NOTE_PIN.head };
       return [
         {
-          type: 'circle',
-          attrs: { x: c0.x, y: c0.y, r: 4 },
+          type: 'polygon',
+          attrs: { coordinates: pinOutline(c0, head, NOTE_PIN.radius) },
           styles: { style: 'fill', color, borderSize: 0 },
         },
         {
-          type: 'text',
-          attrs: { x: c0.x + 10, y: c0.y - 10, text: cfg.text || '注释', align: 'left', baseline: 'bottom' },
-          styles: {
-            style: 'fill',
-            color: '#ffffff',
-            backgroundColor: hexToRgba(color, 0.92),
-            borderRadius: 4,
-            size: 11,
-            paddingLeft: 7,
-            paddingRight: 7,
-            paddingTop: 3,
-            paddingBottom: 3,
-          },
+          type: 'circle',
+          ignoreEvent: true,
+          attrs: { x: head.x, y: head.y, r: 2.2 },
+          styles: { style: 'fill', color: '#ffffff', borderSize: 0 },
         },
+        ...textFigure(overlay.id, 'notePin', coordinates, cfg, color),
       ];
     },
   });
 
-  // 22. Signpost (1-click)
+  // 22. Signpost (1-click): stem up from the anchor, label on top.
   registerOverlay({
     name: 'signpost',
     totalStep: 2,
@@ -1003,33 +1155,17 @@ export function registerShapeAnnotationOverlays(): void {
           attrs: {
             coordinates: [
               { x: c0.x, y: c0.y },
-              { x: c0.x, y: c0.y - 26 },
+              { x: c0.x, y: c0.y - SIGNPOST_STEM },
             ],
           },
-          styles: { style: 'solid', color, size: 1.5 },
+          styles: { style: 'solid', color, size: 1 },
         },
-        {
-          type: 'text',
-          attrs: { x: c0.x, y: c0.y - 26, text: cfg.text || '指示牌', align: 'center', baseline: 'bottom' },
-          styles: {
-            style: 'stroke_fill',
-            color: '#ffffff',
-            backgroundColor: hexToRgba(color, 0.9),
-            borderColor: color,
-            borderSize: 1,
-            borderRadius: 4,
-            size: 11,
-            paddingLeft: 8,
-            paddingRight: 8,
-            paddingTop: 3,
-            paddingBottom: 3,
-          },
-        },
+        ...framedBubble(chart, overlay.id, 'signpost', coordinates, cfg, color, c0, () => undefined),
       ];
     },
   });
 
-  // 23. Callout (2-click)
+  // 23. Callout (2-click): box at the second point, tapered tail to the first.
   registerOverlay({
     name: 'callout',
     totalStep: 3,
@@ -1039,49 +1175,20 @@ export function registerShapeAnnotationOverlays(): void {
     createPointFigures: ({ chart, coordinates, overlay }) => {
       if (coordinates.length === 0) return [];
       const c0 = coordinates[0];
-      const c1 = coordinates[1] ?? { x: c0.x + 36, y: c0.y - 36 };
+      const c1 = coordinates[1] ?? { x: c0.x + 40, y: c0.y - 40 };
       const defaultColor =
         overlay.styles?.line?.color || chart.getStyles()?.overlay?.line?.color || '#5e8bff';
       const cfg = normalizeDrawingConfig('callout', overlay.extendData, defaultColor);
       const color = cfg.color || defaultColor;
-      return [
-        {
-          type: 'line',
-          attrs: { coordinates: [c0, c1] },
-          styles: { style: cfg.lineStyle ?? 'solid', dashedValue: [3, 3], color, size: cfg.lineWidth ?? 1.5 },
-        },
-        {
-          type: 'circle',
-          ignoreEvent: true,
-          attrs: { x: c0.x, y: c0.y, r: 3.5 },
-          styles: { style: 'fill', color, borderSize: 0 },
-        },
-        {
-          type: 'text',
-          attrs: { x: c1.x, y: c1.y, text: cfg.text || '备注说明', align: 'center', baseline: 'middle' },
-          styles: {
-            style: 'stroke_fill',
-            color: '#ffffff',
-            backgroundColor: hexToRgba(color, 0.9),
-            borderColor: color,
-            borderSize: 1,
-            borderRadius: 5,
-            size: 11,
-            paddingLeft: 8,
-            paddingRight: 8,
-            paddingTop: 4,
-            paddingBottom: 4,
-          },
-        },
-      ];
+      return framedBubble(chart, overlay.id, 'callout', [c0, c1], cfg, color, c0);
     },
   });
 
-  // 24. Price Label (1-click in-chart price flag)
+  // 24. Price Label (1-click): speech bubble showing the price at its tip.
   registerOverlay({
     name: 'priceLabel',
     totalStep: 2,
-    needDefaultPointFigure: true,
+    needDefaultPointFigure: false,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
     createPointFigures: ({ chart, coordinates, overlay }) => {
@@ -1096,35 +1203,8 @@ export function registerShapeAnnotationOverlays(): void {
       const priceText =
         typeof val === 'number' && Number.isFinite(val) ? val.toFixed(precision) : '';
       const text = cfg.text ? `${cfg.text} ${priceText}` : priceText || '--';
-
-      return [
-        {
-          type: 'line',
-          ignoreEvent: true,
-          attrs: {
-            coordinates: [
-              { x: c0.x, y: c0.y },
-              { x: c0.x + 14, y: c0.y - 12 },
-            ],
-          },
-          styles: { style: 'solid', color, size: 1.4 },
-        },
-        {
-          type: 'text',
-          attrs: { x: c0.x + 14, y: c0.y - 12, text, align: 'left', baseline: 'middle' },
-          styles: {
-            style: 'fill',
-            color: '#ffffff',
-            backgroundColor: hexToRgba(color, 0.94),
-            borderRadius: 4,
-            size: 11,
-            paddingLeft: 6,
-            paddingRight: 6,
-            paddingTop: 2.5,
-            paddingBottom: 2.5,
-          },
-        },
-      ];
+      // Not typed into: the label is the price, so it is never hidden for editing.
+      return framedBubble(chart, '', 'simpleAnnotation', [c0], { ...cfg, text }, color, c0, speechTail(c0));
     },
   });
 
@@ -1213,7 +1293,8 @@ export function registerShapeAnnotationOverlays(): void {
   registerOverlay({
     name: 'flagMark',
     totalStep: 2,
-    needDefaultPointFigure: true,
+    // The mark itself shows the point and is what you press to move it: no handle dot over it.
+    needDefaultPointFigure: false,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
     createPointFigures: ({ coordinates, overlay }) => {

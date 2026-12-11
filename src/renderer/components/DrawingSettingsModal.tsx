@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { KLineData, Point } from 'klinecharts';
-import { ChevronLeft, ChevronRight, Plus, Trash2, X } from 'lucide-react';
+import { Bold, ChevronLeft, ChevronRight, Italic, Plus, Trash2, X } from 'lucide-react';
 import { ColorPickerButton } from './ColorPickerButton.js';
 import { useBackdropDismiss, useModalEscape } from '../utils/useDismiss.js';
 import { CheckBox } from './CheckBox.js';
@@ -8,6 +8,7 @@ import { LineStyleSelect, LineWidthSelect } from './LineStrokeSelect.js';
 import {
   cloneFibLevels,
   DEFAULT_FIB_LEVELS,
+  DRAWING_TEXT_FONTS,
   DRAWING_TOOL_META,
   getDefaultFibLevelsForTool,
   getPointEditFields,
@@ -18,7 +19,9 @@ import {
   type SelectedDrawingSnapshot,
 } from '../engine/drawingConfig.js';
 import { SelectBox } from './SelectBox.js';
-import { constrainPositionPoints } from '../engine/overlays/overlayMath.js';
+import { FontSelect } from './FontSelect.js';
+import { constrainPositionPoints, hexToRgba } from '../engine/overlays/overlayMath.js';
+import { DRAWING_TEXT_SIZES, defaultDrawingTextColor } from '../engine/overlays/textEditing.js';
 
 const FIB_VALUE_OPTIONS = [
   { value: 'ratio' as const, label: '0.618' },
@@ -67,7 +70,7 @@ const RISK_UNIT_OPTIONS = [
 ];
 
 /** 0 = the tool's own size. */
-const TEXT_SIZE_OPTIONS = [0, 11, 12, 14, 16, 20, 24, 28].map((v) => ({
+const TEXT_SIZE_OPTIONS = [0, ...DRAWING_TEXT_SIZES].map((v) => ({
   value: v,
   label: v === 0 ? '自动' : `${v}px`,
 }));
@@ -378,7 +381,9 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
 
       {!meta?.textOnly && (
         <div className="dm-row">
-          <span className="dm-row-label">{meta?.isFib ? '层级线' : '线条'}</span>
+          <span className="dm-row-label">
+            {meta?.isFib ? '层级线' : meta?.colorOnly ? '颜色' : '线条'}
+          </span>
           <div className="dm-row-controls">
             {!meta?.isFib && (
               <ColorPickerButton
@@ -387,8 +392,12 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
                 onChange={(hex) => patchConfig({ color: hex })}
               />
             )}
-            <LineWidthSelect value={lineWidth} onChange={(w) => patchConfig({ lineWidth: w })} />
-            <LineStyleSelect value={lineStyle} onChange={(v) => patchConfig({ lineStyle: v })} />
+            {!meta?.colorOnly && (
+              <>
+                <LineWidthSelect value={lineWidth} onChange={(w) => patchConfig({ lineWidth: w })} />
+                <LineStyleSelect value={lineStyle} onChange={(v) => patchConfig({ lineStyle: v })} />
+              </>
+            )}
           </div>
         </div>
       )}
@@ -648,7 +657,7 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
               aria-label="文字"
             />
             <ColorPickerButton
-              value={draftConfig.textColor || activeColor}
+              value={draftConfig.textColor || defaultDrawingTextColor(snapshot.name, draftConfig, activeColor)}
               fallback={activeColor}
               ariaLabel="文字颜色"
               onChange={(hex) => patchConfig({ textColor: hex })}
@@ -662,6 +671,70 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
               ariaLabel="字号"
             />
           </div>
+        </div>
+      )}
+
+      {meta?.supportsText && (
+        <div className="dm-row">
+          <span className="dm-row-label">字体</span>
+          <div className="dm-row-controls">
+            <FontSelect
+              value={draftConfig.textFont ?? ''}
+              valueLabel={draftConfig.textFont ? DRAWING_TEXT_FONTS[draftConfig.textFont]?.label : undefined}
+              onChange={(f) => patchConfig({ textFont: f || undefined })}
+            />
+            <div className="dm-seg">
+              <button
+                type="button"
+                className={`dm-seg-btn ${draftConfig.textBold ? 'active' : ''}`}
+                aria-label="加粗"
+                aria-pressed={Boolean(draftConfig.textBold)}
+                onClick={() => patchConfig({ textBold: draftConfig.textBold ? undefined : true })}
+              >
+                <Bold size={15} />
+              </button>
+              <button
+                type="button"
+                className={`dm-seg-btn ${draftConfig.textItalic ? 'active' : ''}`}
+                aria-label="斜体"
+                aria-pressed={Boolean(draftConfig.textItalic)}
+                onClick={() => patchConfig({ textItalic: draftConfig.textItalic ? undefined : true })}
+              >
+                <Italic size={15} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {meta?.textBackgroundOption && (
+        <div className="dm-row">
+          <span className="dm-row-label">
+            <CheckBox
+              compact
+              checked={Boolean(draftConfig.textBackground)}
+              onChange={(v) =>
+                patchConfig({
+                  textBackground: v
+                    ? hexToRgba(draftConfig.textColor || activeColor, 0.2)
+                    : undefined,
+                })
+              }
+            >
+              背景
+            </CheckBox>
+          </span>
+          {draftConfig.textBackground && (
+            <div className="dm-row-controls">
+              <ColorPickerButton
+                value={draftConfig.textBackground}
+                fallback={activeColor}
+                supportsAlpha
+                ariaLabel="背景颜色"
+                onChange={(c) => patchConfig({ textBackground: c })}
+              />
+            </div>
+          )}
         </div>
       )}
     </div>

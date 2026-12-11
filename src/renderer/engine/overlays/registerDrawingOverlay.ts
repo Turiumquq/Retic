@@ -71,7 +71,12 @@ export function registerOverlay<E = unknown>(template: OverlayTemplate<E>): void
     ...template,
     createPointFigures: (params) =>
       makeInert(
-        applyDrawingTextStyle(template.name, create(params), params.overlay.extendData),
+        applyDrawingTextStyle(
+          template.name,
+          create(params),
+          params.overlay.extendData,
+          params.chart.getStyles()?.overlay?.text?.weight,
+        ),
         params.chart,
         params.overlay,
       ),

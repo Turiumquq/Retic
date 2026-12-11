@@ -26,6 +26,15 @@ export const LineColorIcon: React.FC = () => (
   </Svg>
 );
 
+/** Fill color (bubbles, pins, flags): a tipped paint bucket with a drop. */
+export const FillColorIcon: React.FC = () => (
+  <Svg>
+    <path d="M11.5 4.5l8.5 8.5-7 7a2 2 0 0 1-2.8 0l-5.7-5.7a2 2 0 0 1 0-2.8Z" />
+    <path d="M5 13h14" />
+    <path d="M22.5 17.5c0 1.2-.8 2-1.75 2S19 18.7 19 17.5c0-1.1 1.75-3.2 1.75-3.2s1.75 2.1 1.75 3.2Z" />
+  </Svg>
+);
+
 /** Text color: a T. */
 export const TextColorIcon: React.FC = () => (
   <Svg>

@@ -4350,6 +4350,30 @@ html[data-theme='light'] {
    Drawing Selection Floating Bar & Settings Modal
    ============================================================================ */
 
+.drawing-text-editor {
+  position: absolute;
+  z-index: 23;
+  box-sizing: border-box;
+  margin: 0;
+  line-height: 1;
+  outline: 1px dashed;
+  outline-offset: 2px;
+}
+
+.drawing-text-editor--boxed::selection {
+  background: rgba(255, 255, 255, 0.35);
+}
+
+.drawing-text-editor::placeholder {
+  color: inherit;
+  opacity: 0.45;
+}
+
+/* An open menu stays above the favorites drawing bar (z-index 36). */
+.drawing-floating-bar:has(.dfb-popover) {
+  z-index: 37;
+}
+
 .drawing-floating-bar {
   position: absolute;
   top: 12px;
@@ -9656,6 +9680,66 @@ html[data-motion='reduced'] .app-tooltip {
   max-height: 240px;
   overflow-y: auto;
   z-index: 1000;
+}
+
+/* Font picker: search on top, the list scrolls under it. */
+.font-select .select-box-btn {
+  min-width: 120px;
+  max-width: 180px;
+}
+
+.font-select-menu {
+  z-index: 1000;
+  gap: 4px;
+}
+
+.font-select-search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.font-select-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: var(--ui-font-size);
+  color: var(--text-primary);
+}
+
+.font-select-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.font-select-list .dropdown-item {
+  flex: none;
+  font-size: 14px;
+}
+
+.font-select-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.font-select-empty {
+  padding: 8px;
+  font-size: var(--ui-font-sm);
+  color: var(--text-muted);
 }
 
 /* Settings pickers are as wide as their longest option (SelectBox fit). */

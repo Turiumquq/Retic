@@ -104,6 +104,7 @@ import { attachAxisWheelZoomFix } from '../engine/chartAxisUtils.js';
 import { attachTradingViewYAxis } from '../engine/tvYAxisRenderer.js';
 import {
   buildOverlayStylesPatch,
+  DRAWING_TOOL_META,
   type DrawingConfig,
   type SelectedDrawingSnapshot,
 } from '../engine/drawingConfig.js';
@@ -151,6 +152,12 @@ import {
   type SimState,
 } from '../utils/replay.js';
 import { DrawingSettingsModal } from './DrawingSettingsModal.js';
+import { DrawingTextEditor } from './DrawingTextEditor.js';
+import {
+  buildDrawingTextFigure,
+  hasInlineTextEditor,
+  setDrawingTextEditing,
+} from '../engine/overlays/textEditing.js';
 
 interface ChartPaneProps {
   tabId: string;
@@ -331,6 +338,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const indicatorsCollapsed = Boolean(uiState.indicatorsCollapsed);
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
   const [editingOverlayId, setEditingOverlayId] = useState<string | null>(null);
+  /** A text drawing whose text is being typed in place. */
+  const [textEdit, setTextEdit] = useState<{
+    id: string;
+    isNew: boolean;
+    /** Text before typing started: Esc puts it back. */
+    initial: string;
+  } | null>(null);
   const [drawingUiRev, setDrawingUiRev] = useState(0);
   const [yAxisAuto, setYAxisAuto] = useState(true);
   const [subPaneRects, setSubPaneRects] = useState<Record<string, SubPaneRect>>({});
@@ -564,11 +578,16 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     onDeselected: (id) => {
       setSelectedOverlayId((cur) => (cur === id ? null : cur));
     },
+    onCreated: (id, name) => {
+      if (hasInlineTextEditor(name)) openTextEdit(id, true);
+    },
     onDoubleClick: (id) => {
       const chart = chartRef.current;
       if (!chart) return;
       const snap = getChartDrawingSnapshot(chart, id);
-      if (snap) {
+      if (snap && hasInlineTextEditor(snap.name)) {
+        if (!snap.lock) openTextEdit(id, false);
+      } else if (snap) {
         editingInitialRef.current = snap;
         setSelectedOverlayId(id);
         setEditingOverlayId(id);
@@ -577,12 +596,14 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     onDeleted: (id) => {
       setSelectedOverlayId((cur) => (cur === id ? null : cur));
       setEditingOverlayId((cur) => (cur === id ? null : cur));
+      setTextEdit((cur) => (cur?.id === id ? null : cur));
     },
   };
 
   const stableDrawingCallbacks: DrawingEventCallbacks = {
     onChanged: () => drawingCallbacksRef.current.onChanged(),
     onDone: () => drawingCallbacksRef.current.onDone?.(),
+    onCreated: (id, name) => drawingCallbacksRef.current.onCreated?.(id, name),
     onCanceled: () => drawingCallbacksRef.current.onCanceled?.(),
     onSelected: (id) => drawingCallbacksRef.current.onSelected?.(id),
     onDeselected: (id) => drawingCallbacksRef.current.onDeselected?.(id),
@@ -2461,6 +2482,95 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     setDrawingUiRev((n) => n + 1);
   };
 
+  /** Hides the drawing's own text and lays an input over it. */
+  function openTextEdit(id: string, isNew: boolean) {
+    const chart = chartRef.current;
+    if (!chart) return;
+    setDrawingTextEditing(id, true);
+    const snap = getChartDrawingSnapshot(chart, id);
+    if (snap) updateChartDrawing(chart, id, { extendData: snap.extendData });
+    setTextEdit({ id, isNew, initial: snap?.extendData.text ?? '' });
+  }
+
+  const closeTextEdit = (text: string | null) => {
+    const chart = chartRef.current;
+    const edit = textEdit;
+    setTextEdit(null);
+    if (!chart || !edit) return;
+    setDrawingTextEditing(edit.id, false);
+    const snap = getChartDrawingSnapshot(chart, edit.id);
+    if (!snap) return;
+    if (text === '' && edit.isNew) {
+      chart.removeOverlay({ id: edit.id });
+      setSelectedOverlayId((cur) => (cur === edit.id ? null : cur));
+      persistCurrentDrawings();
+      return;
+    }
+    const nextText = text || edit.initial;
+    updateChartDrawing(chart, edit.id, { extendData: { ...snap.extendData, text: nextText } });
+    persistCurrentDrawings();
+    setDrawingUiRev((n) => n + 1);
+  };
+
+  /** Typed text goes to the drawing at once, so a bubble grows around it while typing. */
+  const previewText = (text: string) => {
+    const chart = chartRef.current;
+    if (!chart || !textEdit) return;
+    const snap = getChartDrawingSnapshot(chart, textEdit.id);
+    if (!snap) return;
+    updateChartDrawing(chart, textEdit.id, { extendData: { ...snap.extendData, text } });
+  };
+
+  const renderTextEditor = () => {
+    const chart = chartRef.current;
+    if (!chart || !textEdit) return null;
+    void viewRev;
+    const snap = getChartDrawingSnapshot(chart, textEdit.id);
+    if (!snap || !hasInlineTextEditor(snap.name)) return null;
+    const coords = chart.convertToPixel(snap.points, {
+      paneId: 'candle_pane',
+      absolute: true,
+    }) as Array<{ x?: number; y?: number }>;
+    if (coords.some((c) => typeof c.x !== 'number' || typeof c.y !== 'number')) return null;
+    const cfg = snap.extendData;
+    // klinecharts lays the figure's own styles over the overlay's and the chart's text styles.
+    const textStyles = {
+      ...chart.getStyles()?.overlay?.text,
+      ...(snap.styles.text as object | undefined),
+    } as { family?: string; weight?: string | number; paddingLeft?: number; paddingRight?: number; paddingTop?: number; paddingBottom?: number };
+    const built = buildDrawingTextFigure(
+      snap.name,
+      coords as Array<{ x: number; y: number }>,
+      cfg,
+      cfg.color ?? '#5e8bff',
+      textStyles.weight,
+    );
+    if (!built) return null;
+    const figure = {
+      ...built,
+      styles: {
+        paddingLeft: textStyles.paddingLeft,
+        paddingRight: textStyles.paddingRight,
+        paddingTop: textStyles.paddingTop,
+        paddingBottom: textStyles.paddingBottom,
+        ...built.styles,
+      },
+    };
+    return (
+      <DrawingTextEditor
+        key={textEdit.id}
+        figure={figure}
+        initialText={textEdit.initial}
+        placeholder={DRAWING_TOOL_META[snap.name]?.defaultText ?? ''}
+        fontFamily={built.styles.family || textStyles.family || 'sans-serif'}
+        fontWeight={built.styles.weight ?? textStyles.weight ?? 'normal'}
+        onInput={previewText}
+        onCommit={(text) => closeTextEdit(text)}
+        onCancel={() => closeTextEdit(null)}
+      />
+    );
+  };
+
   const handleDeleteSelectedOverlay = () => {
     const chart = chartRef.current;
     if (!chart || !selectedSnapshot || selectedSnapshot.lock) return;
@@ -2893,6 +3003,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           }
         }}
       >
+        {renderTextEditor()}
+
         {selectedSnapshot && !editingSnapshot && (
           <DrawingFloatingBar
             snapshot={selectedSnapshot}

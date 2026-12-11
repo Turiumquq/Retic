@@ -1,13 +1,19 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { GripVertical, Lock, Settings, Trash2, Unlock } from 'lucide-react';
+import { Bold, GripVertical, Italic, Lock, Settings, Trash2, Unlock } from 'lucide-react';
 import { ColorPickerButton } from './ColorPickerButton.js';
-import { ExtendRightIcon, LineColorIcon, TextColorIcon } from './DrawingBarIcons.js';
+import { ExtendRightIcon, FillColorIcon, LineColorIcon, TextColorIcon } from './DrawingBarIcons.js';
 import { lineWidthChoices, StrokeGlyph } from './StrokeGlyph.js';
 import {
   DRAWING_TOOL_META,
   type DrawingConfig,
   type SelectedDrawingSnapshot,
 } from '../engine/drawingConfig.js';
+import {
+  DRAWING_TEXT_SIZES,
+  defaultDrawingTextColor,
+  defaultDrawingTextSize,
+  hasInlineTextEditor,
+} from '../engine/overlays/textEditing.js';
 
 interface DrawingFloatingBarProps {
   snapshot: SelectedDrawingSnapshot;
@@ -59,7 +65,7 @@ export const DrawingFloatingBar: React.FC<DrawingFloatingBarProps> = ({
   onOpenSettings,
   onDelete,
 }) => {
-  const [openMenu, setOpenMenu] = useState<'width' | 'style' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'width' | 'style' | 'textSize' | null>(null);
   const [pos, setPos] = useState<BarPos>(loadPos);
   const barRef = useRef<HTMLDivElement | null>(null);
 
@@ -125,14 +131,16 @@ export const DrawingFloatingBar: React.FC<DrawingFloatingBarProps> = ({
   const activeColor = cfg.color || '#5e8bff';
   const activeWidth = cfg.lineWidth ?? 1.5;
   const isDashed = cfg.lineStyle === 'dashed';
-  const textColor = cfg.textColor || activeColor;
+  const textColor = cfg.textColor || defaultDrawingTextColor(snapshot.name, cfg, activeColor);
+  const hasTextSize = hasInlineTextEditor(snapshot.name);
+  const textSize = cfg.textSize ?? defaultDrawingTextSize(snapshot.name, cfg);
   const iconSize = 18;
 
   const stopAll = (e: React.SyntheticEvent) => {
     e.stopPropagation();
   };
 
-  const toggleMenu = (menu: 'width' | 'style') => setOpenMenu(openMenu === menu ? null : menu);
+  const toggleMenu = (menu: 'width' | 'style' | 'textSize') => setOpenMenu(openMenu === menu ? null : menu);
 
   return (
     <div
@@ -153,13 +161,13 @@ export const DrawingFloatingBar: React.FC<DrawingFloatingBarProps> = ({
             value={activeColor}
             fallback="#5e8bff"
             className="dfb-btn dfb-icon dfb-color-btn"
-            ariaLabel="线条颜色"
+            ariaLabel={meta?.colorOnly ? '颜色' : '线条颜色'}
             onChange={(hex) => {
               setOpenMenu(null);
               onPatchConfig({ color: hex });
             }}
           >
-            <LineColorIcon />
+            {meta?.colorOnly ? <FillColorIcon /> : <LineColorIcon />}
             <span className="dfb-color-bar" style={{ backgroundColor: activeColor }} />
           </ColorPickerButton>
         </>
@@ -181,7 +189,65 @@ export const DrawingFloatingBar: React.FC<DrawingFloatingBarProps> = ({
         </ColorPickerButton>
       )}
 
-      {!meta?.textOnly && (
+      {hasTextSize && (
+        <div className="dfb-anchor">
+          <button
+            type="button"
+            className={`dfb-btn ${openMenu === 'textSize' ? 'open' : ''}`}
+            aria-label="字号"
+            aria-haspopup="listbox"
+            aria-expanded={openMenu === 'textSize'}
+            onClick={() => toggleMenu('textSize')}
+          >
+            <span className="mono">{textSize}px</span>
+          </button>
+
+          {openMenu === 'textSize' && (
+            <div className="dfb-popover dfb-menu" role="listbox" aria-label="字号">
+              {DRAWING_TEXT_SIZES.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  role="option"
+                  aria-selected={textSize === s}
+                  className={`dfb-menu-opt ${textSize === s ? 'active' : ''}`}
+                  onClick={() => {
+                    onPatchConfig({ textSize: s });
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span className="mono">{s}px</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {hasTextSize && (
+        <>
+          <button
+            type="button"
+            className={`dfb-btn dfb-icon ${cfg.textBold ? 'active' : ''}`}
+            aria-label="加粗"
+            aria-pressed={Boolean(cfg.textBold)}
+            onClick={() => onPatchConfig({ textBold: cfg.textBold ? undefined : true })}
+          >
+            <Bold size={iconSize} />
+          </button>
+          <button
+            type="button"
+            className={`dfb-btn dfb-icon ${cfg.textItalic ? 'active' : ''}`}
+            aria-label="斜体"
+            aria-pressed={Boolean(cfg.textItalic)}
+            onClick={() => onPatchConfig({ textItalic: cfg.textItalic ? undefined : true })}
+          >
+            <Italic size={iconSize} />
+          </button>
+        </>
+      )}
+
+      {!meta?.textOnly && !meta?.colorOnly && (
         <>
           <div className="dfb-anchor">
             <button

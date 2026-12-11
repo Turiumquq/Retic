@@ -6,6 +6,31 @@ export interface FibLevelItem {
   enabled: boolean;
 }
 
+/** Font keys saved before any installed font could be picked: label and CSS family list. */
+export const DRAWING_TEXT_FONTS: Record<string, { label: string; family: string }> = {
+  yahei: { label: '微软雅黑', family: "'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans-serif" },
+  hei: { label: '黑体', family: "SimHei, 'Heiti SC', sans-serif" },
+  song: { label: '宋体', family: "SimSun, 'Songti SC', serif" },
+  kai: { label: '楷体', family: "KaiTi, STKaiti, 'Kaiti SC', serif" },
+  mono: { label: '等宽', family: "'Cascadia Mono', 'JetBrains Mono', Consolas, 'Microsoft YaHei UI', monospace" },
+};
+
+/** Weight and family for a drawing's text; unset fields keep the chart's. */
+export function resolveDrawingTextFont(
+  cfg: Pick<DrawingConfig, 'textBold' | 'textItalic' | 'textFont'>,
+  baseWeight: string | number = 'normal',
+): { weight?: string; family?: string } {
+  const out: { weight?: string; family?: string } = {};
+  if (cfg.textBold || cfg.textItalic) {
+    out.weight = `${cfg.textItalic ? 'italic ' : ''}${cfg.textBold ? 700 : baseWeight}`;
+  }
+  if (cfg.textFont) {
+    out.family =
+      DRAWING_TEXT_FONTS[cfg.textFont]?.family ?? `"${cfg.textFont.replace(/["\\]/g, '')}", sans-serif`;
+  }
+  return out;
+}
+
 export interface DrawingConfig {
   color?: string;
   lineWidth?: number;
@@ -20,6 +45,12 @@ export interface DrawingConfig {
   /** Label color / size for `text`; unset follows the line color and the tool's size. */
   textColor?: string;
   textSize?: number;
+  textBold?: boolean;
+  textItalic?: boolean;
+  /** Installed font family (or an older DRAWING_TEXT_FONTS key); unset uses the chart's font. */
+  textFont?: string;
+  /** Box behind plain text (the text tool); unset draws none. */
+  textBackground?: string;
   fibLevels?: FibLevelItem[];
   fibReverse?: boolean;
   fibShowPrices?: boolean;
@@ -133,6 +164,10 @@ export interface DrawingToolMeta {
   midlineLabel?: string;
   /** Draws only its text: no line width or style to set. */
   textOnly?: boolean;
+  /** Filled marks (bubbles, pins, flags): a color, but no line width or style. */
+  colorOnly?: boolean;
+  /** Plain text that can get a box behind it (`textBackground`). */
+  textBackgroundOption?: boolean;
   defaultColor?: string;
   defaultLineWidth?: number;
   defaultFillOpacity?: number;
@@ -786,38 +821,43 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
     label: '文字',
     supportsText: true,
     textOnly: true,
+    textBackgroundOption: true,
     defaultText: '文字标注',
     pointLabels: ['文字位置'],
   },
   simpleAnnotation: {
     label: '文字气泡标注',
     supportsText: true,
+    colorOnly: true,
     defaultText: '关键位',
     pointLabels: ['标注锚点'],
   },
   notePin: {
     label: '注释便签',
     supportsText: true,
+    colorOnly: true,
+    textBackgroundOption: true,
     defaultText: '注释',
     pointLabels: ['注释锚点'],
   },
   signpost: {
     label: '指示牌',
     supportsText: true,
+    colorOnly: true,
     defaultText: '指示牌',
     pointLabels: ['锚点'],
   },
   callout: {
     label: '对话框标注',
-    supportsFill: true,
     supportsText: true,
-    defaultFillOpacity: 0.18,
+    colorOnly: true,
     defaultText: '备注说明',
     pointLabels: ['指向锚点', '对话框位置'],
   },
   priceLabel: {
     label: '价签',
     supportsText: true,
+    colorOnly: true,
     pointLabels: ['价格点'],
   },
   simpleTag: {
@@ -827,10 +867,9 @@ export const DRAWING_TOOL_META: Record<string, DrawingToolMeta> = {
   },
   flagMark: {
     label: '旗形标记',
-    supportsFill: true,
     supportsText: true,
+    colorOnly: true,
     defaultColor: '#f23645',
-    defaultFillOpacity: 0.25,
     pointLabels: ['旗杆锚点'],
   },
 };
@@ -898,6 +937,14 @@ export function normalizeDrawingConfig(
   }
   if (typeof obj.textSize === 'number' && Number.isFinite(obj.textSize) && obj.textSize > 0) {
     cfg.textSize = obj.textSize;
+  }
+  if (obj.textBold === true) cfg.textBold = true;
+  if (obj.textItalic === true) cfg.textItalic = true;
+  if (typeof obj.textFont === 'string' && obj.textFont.trim()) {
+    cfg.textFont = obj.textFont.trim();
+  }
+  if (typeof obj.textBackground === 'string' && obj.textBackground.trim()) {
+    cfg.textBackground = obj.textBackground.trim();
   }
 
   if (typeof obj.extendLeft === 'boolean') {
