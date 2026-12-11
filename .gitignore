@@ -13,3 +13,7 @@ mt5-gateway/logs/
 *.lnk
 release/
 CLAUDE.md
+
+# Internal notes and drafts stay local; only the README screenshots are published.
+/docs/*
+!/docs/images/
