@@ -122,7 +122,7 @@ import {
   reorderInstrumentInCollection,
 } from '../utils/watchlistUtils.js';
 
-export type SettingsTab = 'appearance' | 'chart' | 'behavior' | 'data' | 'shortcuts';
+export type SettingsTab = 'appearance' | 'chart' | 'behavior' | 'data' | 'shortcuts' | 'about';
 
 export interface DrawingCommand {
   seq: number;

@@ -13,6 +13,7 @@ import type {
   DataSourceHealth,
   ThemeMode,
   TimezoneId,
+  UpdateCheckResult,
 } from '../../shared/types.js';
 import { DEFAULT_SETTINGS } from '../../shared/defaults.js';
 import { useShallow } from 'zustand/react/shallow';
@@ -40,6 +41,7 @@ import {
   type SettingsChartColorKey,
 } from '../utils/chartColorSettings.js';
 import {
+  SettingsAboutIcon,
   SettingsAppearanceIcon,
   SettingsChartIcon,
   SettingsDataIcon,
@@ -59,6 +61,7 @@ const NAV_TABS: Array<{ key: SettingsTab; label: string; icon: React.FC }> = [
   { key: 'behavior', label: '交易与交互', icon: SettingsInteractionIcon },
   { key: 'data', label: '数据源与备份', icon: SettingsDataIcon },
   { key: 'shortcuts', label: '快捷键', icon: SettingsShortcutsIcon },
+  { key: 'about', label: '关于', icon: SettingsAboutIcon },
 ];
 
 const SHORTCUT_GROUPS: Array<{ title: string; items: Array<{ keys: string; desc: string }> }> = [
@@ -162,6 +165,55 @@ const SettingRow: React.FC<{
     {children}
   </div>
 );
+
+/** Version and the update check against the latest GitHub release. */
+const AboutSection: React.FC = () => {
+  const [result, setResult] = React.useState<UpdateCheckResult | null>(null);
+  const [checking, setChecking] = React.useState(false);
+  const [version, setVersion] = React.useState('');
+
+  const check = React.useCallback(async () => {
+    const api = window.tradingAPI;
+    if (!api?.checkForUpdate) return;
+    setChecking(true);
+    const r = await api.checkForUpdate();
+    setResult(r);
+    setVersion(r.current);
+    setChecking(false);
+  }, []);
+
+  React.useEffect(() => {
+    void check();
+  }, [check]);
+
+  const status =
+    checking ? '检查中'
+    : result?.status === 'available' ? `有新版本 ${result.latest}`
+    : result?.status === 'latest' ? '已是最新版本'
+    : result?.status === 'none' ? '暂无发布版本'
+    : result?.status === 'error' ? '检查失败，请稍后再试'
+    : undefined;
+
+  return (
+    <SettingsSection title="版本">
+      <SettingRow label={version ? `Retic ${version}` : 'Retic'} sub={status}>
+        {result?.status === 'available' ? (
+          <button
+            type="button"
+            className="pill-btn"
+            onClick={() => void window.tradingAPI?.openReleasePage?.(result.url)}
+          >
+            <span>下载</span>
+          </button>
+        ) : (
+          <button type="button" className="pill-btn" disabled={checking} onClick={() => void check()}>
+            <span>检查更新</span>
+          </button>
+        )}
+      </SettingRow>
+    </SettingsSection>
+  );
+};
 
 /** Color chip (plus optional caption) that opens the preset color picker. */
 const ColorSwatch: React.FC<{
@@ -1251,6 +1303,8 @@ export const SettingsModal: React.FC = () => {
                   ))}
                 </SettingsSection>
               ))}
+
+            {settingsTab === 'about' && <AboutSection />}
           </div>
         </div>
 

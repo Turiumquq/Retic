@@ -56,6 +56,14 @@ export const SettingsDataIcon: React.FC = () => (
 );
 
 /** 快捷键：键盘 */
+export const SettingsAboutIcon: React.FC = () => (
+  <Svg>
+    <circle cx="12" cy="12" r="8" />
+    <path d="M12 11v5" />
+    <path d="M12 8h0" strokeWidth="2.4" />
+  </Svg>
+);
+
 export const SettingsShortcutsIcon: React.FC = () => (
   <Svg>
     <rect x="4" y="6" width="16" height="12" rx="3.5" />

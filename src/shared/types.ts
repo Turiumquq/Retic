@@ -659,6 +659,14 @@ export interface SystemFontInfo {
   hasCjk: boolean;
 }
 
+/** The latest GitHub release compared with the running version. */
+export type UpdateCheckResult =
+  | { status: 'available'; current: string; latest: string; url: string }
+  | { status: 'latest'; current: string; latest: string }
+  /** No release published yet. */
+  | { status: 'none'; current: string }
+  | { status: 'error'; current: string };
+
 export interface TradingAPI {
   loadState: () => Promise<PersistedState>;
   /** Saves this window's tabs plus whichever shared fields it changed. */
@@ -687,6 +695,9 @@ export interface TradingAPI {
   onSharedStateChanged?: (callback: (patch: Partial<PersistedState>) => void) => () => void;
   /** Windows notification for a fired alert; clicking it focuses the window and opens the symbol. */
   showAlertNotification?: (payload: { title: string; body: string; instrument: Instrument }) => Promise<void>;
+  checkForUpdate?: () => Promise<UpdateCheckResult>;
+  /** Opens a release page of this project in the default browser. */
+  openReleasePage?: (url?: string) => Promise<void>;
   onAlertNotificationClick?: (callback: (instrument: Instrument) => void) => () => void;
   setWindowTheme: (resolvedTheme: 'dark' | 'light') => Promise<void>;
   minimizeWindow: () => Promise<void>;

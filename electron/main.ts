@@ -9,6 +9,7 @@ import {
   Notification,
   powerMonitor,
   screen,
+  shell,
   type WebContents,
 } from 'electron';
 import { execFile } from 'node:child_process';
@@ -27,6 +28,7 @@ import type {
   SystemFontInfo,
   ThemeMode,
   Timeframe,
+  UpdateCheckResult,
   UsSessionFilter,
   WindowBounds,
   WorkspaceTab,
@@ -354,6 +356,41 @@ function buildAppWindow(
     windowIdByContents.delete(contentsId);
   });
   return win;
+}
+
+const RELEASES_PAGE = 'https://github.com/Turiumquq/Retic/releases';
+const LATEST_RELEASE_API = 'https://api.github.com/repos/Turiumquq/Retic/releases/latest';
+
+/** -1, 0 or 1 comparing dotted versions such as "1.0.0" and "v1.2". */
+function compareVersions(a: string, b: string): number {
+  const parts = (v: string) => v.replace(/^v/i, '').split(/[.-]/).map((p) => Number.parseInt(p, 10) || 0);
+  const x = parts(a);
+  const y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d !== 0) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+async function checkForUpdate(): Promise<UpdateCheckResult> {
+  const current = app.getVersion();
+  try {
+    const res = await fetch(LATEST_RELEASE_API, {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Retic' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.status === 404) return { status: 'none', current };
+    if (!res.ok) return { status: 'error', current };
+    const body = (await res.json()) as { tag_name?: string; html_url?: string };
+    const latest = (body.tag_name ?? '').replace(/^v/i, '');
+    if (!latest) return { status: 'none', current };
+    return compareVersions(latest, current) > 0
+      ? { status: 'available', current, latest, url: body.html_url || RELEASES_PAGE }
+      : { status: 'latest', current, latest };
+  } catch {
+    return { status: 'error', current };
+  }
 }
 
 const xmlEscape = (v: string) =>
@@ -729,6 +766,12 @@ function applyWindowSave(sender: WebContents, incoming: Partial<PersistedState>)
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle('app:check-update', () => checkForUpdate());
+  // Only the project's own release pages: the renderer never opens arbitrary URLs.
+  ipcMain.handle('app:open-release', (_event, url?: string) => {
+    void shell.openExternal(typeof url === 'string' && url.startsWith(`${RELEASES_PAGE}/`) ? url : RELEASES_PAGE);
+  });
+
   ipcMain.handle('store:load', (event) => {
     const windowId = windowIdOf(event.sender);
     // A detached window whose entry is gone shows the main window's tabs.

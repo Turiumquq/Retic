@@ -68,6 +68,8 @@ const api: TradingAPI = {
   },
   showAlertNotification: (payload: { title: string; body: string; instrument: Instrument }) =>
     ipcRenderer.invoke('alert:notify', payload),
+  checkForUpdate: () => ipcRenderer.invoke('app:check-update'),
+  openReleasePage: (url?: string) => ipcRenderer.invoke('app:open-release', url),
   onAlertNotificationClick: (callback: (instrument: Instrument) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, instrument: Instrument) => callback(instrument);
     ipcRenderer.on('alert:open-instrument', handler);
