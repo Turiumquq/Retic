@@ -39,10 +39,12 @@ A 股、港股、美股、外汇、期货、加密货币，放在同一个窗口
 |---|---|---|---|
 | A 股 / 港股 | 东方财富、腾讯、新浪 | 富途 OpenD | A 股支持复权切换，带公司 logo 与财报数据 |
 | 美股 | 东方财富、新浪、腾讯 | 富途 OpenD / MT5 | 支持盘前盘后报价；接富途可看连续盘前/盘后/夜盘分钟 K 线 |
-| 指数 / 期货 | 东方财富、新浪 | — | 国内主流期货与全球主要指数 |
+| 指数 / 期货 | 东方财富、新浪 | 富途 OpenD | 国内主流期货与全球主要指数；富途可提供部分指数报价 |
 | 外汇 / 贵金属 | 新浪、东方财富 | MT5 | 接 MT5 终端可走券商实时行情 |
 | 加密货币 | 币安、Gate | — | 现货与永续合约，含深度盘口与逐笔成交 |
 | 本地 CSV | 本地文件 | — | 导入自定义历史 K 线，支持周期重采样与回放 |
+
+富途能拿到哪些行情，因你富途账户开通的行情权限而异。
 
 免费源挂了会自动切下一个。同一张图从头到尾只用一个源，不同源的 K 线时间戳对不齐，混着用会出现断层。
 
@@ -56,21 +58,67 @@ A 股、港股、美股、外汇、期货、加密货币，放在同一个窗口
 
 ### 用 JavaScript 写自己的指标
 
-`Ctrl + J` 打开脚本编辑器。写法参考了 TradingView 的 Pine Script，会一点 JS 就能上手：
+`Ctrl + J` 打开脚本编辑器。写法参考了 TradingView 的 Pine Script，会一点 JS 就能上手。
+
+下面这个脚本给每个交易日的 K 线编号，从开盘第 1 根开始数，每隔几根在 K 线下方标一次，盘前盘后不计数：
 
 ```js
-const fast = input('快线', 5);
-const slow = input('慢线', 20);
-const a = sma(close, fast);
-const b = sma(close, slow);
+// 主图叠加：K线计数 —— 每个交易日从开盘第 1 根K线重新计数，每隔 N 根在K线下方标注一次
+// 自动按品种所在交易所的时区和常规交易时段计数（美股按美东 09:30–16:00，盘前盘后不计数）。
+const step = input('每隔几根显示', 2, { min: 1, max: 50, step: 1 });
+const fontSize = input('字号', 11, { min: 8, max: 28, step: 1 });
+const autoSession = input('按交易所时段(1是/0按本机日期)', 1, { min: 0, max: 1, step: 1 });
+const color = '#ff9800'; // 文字颜色，可改成 '#ffffff' 等
 
-plot(a, { title: 'MA快', color: '#2962ff' });
-plot(b, { title: 'MA慢', color: '#ff9800' });
-plotMarker(crossOver(a, b), { text: '金叉', shape: 'triangleUp', position: 'belowBar' });
-alertCondition(crossOver(a, b), '金叉');
+// 各市场时段：时区、开盘时间(时*60+分)、时段长度(分钟)。可按需修改。
+const SESSIONS = {
+  US: { tz: 'America/New_York', start: 9 * 60 + 30, length: 390 },   // 09:30–16:00 美东
+  CN_A: { tz: 'Asia/Shanghai', start: 9 * 60 + 30, length: 330 },    // 09:30–15:00
+  HK: { tz: 'Asia/Hong_Kong', start: 9 * 60 + 30, length: 390 },     // 09:30–16:00
+  FUTURES: { tz: 'Asia/Shanghai', start: 21 * 60, length: 1440 },    // 交易日从 21:00 夜盘开始
+  FOREX: { tz: 'America/New_York', start: 17 * 60, length: 1440 },   // 外汇日从美东 17:00 开始
+  CRYPTO: { tz: 'UTC', start: 0, length: 1440 },                     // 加密货币按 UTC 0 点
+};
+const session = autoSession >= 1 ? SESSIONS[syminfo.market] : undefined;
+
+let fmt = null;
+if (session) {
+  fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: session.tz, hourCycle: 'h23',
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric',
+  });
+}
+// 把时间戳换算成交易所当地的"墙上时间"（以 UTC 毫秒表示），没有时段配置时用本机时间
+function wallClock(ts) {
+  if (!fmt) {
+    const d = new Date(ts);
+    return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes());
+  }
+  const p = {};
+  for (const part of fmt.formatToParts(new Date(ts))) p[part.type] = Number(part.value);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+}
+
+const DAY = 86400000;
+const start = session ? session.start : 0;
+const length = session ? session.length : 1440;
+const labels = new Array(len).fill(null);
+let count = 0;
+let prevKey = null;
+for (let i = 0; i < len; i++) {
+  const rel = wallClock(time[i]) - start * 60000;
+  const key = Math.floor(rel / DAY);                     // 交易日编号
+  const minuteInSession = (((rel % DAY) + DAY) % DAY) / 60000;
+  if (minuteInSession >= length) continue;               // 盘前盘后：不计数、不标注
+  count = key !== prevKey ? 1 : count + 1;
+  prevKey = key;
+  if (count % step === 0) labels[i] = String(count);
+}
+
+plotLabel(labels, { color, position: 'belowBar', fontSize });
 ```
 
-`close`、`high`、`volume` 这些是现成的序列，`sma`、`ema`、`rsi`、`macd`、`boll`、`atr`、`kdj` 等常用指标直接调用。最后一行的 `alertCondition` 会把这个条件交给警报，触发了就提醒你。
+`input` 定义的参数会出现在指标设置里，可以随时调整；`time`、`close`、`high`、`volume` 是现成的序列，`syminfo` 带着当前品种的市场信息。`sma`、`ema`、`rsi`、`macd`、`boll`、`atr`、`kdj` 等常用指标直接调用，想要提醒时用 `alertCondition` 把条件交给警报。
 
 ![脚本编辑器](docs/images/script.png)
 
@@ -134,9 +182,13 @@ alertCondition(crossOver(a, b), '金叉');
    - 图形界面版：点击右侧「高级设置」旁的 **更多选项**，填好 **WebSocket监听地址**（`127.0.0.1`）、**WebSocket端口**（`33333`）和 **WebSocket鉴权密钥**（自定义，如 `123`）；私钥和证书留空即可，然后点击登录。
    - 命令行版：在 `FutuOpenD.xml` 中配置 `<websocket_port>33333</websocket_port>` 和 `<websocket_key_md5>`。
 
-   | 1. 展开「高级设置 → 更多选项」 | 2. 填写 WebSocket 地址、端口与鉴权密钥 |
-   |---|---|
-   | ![OpenD 展开更多选项](docs/images/opend-step1.png) | ![OpenD 配置 WebSocket](docs/images/opend-step2.jpg) |
+   展开「高级设置 → 更多选项」：
+
+   ![OpenD 展开更多选项](docs/images/opend-step1.png)
+
+   填写 WebSocket 监听地址、端口与鉴权密钥：
+
+   ![OpenD 配置 WebSocket](docs/images/opend-step2.jpg)
 
 3. **在 Retic 里启用并填好密钥**
    打开「设置 → 数据 → 富途 OpenD」，勾选 **启用富途 OpenD**（地址 `127.0.0.1`、端口 `33333` 默认不用改）。如果 OpenD 设了密钥，在 **WebSocket 密钥** 里填同样的**明文**即可（内部会自动做 MD5）。
