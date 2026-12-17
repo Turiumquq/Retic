@@ -251,19 +251,26 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
         `盈亏比 ${metrics.rr.toFixed(2)}${cfg.text ? ` · ${cfg.text}` : ''}`,
       ];
 
-      // Text follows the box: zooming the bars in or out widens or narrows the
-      // box, and the labels grow or shrink with it (11 to 15px).
-      const fontSize = Math.round(Math.max(11, Math.min(15, width / 18)) * 2) / 2;
+      // Text is sized to the box: the middle card takes about three quarters
+      // of the box's width, so zooming the bars in or out scales it with the
+      // box (11 to 14px). A box too narrow to hold it at 11px gets no card.
+      const family = chart.getStyles()?.overlay?.text?.family || 'sans-serif';
+      const MIN_FONT = 11;
+      const MAX_FONT = 14;
+      const textW12 = Math.max(...infoLines.map((t) => utils.calcTextWidth(t, 12, '500', family)));
+      // Card width at font size s: text (scales with s) plus 0.55s padding each side.
+      const fitFont = (width * 0.75) / (textW12 / 12 + 1.1);
+      const fontSize = Math.round(Math.max(MIN_FONT, Math.min(MAX_FONT, fitFont)) * 2) / 2;
       const labelStyles = (bg: string) => ({
         style: 'fill' as const,
         color: '#ffffff',
         backgroundColor: hexToRgba(bg, 0.9),
         borderRadius: 4,
         size: fontSize,
-        paddingLeft: 6,
-        paddingRight: 6,
-        paddingTop: 2,
-        paddingBottom: 2,
+        paddingLeft: Math.round(fontSize * 0.5),
+        paddingRight: Math.round(fontSize * 0.5),
+        paddingTop: Math.round(fontSize * 0.2),
+        paddingBottom: Math.round(fontSize * 0.2),
       });
 
       figures.push(
@@ -294,48 +301,48 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
       );
 
       // Two-line card centred on the entry line in the middle of the box.
-      const family = chart.getStyles()?.overlay?.text?.family || 'sans-serif';
       const lineHeight = Math.round(fontSize * 1.35);
       const padX = Math.round(fontSize * 0.55);
       const padY = Math.round(fontSize * 0.3);
-      const cardW =
-        Math.ceil(Math.max(...infoLines.map((t) => utils.calcTextWidth(t, fontSize, '500', family)))) +
-        padX * 2;
+      const cardW = Math.ceil((textW12 * fontSize) / 12) + padX * 2;
       const cardH = infoLines.length * lineHeight + padY * 2;
-      const cardX = midX - cardW / 2;
-      const cardY = entryY - cardH / 2;
-      figures.push({
-        type: 'rect',
-        ignoreEvent: true,
-        attrs: { x: cardX, y: cardY, width: cardW, height: cardH },
-        // The side's own color: green for long, red for short.
-        styles: { style: 'fill', color: hexToRgba(isLong ? profitColor : lossColor, 0.9), borderRadius: 4 },
-      });
-      infoLines.forEach((text, i) => {
+      const boxH = Math.abs(stopY - targetY);
+      if (cardW <= width - 4 && cardH <= boxH) {
+        const cardX = midX - cardW / 2;
+        const cardY = entryY - cardH / 2;
         figures.push({
-          type: 'text',
+          type: 'rect',
           ignoreEvent: true,
-          attrs: {
-            x: midX,
-            y: cardY + padY + i * lineHeight + lineHeight / 2,
-            text,
-            align: 'center',
-            baseline: 'middle',
-          },
-          styles: {
-            style: 'fill',
-            color: '#ffffff',
-            backgroundColor: 'transparent',
-            size: fontSize,
-            weight: '500',
-            family,
-            paddingLeft: 0,
-            paddingRight: 0,
-            paddingTop: 0,
-            paddingBottom: 0,
-          },
+          attrs: { x: cardX, y: cardY, width: cardW, height: cardH },
+          // The side's own color: green for long, red for short.
+          styles: { style: 'fill', color: hexToRgba(isLong ? profitColor : lossColor, 0.9), borderRadius: 4 },
         });
-      });
+        infoLines.forEach((text, i) => {
+          figures.push({
+            type: 'text',
+            ignoreEvent: true,
+            attrs: {
+              x: midX,
+              y: cardY + padY + i * lineHeight + lineHeight / 2,
+              text,
+              align: 'center',
+              baseline: 'middle',
+            },
+            styles: {
+              style: 'fill',
+              color: '#ffffff',
+              backgroundColor: 'transparent',
+              size: fontSize,
+              weight: '500',
+              family,
+              paddingLeft: 0,
+              paddingRight: 0,
+              paddingTop: 0,
+              paddingBottom: 0,
+            },
+          });
+        });
+      }
 
       const drawing = (overlay as { isDrawing?: () => boolean }).isDrawing?.() ?? false;
       if (!drawing && handlesActive(chart, overlay.id)) {
