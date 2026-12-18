@@ -81,75 +81,45 @@ describe('Drawing Configuration & Fibonacci Math', () => {
     });
   });
 
-  it('handles right-click on armed, mid-drawing, and finished overlays without locking drawing tools', () => {
-    const removed: Array<{ id: string; silent: boolean }> = [];
-    let changed = 0;
+  it('right-click keeps an armed tool, cancels a half-drawn shape and never deletes a drawing', () => {
+    const removed: string[] = [];
     let canceled = 0;
-    const deleted: string[] = [];
-
     const handler = createOverlayRightClickHandler({
-      removeOverlay: (id, silent) => {
-        removed.push({ id, silent });
+      removeOverlay: (id) => {
+        removed.push(id);
       },
       callbacks: {
-        onChanged: () => {
-          changed += 1;
-        },
         onCanceled: () => {
           canceled += 1;
         },
-        onDeleted: (id) => {
-          deleted.push(id);
-        },
       },
     });
+    const click = (overlay: { id: string; currentStep: number; lock: boolean }) => {
+      let prevented = false;
+      const used = handler({
+        overlay,
+        preventDefault: () => {
+          prevented = true;
+        },
+      } as unknown as Parameters<typeof handler>[0]);
+      return { used, prevented };
+    };
 
-    // 1. Armed (currentStep === 1): keep armed, do not remove or cancel
-    let prevented = false;
-    handler({
-      overlay: { id: 'ov-1', currentStep: 1, lock: false },
-      preventDefault: () => {
-        prevented = true;
-      },
-    } as unknown as Parameters<typeof handler>[0]);
-    assert.equal(prevented, true);
+    // Armed (currentStep === 1): keep armed, nothing removed.
+    assert.deepEqual(click({ id: 'ov-1', currentStep: 1, lock: false }), { used: true, prevented: true });
     assert.deepEqual(removed, []);
     assert.equal(canceled, 0);
-    assert.equal(changed, 0);
 
-    // 2. Mid-drawing (currentStep === 2): remove half-drawn shape silently and trigger onCanceled to re-arm
-    prevented = false;
-    handler({
-      overlay: { id: 'ov-1', currentStep: 2, lock: false },
-      preventDefault: () => {
-        prevented = true;
-      },
-    } as unknown as Parameters<typeof handler>[0]);
-    assert.equal(prevented, true);
-    assert.deepEqual(removed, [{ id: 'ov-1', silent: true }]);
+    // Mid-drawing: remove the half-drawn shape and re-arm.
+    assert.deepEqual(click({ id: 'ov-1', currentStep: 2, lock: false }), { used: true, prevented: true });
+    assert.deepEqual(removed, ['ov-1']);
     assert.equal(canceled, 1);
-    assert.equal(changed, 0);
-    assert.deepEqual(deleted, []);
 
-    // 3. Finished locked overlay: keep intact
-    handler({
-      overlay: { id: 'ov-locked', currentStep: -1, lock: true },
-      preventDefault: () => {},
-    } as unknown as Parameters<typeof handler>[0]);
-    assert.deepEqual(removed, [{ id: 'ov-1', silent: true }]);
-    assert.equal(changed, 0);
-
-    // 4. Finished unlocked overlay: delete & persist
-    handler({
-      overlay: { id: 'ov-done', currentStep: -1, lock: false },
-      preventDefault: () => {},
-    } as unknown as Parameters<typeof handler>[0]);
-    assert.deepEqual(removed, [
-      { id: 'ov-1', silent: true },
-      { id: 'ov-done', silent: false },
-    ]);
-    assert.deepEqual(deleted, ['ov-done']);
-    assert.equal(changed, 1);
+    // Finished drawings, locked or not: kept (klinecharts' own delete prevented), and the
+    // click is left to the chart menu.
+    assert.deepEqual(click({ id: 'ov-done', currentStep: -1, lock: false }), { used: false, prevented: true });
+    assert.deepEqual(click({ id: 'ov-locked', currentStep: -1, lock: true }), { used: false, prevented: true });
+    assert.deepEqual(removed, ['ov-1']);
   });
 
   it('normalizes new TradingView tool configs and keeps full metadata coverage', () => {

@@ -143,6 +143,9 @@ const BACKFILL_LIMITS = [8, 400] as const;
 const KLINE_RESET_DEBOUNCE_MS = 8000;
 const KLINE_CACHE_TTL_MS = 12_000;
 const PINNED_FAILURES_BEFORE_REPIN = 3;
+/** First retry of Futu after a free source stood in for it (past OpenD's fail cooldown). */
+const FUTU_RECOVERY_FIRST_MS = 35_000;
+const FUTU_RECOVERY_MAX_MS = 5 * 60_000;
 const FUTU_RECONCILE_MAX_MINUTES = 240;
 const FUTU_ROLLOVER_RECONCILE_DELAY_MS = 3000;
 const FUTU_HELD_RECONCILE_DELAY_MS = 300;
@@ -211,6 +214,16 @@ export class MarketDataManager {
    * are never stitched into one series. Keyed `${instrumentId}|${timeframe}`.
    */
   private readonly pinnedKlineSources = new Map<string, KlineSourceId>();
+  /**
+   * Series a free source served because Futu failed (OpenD still starting, a dropped
+   * connection, its retry cooldown). Free sources carry the regular session only, so
+   * these move back to Futu once it answers again. Keyed like `pinnedKlineSources`.
+   */
+  private readonly futuFallbackSeries = new Map<
+    string,
+    { instrument: Instrument; timeframe: Timeframe; fqt: 0 | 1 | 2 }
+  >();
+  private futuRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly klineSubMeta = new Map<string, KlineSubscriptionMeta>();
   private readonly usVolume = new UsExchangeVolume((instrument, timeframe, limit, endTime) =>
     this.fetchUsExchangeKlines(instrument, timeframe, limit, endTime),
@@ -361,6 +374,49 @@ export class MarketDataManager {
       if (meta.instrumentId === instrumentId && matches(meta.timeframes)) {
         this.requestKlineReset(meta.notifyId);
       }
+    }
+  }
+
+  private noteFutuFallback(instrument: Instrument, timeframe: Timeframe, fqt: 0 | 1 | 2): void {
+    this.futuFallbackSeries.set(`${instrument.id}|${timeframe}`, { instrument, timeframe, fqt });
+    this.scheduleFutuRecovery(FUTU_RECOVERY_FIRST_MS);
+  }
+
+  private scheduleFutuRecovery(delayMs: number): void {
+    if (this.futuRecoveryTimer || this.futuFallbackSeries.size === 0) return;
+    this.futuRecoveryTimer = setTimeout(() => {
+      this.futuRecoveryTimer = null;
+      void this.recoverFutuSeries(delayMs);
+    }, delayMs);
+  }
+
+  /** Once Futu answers again, reload every series a free source filled in for it. */
+  private async recoverFutuSeries(lastDelayMs: number): Promise<void> {
+    for (const [key, entry] of this.futuFallbackSeries) {
+      if (!this.futuServesKlines(entry.instrument, entry.timeframe)) {
+        this.futuFallbackSeries.delete(key);
+      }
+    }
+    const probe = this.futuFallbackSeries.values().next().value;
+    if (!probe) return;
+    let ok = false;
+    try {
+      const bars = await this.futu.getUsIntradayKlines(probe.instrument, '1m', 2, undefined, probe.fqt);
+      ok = bars.length > 0;
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      this.scheduleFutuRecovery(Math.min(lastDelayMs * 2, FUTU_RECOVERY_MAX_MS));
+      return;
+    }
+    const entries = Array.from(this.futuFallbackSeries.entries());
+    this.futuFallbackSeries.clear();
+    for (const [key, entry] of entries) {
+      if (this.pinnedKlineSources.get(key) === 'futu') continue;
+      // Unpinned, the reload picks the first source that answers: Futu now.
+      this.pinnedKlineSources.delete(key);
+      this.reloadInstrumentKlines(entry.instrument.id, (tfs) => tfs.has(entry.timeframe));
     }
   }
 
@@ -1215,16 +1271,24 @@ export class MarketDataManager {
 
     let lastError: unknown = null;
     let fallbackSucceeded = false;
+    let futuMissed = false;
     for (const candidate of candidates) {
       try {
         const bars = await candidate.run();
         if (candidate.authoritativeEmpty) fallbackSucceeded = true;
         if (bars.length > 0) {
           this.pinKlineSource(instrument, timeframe, candidate.id);
+          if (candidate.id === 'futu') {
+            this.futuFallbackSeries.delete(`${instrument.id}|${timeframe}`);
+          } else if (futuMissed) {
+            this.noteFutuFallback(instrument, timeframe, effectiveFqt);
+          }
           return bars;
         }
+        if (candidate.id === 'futu') futuMissed = true;
       } catch (err) {
         lastError = err;
+        if (candidate.id === 'futu') futuMissed = true;
       }
     }
 
@@ -3050,6 +3114,9 @@ export class MarketDataManager {
   }
 
   dispose(): void {
+    if (this.futuRecoveryTimer) clearTimeout(this.futuRecoveryTimer);
+    this.futuRecoveryTimer = null;
+    this.futuFallbackSeries.clear();
     for (const cleanup of this.subscriptions.values()) {
       cleanup();
     }

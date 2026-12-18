@@ -7,6 +7,7 @@ import {
   resolveEmptyInitRetryDelayMs,
   saveKlineSnapshot,
   snapshotIsBehind,
+  snapshotMissesBars,
 } from '../src/renderer/utils/klineSnapshot.js';
 import { Mt5GatewayClient } from '../electron/data/mt5.js';
 
@@ -64,6 +65,13 @@ describe('kline snapshots', () => {
     assert.equal(snapshotIsBehind(snap, [bar(1), bar(2, 11)]), false);
     assert.equal(snapshotIsBehind(snap, [bar(2), bar(3)]), true);
     assert.equal(snapshotIsBehind(snap, []), false);
+  });
+
+  it('flags a snapshot missing bars inside its span (regular hours only)', () => {
+    const snap = [bar(1), bar(4), bar(5)];
+    assert.equal(snapshotMissesBars(snap, [bar(1), bar(2), bar(3), bar(4), bar(5)]), true);
+    assert.equal(snapshotMissesBars(snap, [bar(4), bar(5), bar(6)]), false);
+    assert.equal(snapshotMissesBars(snap, []), false);
   });
 
   it('backs off empty init retries and skips local CSV / filtered sessions', () => {

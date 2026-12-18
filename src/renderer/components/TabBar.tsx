@@ -266,8 +266,13 @@ export const TabBar: React.FC = () => {
     };
   }, []);
 
-  // Ensure the active tab stays visible inside the horizontal strip
+  // The strip opens at its left end; switching tabs later scrolls the new one into view.
+  const stripScrolledOnceRef = useRef(false);
   useEffect(() => {
+    if (!stripScrolledOnceRef.current) {
+      stripScrolledOnceRef.current = true;
+      return;
+    }
     const el = tabRefs.current.get(activeTabId);
     el?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
   }, [activeTabId]);

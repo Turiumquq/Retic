@@ -1121,17 +1121,21 @@ export function buildOverlayStylesPatch(cfg: DrawingConfig): DeepPartial<Overlay
 }
 
 export interface RightClickDrawingCallbacks {
-  onChanged: () => void;
   onCanceled?: () => void;
-  onDeleted?: (overlayId: string) => void;
 }
 
+/**
+ * Right-click on a drawing. While a tool is armed or a shape is half drawn it keeps or
+ * cancels that shape; a finished drawing is left alone (never deleted) and the chart's
+ * own menu opens as anywhere else. Returns whether the click was used here.
+ */
 export function createOverlayRightClickHandler(params: {
-  removeOverlay: (id: string, silent: boolean) => void;
+  removeOverlay: (id: string) => void;
   callbacks: RightClickDrawingCallbacks;
 }) {
   const { removeOverlay, callbacks } = params;
-  return (ev: OverlayEvent<unknown>) => {
+  return (ev: OverlayEvent<unknown>): boolean => {
+    // klinecharts deletes the overlay on right-click unless this is called.
     const prevent = (ev as { preventDefault?: () => void }).preventDefault;
     prevent?.();
 
@@ -1143,18 +1147,11 @@ export function createOverlayRightClickHandler(params: {
 
     // Mid-drawing (placed at least 1 point, not yet finished): cancel current shape & re-arm tool.
     if (step !== -1) {
-      removeOverlay(ev.overlay.id, true);
+      removeOverlay(ev.overlay.id);
       callbacks.onCanceled?.();
       return true;
     }
 
-    // Finished overlay: right-click deletes when unlocked.
-    if (!ev.overlay.lock) {
-      const id = ev.overlay.id;
-      removeOverlay(id, false);
-      callbacks.onDeleted?.(id);
-      callbacks.onChanged();
-    }
-    return true;
+    return false;
   };
 }

@@ -85,6 +85,8 @@ import {
   removeInProgressDrawings,
   resetChartYAxisAutoScale,
   restoreCandleBarSpace,
+  clearChartIndicatorResults,
+  relayoutAfterQuickIndicators,
   restoreChartDrawings,
   setChartIndicatorWarmupBars,
   overlayRightClickedRecently,
@@ -132,6 +134,7 @@ import {
   resolveEmptyInitRetryDelayMs,
   saveKlineSnapshot,
   snapshotIsBehind,
+  snapshotMissesBars,
 } from '../utils/klineSnapshot.js';
 import { loadThemeLabState, resolveActiveChartOverrides } from '../utils/themeLab.js';
 import { DrawingFloatingBar } from './DrawingFloatingBar.js';
@@ -442,6 +445,19 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const quietReloadRef = useRef<{ rightTs: number | null } | null>(null);
   /** The next reload nonce bump came from the data side, not from the user. */
   const quietNextReloadRef = useRef(false);
+  /** Identity of the series on the chart, to tell a new symbol or timeframe from a reload. */
+  const loadedSeriesKeyRef = useRef<string | null>(null);
+  /**
+   * Call right before a series' first bars go in. Indicator values of the previous
+   * symbol or timeframe are dropped (the price axis would span both until every
+   * indicator recomputes), and the chart is laid out again as soon as the quick
+   * indicators have their values instead of waiting for a slow script.
+   */
+  const beginSeries = (chart: Chart, key: string) => {
+    if (loadedSeriesKeyRef.current !== key) clearChartIndicatorResults(chart);
+    loadedSeriesKeyRef.current = key;
+    relayoutAfterQuickIndicators(chart);
+  };
   const reloadKeepingView = (chart: Chart) => {
     const list = chart.getDataList();
     const range = chart.getVisibleRange();
@@ -1120,6 +1136,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               timeline: aligned.timeline,
               displayTimezone: curSettings.timezone,
             });
+            beginSeries(chart, `${curSlot.instrument.id}|${curSlot.timeframe}|area`);
             callback(aligned.bars, { forward: false, backward: false });
             setLoading(false);
             setEmptySessionNotice(null);
@@ -1182,6 +1199,14 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             void fetchBars()
               .then((fresh) => {
                 saveKlineSnapshot(snapshotKey, fresh);
+                if (
+                  seq === loadSeqRef.current &&
+                  chartRef.current === chart &&
+                  snapshotMissesBars(snapshot, fresh)
+                ) {
+                  reloadKeepingView(chart);
+                  return;
+                }
                 if (
                   seq === loadSeqRef.current &&
                   chartRef.current === chart &&
@@ -1253,6 +1278,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               : bars.length > 0 && (timestamp == null || bars[0].timestamp < timestamp);
           if (type === 'init') {
             setChartIndicatorWarmupBars(chart, []);
+            beginSeries(chart, `${curSlot.instrument.id}|${curSlot.timeframe}|${filter}`);
           }
           callback(bars, { forward: hasMoreOlder, backward: false });
           if (quiet?.rightTs != null && bars.length > 0) {
@@ -2988,7 +3014,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         }}
         onContextMenu={(e) => {
           e.preventDefault();
-          // A drawing already used this right-click (cancel / delete), or a tool is armed.
+          // A drawing already used this right-click (kept armed / cancelled a half-drawn shape), or a tool is armed.
           if (overlayRightClickedRecently() || replay) return;
           if ((e.target as HTMLElement).closest('button, input, .chart-hud')) return;
           const rect = e.currentTarget.getBoundingClientRect();

@@ -1367,6 +1367,36 @@ function filterValidWarmupBars(
  * Store or clear chart-scoped warm-up bars used during indicator calculation
  * (e.g. for single-day line charts whose visible series is sliced to one day).
  */
+/**
+ * Empties every indicator's results. klinecharts keeps an indicator's last results
+ * until its next calculation resolves and scales the price axis over them, so right
+ * after a switch the old symbol's values (SPY's EMA at 700 on SNDK at 86) squash or
+ * stretch the candles. All indicators recalculate when the new bars go in.
+ */
+export function clearChartIndicatorResults(chart: Chart): void {
+  for (const indicator of chart.getIndicators()) {
+    (indicator as unknown as { result: unknown[] }).result = [];
+  }
+}
+
+/**
+ * klinecharts redraws with new indicator values only once every indicator of the
+ * batch has finished, a slow script included. Lays the chart out again once the
+ * synchronous indicators are done (after the microtasks of the recalculation).
+ */
+export function relayoutAfterQuickIndicators(chart: Chart): void {
+  setTimeout(() => {
+    const layout = (chart as unknown as {
+      layout?: (options: { measureWidth?: boolean; update?: boolean; buildYAxisTick?: boolean }) => void;
+    }).layout;
+    try {
+      layout?.call(chart, { measureWidth: true, update: true, buildYAxisTick: true });
+    } catch {
+      // The chart was disposed meanwhile.
+    }
+  }, 0);
+}
+
 export function setChartIndicatorWarmupBars(
   chart: Chart,
   warmupBars: readonly Candle[],
@@ -3597,8 +3627,8 @@ export function ensureCustomOverlaysRegistered(): void {
 let lastOverlayRightClickAt = 0;
 
 /**
- * True right after a drawing handled a right-click (cancel or delete), so the
- * chart's own context menu stays closed for that click.
+ * True right after a drawing tool used a right-click (kept armed or cancelled a
+ * half-drawn shape), so the chart's own context menu stays closed for that click.
  */
 export function overlayRightClickedRecently(now = Date.now()): boolean {
   return now - lastOverlayRightClickAt < 400;
@@ -3609,23 +3639,20 @@ function makeOverlayRightClickHandler(
   callbacks: DrawingEventCallbacks,
 ) {
   const handle = createOverlayRightClickHandler({
-    removeOverlay: (id, silent) => {
-      if (silent) {
-        suppressOnRemoved = true;
-        try {
-          chart.removeOverlay({ id });
-        } finally {
-          suppressOnRemoved = false;
-        }
-      } else {
+    removeOverlay: (id) => {
+      suppressOnRemoved = true;
+      try {
         chart.removeOverlay({ id });
+      } finally {
+        suppressOnRemoved = false;
       }
     },
     callbacks,
   });
   return (ev: Parameters<typeof handle>[0]) => {
-    lastOverlayRightClickAt = Date.now();
-    return handle(ev);
+    const used = handle(ev);
+    if (used) lastOverlayRightClickAt = Date.now();
+    return used;
   };
 }
 

@@ -57,6 +57,19 @@ export function snapshotIsBehind(snapshot: Candle[], fresh: Candle[]): boolean {
   return fresh[fresh.length - 1].timestamp !== snapshot[snapshot.length - 1].timestamp;
 }
 
+/**
+ * True when the fresh series has bars inside the snapshot's span that the snapshot
+ * lacks: it came from a source with fewer sessions (regular hours only while Futu was
+ * down). Merging would leave the snapshot's older holes, so the chart must reload.
+ */
+export function snapshotMissesBars(snapshot: Candle[], fresh: Candle[]): boolean {
+  if (snapshot.length === 0 || fresh.length === 0) return false;
+  const first = snapshot[0].timestamp;
+  const last = snapshot[snapshot.length - 1].timestamp;
+  const have = new Set(snapshot.map((b) => b.timestamp));
+  return fresh.some((b) => b.timestamp > first && b.timestamp < last && !have.has(b.timestamp));
+}
+
 export function clearKlineSnapshotsForTest(): void {
   snapshots.clear();
 }
