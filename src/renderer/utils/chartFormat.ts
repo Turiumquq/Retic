@@ -1,6 +1,33 @@
 import { parseTimeframe } from '../../shared/timeframeUtils.js';
 import type { Timeframe, TimezoneId } from '../../shared/types.js';
 
+const candleTimestampFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getCandleTimestampFormatter(
+  timezone: TimezoneId,
+  showTime: boolean,
+): Intl.DateTimeFormat {
+  const key = `${timezone}|${showTime ? '1' : '0'}`;
+  let fmt = candleTimestampFormatters.get(key);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      ...(showTime
+        ? {
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23' as const,
+          }
+        : {}),
+    });
+    candleTimestampFormatters.set(key, fmt);
+  }
+  return fmt;
+}
+
 /** Format candle timestamp in the configured timezone, showing time only for intraday timeframes. */
 export function formatCandleTimestamp(
   timestamp: number,
@@ -12,27 +39,35 @@ export function formatCandleTimestamp(
   const parsed = parseTimeframe(timeframe);
   const showTime = parsed ? parsed.unit === 'm' || parsed.unit === 'h' : true;
 
-  const fmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    ...(showTime
-      ? {
-          hour: '2-digit',
-          minute: '2-digit',
-          hourCycle: 'h23' as const,
-        }
-      : {}),
-  });
+  const parts = getCandleTimestampFormatter(timezone, showTime).formatToParts(new Date(timestamp));
+  let year = '';
+  let month = '';
+  let day = '';
+  let hour = '';
+  let minute = '';
+  for (const part of parts) {
+    switch (part.type) {
+      case 'year':
+        year = part.value;
+        break;
+      case 'month':
+        month = part.value;
+        break;
+      case 'day':
+        day = part.value;
+        break;
+      case 'hour':
+        hour = part.value;
+        break;
+      case 'minute':
+        minute = part.value;
+        break;
+    }
+  }
 
-  const parts = fmt.formatToParts(new Date(timestamp));
-  const get = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find((p) => p.type === type)?.value ?? '';
-
-  const dateStr = `${get('year')}-${get('month')}-${get('day')}`;
+  const dateStr = `${year}-${month}-${day}`;
   if (!showTime) return dateStr;
-  return `${dateStr} ${get('hour')}:${get('minute')}`;
+  return `${dateStr} ${hour}:${minute}`;
 }
 
 /**

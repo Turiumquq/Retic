@@ -527,22 +527,28 @@ interface ExtremeTagTheme {
   chartBg: string;
 }
 
+type ExtremeTagThemeReader = (
+  resolvedTheme: 'dark' | 'light',
+  fallbackFont: string,
+  fallbackSize: number,
+) => ExtremeTagTheme;
+
 function readExtremeTagTheme(
   hostEl: HTMLElement,
   resolvedTheme: 'dark' | 'light',
   fallbackFont: string,
   fallbackSize: number,
 ): ExtremeTagTheme {
-  const cs = getComputedStyle(hostEl);
-  const rawBg = cs.getPropertyValue('--extreme-tag-bg').trim();
-  const rawColor = cs.getPropertyValue('--extreme-tag-color').trim();
-  const rawBorder = cs.getPropertyValue('--extreme-tag-border').trim();
-  const rawFont = cs.getPropertyValue('--extreme-tag-font').trim();
-  const rawSize = parseFloat(cs.getPropertyValue('--extreme-tag-size').trim());
-  const rawWeight = cs.getPropertyValue('--extreme-tag-weight').trim();
+  const cs = typeof getComputedStyle === 'function' ? getComputedStyle(hostEl) : null;
+  const rawBg = cs?.getPropertyValue('--extreme-tag-bg').trim() ?? '';
+  const rawColor = cs?.getPropertyValue('--extreme-tag-color').trim() ?? '';
+  const rawBorder = cs?.getPropertyValue('--extreme-tag-border').trim() ?? '';
+  const rawFont = cs?.getPropertyValue('--extreme-tag-font').trim() ?? '';
+  const rawSize = cs ? parseFloat(cs.getPropertyValue('--extreme-tag-size').trim()) : Number.NaN;
+  const rawWeight = cs?.getPropertyValue('--extreme-tag-weight').trim() ?? '';
   const chartBg =
-    cs.getPropertyValue('--chart-bg').trim() ||
-    cs.getPropertyValue('--bg-surface').trim() ||
+    cs?.getPropertyValue('--chart-bg').trim() ||
+    cs?.getPropertyValue('--bg-surface').trim() ||
     (resolvedTheme === 'dark' ? '#171719' : '#ffffff');
 
   const isDark = resolvedTheme === 'dark';
@@ -766,6 +772,7 @@ function buildPaneBadges(
   yAxisWidget: YAxisWidgetLike,
   hostEl: HTMLElement,
   config: TvYAxisConfig,
+  getExtremeTheme?: ExtremeTagThemeReader,
 ): ResolvedPaneBadges {
   const yAxis = yAxisWidget.getAxisComponent();
   const bounding = yAxisWidget.getBounding();
@@ -774,7 +781,9 @@ function buildPaneBadges(
   const yTickText = styles.yAxis?.tickText ?? {};
   const fallbackFont = String(yTickText.family ?? 'monospace');
   const fallbackSize = Number(yTickText.size ?? 12);
-  const extremeTheme = readExtremeTagTheme(hostEl, config.resolvedTheme, fallbackFont, fallbackSize);
+  const extremeTheme = getExtremeTheme
+    ? getExtremeTheme(config.resolvedTheme, fallbackFont, fallbackSize)
+    : readExtremeTagTheme(hostEl, config.resolvedTheme, fallbackFont, fallbackSize);
 
   const descs = new Map<string, AxisBadgeDesc>();
   const inputs: AxisBadgeInput[] = [];
@@ -1010,11 +1019,18 @@ function drawAlignedAxisText(
   }
 }
 
+type PaneBadgeResolver = (
+  pane: DrawPaneLike,
+  yAxisWidget: YAxisWidgetLike,
+  config: TvYAxisConfig,
+) => ResolvedPaneBadges;
+
 function drawTvYAxisMain(
   ctx: CanvasRenderingContext2D,
   widget: YAxisWidgetLike,
   hostEl: HTMLElement,
   config: TvYAxisConfig,
+  resolveBadges?: PaneBadgeResolver,
 ): void {
   const pane = widget.getPane();
   const yAxis = widget.getAxisComponent();
@@ -1022,7 +1038,9 @@ function drawTvYAxisMain(
   const chartStore = pane.getChart().getChartStore();
   const styles = chartStore.getStyles();
 
-  const { descs, layouts, chartBg } = buildPaneBadges(pane, widget, hostEl, config);
+  const { descs, layouts, chartBg } = resolveBadges
+    ? resolveBadges(pane, widget, config)
+    : buildPaneBadges(pane, widget, hostEl, config);
   if (layouts.length === 0) return;
 
   const { isRightAxis, axisLineW, tickTextX } = computeAxisTextX(yAxis, bounding, styles);
@@ -1208,13 +1226,16 @@ function drawTvCandleLeftTags(
   pane: DrawPaneLike,
   hostEl: HTMLElement,
   config: TvYAxisConfig,
+  resolveBadges?: PaneBadgeResolver,
 ): void {
   const yAxisWidget = pane.getYAxisWidget();
   if (!yAxisWidget) return;
   const yAxis = yAxisWidget.getAxisComponent();
   if (!yAxis.isInCandle()) return;
 
-  const { descs, layouts } = buildPaneBadges(pane, yAxisWidget, hostEl, config);
+  const { descs, layouts } = resolveBadges
+    ? resolveBadges(pane, yAxisWidget, config)
+    : buildPaneBadges(pane, yAxisWidget, hostEl, config);
   if (layouts.length === 0) return;
 
   const mainBounding = mainWidget.getBounding();
@@ -1374,6 +1395,88 @@ export function attachTradingViewYAxis(
   const patchedPanes = new WeakSet<object>();
   const restorers: Array<() => void> = [];
 
+  // Cache CSS variable reads from getComputedStyle so canvas redraws during drag
+  // never trigger synchronous style recalculation / layout thrashing.
+  let extremeThemeCache: { key: string; value: ExtremeTagTheme } | null = null;
+  const getExtremeTheme: ExtremeTagThemeReader = (resolvedTheme, fallbackFont, fallbackSize) => {
+    const key = `${resolvedTheme}|${fallbackFont}|${fallbackSize}`;
+    if (extremeThemeCache && extremeThemeCache.key === key) {
+      return extremeThemeCache.value;
+    }
+    const value = readExtremeTagTheme(hostEl, resolvedTheme, fallbackFont, fallbackSize);
+    extremeThemeCache = { key, value };
+    return value;
+  };
+
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.documentElement) {
+    const themeObserver = new MutationObserver(() => {
+      extremeThemeCache = null;
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'style'],
+    });
+    restorers.push(() => themeObserver.disconnect());
+  }
+
+  // Share candle_pane badge layout between drawTvCandleLeftTags and drawTvYAxisMain
+  // within the same animation frame, clearing on the next macrotask.
+  let candleBadgeCache: {
+    yAxisWidget: YAxisWidgetLike;
+    rangeRef: unknown;
+    height: number;
+    symbol: string;
+    resolvedTheme: 'dark' | 'light';
+    showHighLow: boolean;
+    result: ResolvedPaneBadges;
+  } | null = null;
+  let badgeCacheClearTimer: ReturnType<typeof setTimeout> | null = null;
+  const resolveBadges: PaneBadgeResolver = (pane, yAxisWidget, config) => {
+    if (pane.getId() === 'candle_pane') {
+      const yAxis = yAxisWidget.getAxisComponent();
+      const rangeRef = yAxis.getRange();
+      const height = yAxisWidget.getBounding().height;
+      const showHighLow = config.showHighLowAxisTags !== false;
+      if (
+        candleBadgeCache &&
+        candleBadgeCache.yAxisWidget === yAxisWidget &&
+        candleBadgeCache.rangeRef === rangeRef &&
+        candleBadgeCache.height === height &&
+        candleBadgeCache.symbol === config.symbol &&
+        candleBadgeCache.resolvedTheme === config.resolvedTheme &&
+        candleBadgeCache.showHighLow === showHighLow
+      ) {
+        return candleBadgeCache.result;
+      }
+      const result = buildPaneBadges(pane, yAxisWidget, hostEl, config, getExtremeTheme);
+      candleBadgeCache = {
+        yAxisWidget,
+        rangeRef,
+        height,
+        symbol: config.symbol,
+        resolvedTheme: config.resolvedTheme,
+        showHighLow,
+        result,
+      };
+      if (badgeCacheClearTimer === null) {
+        badgeCacheClearTimer = setTimeout(() => {
+          badgeCacheClearTimer = null;
+          candleBadgeCache = null;
+        }, 0);
+      }
+      return result;
+    }
+    return buildPaneBadges(pane, yAxisWidget, hostEl, config, getExtremeTheme);
+  };
+  restorers.push(() => {
+    if (badgeCacheClearTimer !== null) {
+      clearTimeout(badgeCacheClearTimer);
+      badgeCacheClearTimer = null;
+    }
+    candleBadgeCache = null;
+    extremeThemeCache = null;
+  });
+
   const patchYAxisWidget = (widget: YAxisWidgetLike | null | undefined) => {
     if (!widget || patchedYAxisWidgets.has(widget)) return;
     patchedYAxisWidgets.add(widget);
@@ -1387,7 +1490,7 @@ export function attachTradingViewYAxis(
       } else {
         origUpdateMain(ctx);
       }
-      drawTvYAxisMain(ctx, widget, hostEl, getConfig());
+      drawTvYAxisMain(ctx, widget, hostEl, getConfig(), resolveBadges);
     };
 
     widget.updateOverlay = (ctx: CanvasRenderingContext2D) => {
@@ -1465,7 +1568,7 @@ export function attachTradingViewYAxis(
           }
           origMainUpdate(ctx);
           const config = getConfig();
-          drawTvCandleLeftTags(ctx, mainWidget, pane, hostEl, config);
+          drawTvCandleLeftTags(ctx, mainWidget, pane, hostEl, config, resolveBadges);
         };
         restorers.push(() => {
           mainWidget.updateMain = origMainUpdate;

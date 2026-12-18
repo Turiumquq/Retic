@@ -1402,7 +1402,6 @@ html[data-theme='light'] .tab-bar-brand {
   background: var(--bg-hud);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
-  backdrop-filter: blur(6px);
   transition: background 0.12s ease, color 0.12s ease;
 }
 
@@ -1598,7 +1597,6 @@ html[data-theme='light'] .hud-session-badge.overnight {
   padding: 2px 5px;
   border-radius: 6px;
   background: var(--bg-hud);
-  backdrop-filter: blur(8px);
 }
 
 .area-day-nav {
@@ -1696,7 +1694,6 @@ html[data-theme='light'] .area-vwap-btn.active {
   background: var(--tooltip-bg, var(--bg-elevated));
   border: 1px solid var(--tooltip-border, var(--border-strong));
   box-shadow: var(--shadow-pop);
-  backdrop-filter: blur(10px);
 }
 
 .kline-tooltip-time {
