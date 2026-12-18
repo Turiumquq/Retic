@@ -117,6 +117,7 @@ export const App: React.FC = () => {
 
   // Resolve theme mode ('dark' | 'light' | 'system') and sync Electron window frame
   useEffect(() => {
+    if (!initialized) return;
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const apply = () => {
       const next: 'dark' | 'light' =
@@ -127,13 +128,15 @@ export const App: React.FC = () => {
           : settings.theme;
       setResolvedTheme(next);
       document.documentElement.dataset.theme = next;
+      document.documentElement.style.removeProperty('background');
+      document.documentElement.style.removeProperty('color');
       applyThemeLabToDocument(loadThemeLabState(), next);
       void window.tradingAPI?.setWindowTheme?.(next);
     };
     apply();
     media.addEventListener('change', apply);
     return () => media.removeEventListener('change', apply);
-  }, [settings.theme, setResolvedTheme]);
+  }, [initialized, settings.theme, setResolvedTheme]);
 
   // Sync appearance tokens onto <html> dataset
   useEffect(() => {

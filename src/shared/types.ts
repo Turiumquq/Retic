@@ -691,6 +691,8 @@ export interface TradingAPI {
   saveStateSync?: (state: Partial<PersistedState>) => boolean;
   /** 'main' for the main window, otherwise a detached window's id. */
   windowId?: string;
+  /** Resolved initial theme passed from the main process to avoid startup flash. */
+  initialTheme?: 'dark' | 'light';
   /** Opens `tab` in a new window under the cursor; false if nothing was opened. */
   detachTab?: (tab: WorkspaceTab, opts?: { atCursor?: boolean }) => Promise<boolean>;
   /**

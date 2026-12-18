@@ -817,10 +817,15 @@ function makeInstanceId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+const initialResolvedTheme: 'dark' | 'light' =
+  typeof window !== 'undefined' && window.tradingAPI?.initialTheme === 'light'
+    ? 'light'
+    : 'dark';
+
 export const useAppStore = create<AppStore>((set, get) => ({
   ...defaults,
   initialized: false,
-  resolvedTheme: 'dark',
+  resolvedTheme: initialResolvedTheme,
   activeSlotId: defaults.slots[0].slotId,
   activeScriptId: defaults.scripts[0]?.id ?? '',
   scriptRevision: 1,

@@ -21,6 +21,12 @@ import type {
 const WINDOW_ARG = '--retic-window=';
 const windowId =
   process.argv.find((arg) => arg.startsWith(WINDOW_ARG))?.slice(WINDOW_ARG.length) || 'main';
+const THEME_ARG = '--retic-theme=';
+const rawInitialTheme = process.argv
+  .find((arg) => arg.startsWith(THEME_ARG))
+  ?.slice(THEME_ARG.length);
+const initialTheme: 'dark' | 'light' | undefined =
+  rawInitialTheme === 'light' || rawInitialTheme === 'dark' ? rawInitialTheme : undefined;
 
 const api: TradingAPI = {
   loadState: () => ipcRenderer.invoke('store:load'),
@@ -28,6 +34,7 @@ const api: TradingAPI = {
   saveStateSync: (state: Partial<PersistedState>) =>
     Boolean(ipcRenderer.sendSync('store:save-sync', state)),
   windowId,
+  initialTheme,
   detachTab: (tab: WorkspaceTab, opts?: { atCursor?: boolean }) =>
     ipcRenderer.invoke('window:detach-tab', tab, opts),
   tearOffTab: (tab: WorkspaceTab, grab: DragGrabOffset) =>

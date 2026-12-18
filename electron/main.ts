@@ -301,7 +301,7 @@ function buildAppWindow(
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      additionalArguments: [`--retic-window=${windowId}`],
+      additionalArguments: [`--retic-window=${windowId}`, `--retic-theme=${initialTheme}`],
     },
   });
   const contentsId = win.webContents.id;
@@ -321,9 +321,13 @@ function buildAppWindow(
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
-    void win.loadURL(devUrl);
+    const url = new URL(devUrl);
+    url.searchParams.set('theme', initialTheme);
+    void win.loadURL(url.toString());
   } else {
-    void win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+    void win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {
+      query: { theme: initialTheme },
+    });
   }
 
   win.webContents.on('before-input-event', (_event, input) => {
