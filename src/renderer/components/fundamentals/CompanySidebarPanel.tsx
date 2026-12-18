@@ -10,6 +10,7 @@ import {
 import { formatProfileCategories } from '../../../shared/symbolIdentity.js';
 import { useAppStore } from '../../store/useAppStore.js';
 import { SymbolIcon } from '../SymbolIcon.js';
+import { useStockLogo } from '../../utils/stockLogos.js';
 import { BentoCard } from './BentoCard.js';
 import { EarningsForecastBanner } from './EarningsForecastBanner.js';
 import { FundamentalsSkeleton } from './FundamentalsSkeleton.js';
@@ -53,6 +54,7 @@ export const CompanySidebarPanel: React.FC = () => {
   const data = withRecentPeriods(entry?.data);
   const unitMode: 'cn' | 'intl' = activeInst.market === 'US' ? 'intl' : 'cn';
   const fastFade = useSessionFastFade(activeInst.id, Boolean(data), true);
+  const brandColor = useStockLogo(activeInst)?.brandColor;
 
   useEffect(() => {
     if (!data) return;
@@ -149,7 +151,13 @@ export const CompanySidebarPanel: React.FC = () => {
       <div className="fund-compact-scroll">
         <div className="fund-compact-root">
           {/* Compact Company Header */}
-          <BentoCard hero accentTone="blue" staggerIndex={0} fastFade={fastFade}>
+          <BentoCard
+            hero
+            tint={brandColor}
+            accentTone="blue"
+            staggerIndex={0}
+            fastFade={fastFade}
+          >
             <div className="fund-compact-company">
               <div className="fund-compact-company-top">
                 <SymbolIcon instrument={activeInst} size={32} />

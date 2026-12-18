@@ -7,6 +7,8 @@ interface BentoCardProps {
   periodTag?: string;
   accentTone?: BentoAccentTone;
   hero?: boolean;
+  /** Hero glow and title marker colour (#rrggbb); defaults to market blue. */
+  tint?: string;
   headerRight?: React.ReactNode;
   error?: string;
   onRetry?: () => void;
@@ -23,6 +25,7 @@ export const BentoCard: React.FC<BentoCardProps> = ({
   periodTag,
   accentTone = 'neutral',
   hero = false,
+  tint,
   headerRight,
   error,
   onRetry,
@@ -47,7 +50,12 @@ export const BentoCard: React.FC<BentoCardProps> = ({
   return (
     <div
       className={`bento-card ${hero ? 'bento-hero' : ''} ${clickable ? 'bento-clickable' : ''} ${animClass} ${className}`}
-      style={{ '--stagger-delay': `${delayMs}ms` } as React.CSSProperties}
+      style={
+        {
+          '--stagger-delay': `${delayMs}ms`,
+          ...(tint ? { '--bento-tint': tint } : {}),
+        } as React.CSSProperties
+      }
       onMouseMove={handleMouseMove}
       onClick={onClick}
       role={clickable && onClick ? 'button' : undefined}

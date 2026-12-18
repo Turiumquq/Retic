@@ -591,6 +591,8 @@ export interface StockLogo {
    * logo needing a dark disc; 'mono' = white glyph meant for a dark disc;
    * 'coin' = round emblem or full-bleed card drawn edge to edge. */
   variant: 'color' | 'dark' | 'mono' | 'coin';
+  /** Main colour of the artwork (#rrggbb); absent for black/white/grey logos. */
+  brandColor?: string;
 }
 
 export interface DataSourceHealth {

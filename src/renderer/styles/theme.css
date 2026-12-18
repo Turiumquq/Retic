@@ -5530,6 +5530,7 @@ html[data-theme='dark'] {
   --seg-6: #739250;
   --seg-7: #646568;
   --bento-spotlight: rgba(255, 255, 255, 0.055);
+  --bento-tint-strength: 14%;
 }
 
 html[data-theme='light'] {
@@ -5542,6 +5543,7 @@ html[data-theme='light'] {
   --seg-6: #668647;
   --seg-7: #555759;
   --bento-spotlight: rgba(23, 24, 26, 0.045);
+  --bento-tint-strength: 11%;
 }
 
 .wl-mode-tabs {
@@ -5646,7 +5648,15 @@ html[data-theme='light'] {
 }
 
 .bento-hero {
-  background-image: radial-gradient(320px circle at 12% 8%, var(--market-blue-soft), transparent 72%);
+  background-image: radial-gradient(
+    320px circle at 12% 8%,
+    color-mix(in srgb, var(--bento-tint, var(--market-blue)) var(--bento-tint-strength), transparent),
+    transparent 72%
+  );
+}
+
+.bento-hero .bento-marker.tone-blue {
+  background: var(--bento-tint, var(--market-blue));
 }
 
 .bento-spotlight {

@@ -480,6 +480,108 @@ function isClosedCircleEmblem(
   return totAll > 0 && totFg / totAll >= 0.92 && (outTot === 0 || outFg / outTot < 0.04);
 }
 
+const HUE_BINS = 36;
+
+/**
+ * Picks a logo's brand colour from its saturated pixels, or null when the
+ * artwork is black/white/grey (e.g. QQQ, AAPL). Hues are binned, neighbouring
+ * bins joined into clusters, and the largest cluster wins. Multi-colour marks
+ * with no dominant cluster (Google's G, Microsoft's four squares) take their
+ * blue, which is both companies' primary brand colour.
+ */
+function brandColorOf(rgba: Uint8Array, total: number): string | null {
+  const weight = new Float64Array(HUE_BINS);
+  const sumR = new Float64Array(HUE_BINS);
+  const sumG = new Float64Array(HUE_BINS);
+  const sumB = new Float64Array(HUE_BINS);
+  let opaque = 0;
+  let chroma = 0;
+  for (let i = 0; i < total; i++) {
+    const q = i * 4;
+    if (rgba[q + 3] < 128) continue;
+    opaque += 1;
+    const r = rgba[q];
+    const g = rgba[q + 1];
+    const b = rgba[q + 2];
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    if (max < 50 || d / max < 0.3) continue;
+    let h: number;
+    if (max === r) h = ((g - b) / d + 6) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    const bin = Math.min(HUE_BINS - 1, Math.floor((h / 6) * HUE_BINS));
+    const wt = d / max;
+    weight[bin] += wt;
+    sumR[bin] += r * wt;
+    sumG[bin] += g * wt;
+    sumB[bin] += b * wt;
+    chroma += 1;
+  }
+  if (opaque === 0 || chroma < Math.max(8, opaque * 0.012)) return null;
+
+  let totalWeight = 0;
+  for (let i = 0; i < HUE_BINS; i++) totalWeight += weight[i];
+  // Antialiased edges leave thin bridges between hues; drop them before clustering.
+  const live = (i: number) => weight[i] >= totalWeight * 0.015;
+  let start = -1;
+  for (let i = 0; i < HUE_BINS; i++) {
+    if (!live(i)) {
+      start = i;
+      break;
+    }
+  }
+  if (start < 0) return null; // every hue present: no usable brand colour
+
+  interface Cluster {
+    w: number;
+    r: number;
+    g: number;
+    b: number;
+  }
+  const clusters: Cluster[] = [];
+  let cur: Cluster | null = null;
+  for (let k = 1; k <= HUE_BINS; k++) {
+    const i = (start + k) % HUE_BINS;
+    if (live(i)) {
+      cur ??= { w: 0, r: 0, g: 0, b: 0 };
+      cur.w += weight[i];
+      cur.r += sumR[i];
+      cur.g += sumG[i];
+      cur.b += sumB[i];
+    } else if (cur) {
+      clusters.push(cur);
+      cur = null;
+    }
+  }
+  if (clusters.length === 0) return null;
+  clusters.sort((a, b) => b.w - a.w);
+  const kept = clusters.reduce((s, c) => s + c.w, 0);
+  const significant = clusters.filter((c) => c.w >= kept * 0.12);
+  let pick = clusters[0];
+  if (pick.w < kept * 0.55 && significant.length >= 3) {
+    const blue = significant.find((c) => {
+      const r = c.r / c.w;
+      const g = c.g / c.w;
+      const b = c.b / c.w;
+      return b > r && b >= g;
+    });
+    if (blue) pick = blue;
+  }
+  const hex = (v: number) =>
+    Math.round(Math.max(0, Math.min(255, v)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${hex(pick.r / pick.w)}${hex(pick.g / pick.w)}${hex(pick.b / pick.w)}`;
+}
+
+/** Brand colour of a PNG logo; null for monochrome or unreadable images. */
+export function logoBrandColor(bytes: Buffer): string | null {
+  const img = decodePng(bytes);
+  return img ? brandColorOf(img.rgba, img.width * img.height) : null;
+}
+
 const RADIAL_FIT_FILL = 0.92;
 const OPTICAL_COM_WEIGHT = 0.5;
 
@@ -636,7 +738,9 @@ export function normalizeStockLogo(bytes: Buffer, variant: StockLogo['variant'])
 }
 
 function toLogo(bytes: Buffer, variant: StockLogo['variant']): StockLogo {
-  return normalizeStockLogo(bytes, variant);
+  const logo = normalizeStockLogo(bytes, variant);
+  const brandColor = logoBrandColor(bytes);
+  return brandColor ? { ...logo, brandColor } : logo;
 }
 
 async function fetchPng(url: string): Promise<Buffer | null> {

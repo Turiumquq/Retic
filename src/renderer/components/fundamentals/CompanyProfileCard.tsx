@@ -2,6 +2,7 @@ import React from 'react';
 import type { CompanyFundamentals, Instrument } from '../../../shared/types.js';
 import { formatProfileCategories } from '../../../shared/symbolIdentity.js';
 import { SymbolIcon } from '../SymbolIcon.js';
+import { useStockLogo } from '../../utils/stockLogos.js';
 import { BentoCard } from './BentoCard.js';
 
 interface CompanyProfileCardProps {
@@ -22,6 +23,7 @@ export const CompanyProfileCard: React.FC<CompanyProfileCardProps> = ({
   const { profile, moduleErrors } = fundamentals;
   const displayName = instrument.name || profile.name;
   const concepts = (profile.concepts ?? []).slice(0, 6);
+  const brandColor = useStockLogo(instrument)?.brandColor;
 
   return (
     <BentoCard
@@ -29,6 +31,7 @@ export const CompanyProfileCard: React.FC<CompanyProfileCardProps> = ({
       periodTag={instrument.symbol}
       accentTone="blue"
       hero
+      tint={brandColor}
       staggerIndex={staggerIndex}
       fastFade={fastFade}
       error={moduleErrors?.profile && !profile.name ? moduleErrors.profile : undefined}

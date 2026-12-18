@@ -8,6 +8,7 @@ import {
   cryptoBaseAsset,
   isLightOnTransparentPng,
   LogoCache,
+  logoBrandColor,
   logoTickerFor,
   normalizeLogoTicker,
   normalizeStockLogo,
@@ -144,6 +145,54 @@ describe('isLightOnTransparentPng & dark-disc promotion', () => {
       fs.writeFileSync(path.join(dir, 'logos', 'QQQ.color.png'), whiteOnTrans);
       const logo = await cache.get('QQQ', 'US');
       assert.equal(logo?.variant, 'dark');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('logoBrandColor', () => {
+  it('takes the single hue of a one-colour mark', () => {
+    const nvdaLike = makeTestRgbaPng(20, 20, (x) =>
+      x < 12 ? [118, 185, 0, 255] : [0, 0, 0, 0],
+    );
+    assert.equal(logoBrandColor(nvdaLike), '#76b900');
+  });
+
+  it('returns null for black, white or grey artwork', () => {
+    const mono = makeTestRgbaPng(20, 20, (x, y) =>
+      (x + y) % 3 === 0 ? [20, 20, 20, 255] : [255, 255, 255, 255],
+    );
+    assert.equal(logoBrandColor(mono), null);
+  });
+
+  it('picks the blue of a balanced multi-colour mark', () => {
+    // Four equal quadrants like Microsoft's logo.
+    const quad = makeTestRgbaPng(20, 20, (x, y) => {
+      if (x < 10 && y < 10) return [242, 80, 34, 255];
+      if (y < 10) return [127, 186, 0, 255];
+      if (x < 10) return [0, 164, 239, 255];
+      return [255, 185, 0, 255];
+    });
+    assert.equal(logoBrandColor(quad), '#00a4ef');
+  });
+
+  it('keeps a small accent on an otherwise black wordmark', () => {
+    const intelLike = makeTestRgbaPng(40, 40, (x, y) => {
+      if (x >= 30 && x <= 33 && y <= 3) return [0, 104, 181, 255];
+      return y > 10 && y < 30 && x % 3 !== 0 ? [10, 10, 10, 255] : [0, 0, 0, 0];
+    });
+    assert.equal(logoBrandColor(intelLike), '#0068b5');
+  });
+
+  it('is attached to cached logos', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'retic-logo-test-'));
+    try {
+      const cache = new LogoCache(dir);
+      const green = makeTestRgbaPng(10, 10, () => [118, 185, 0, 255]);
+      fs.writeFileSync(path.join(dir, 'logos', 'NVDA.color.png'), green);
+      const logo = await cache.get('NVDA', 'US');
+      assert.equal(logo?.brandColor, '#76b900');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
