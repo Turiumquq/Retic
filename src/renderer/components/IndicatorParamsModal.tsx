@@ -30,7 +30,7 @@ import {
   type FundamentalDisplayStyle,
   type FundamentalPeriodMode,
 } from '../engine/fundamentalIndicators.js';
-import { executeScript, type ScriptInputDef } from '../engine/scriptEngine.js';
+import { probeScript, type ScriptInputDef, type ScriptInputType } from '../engine/scriptEngine.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore.js';
 import { ColorPickerButton } from './ColorPickerButton.js';
@@ -42,10 +42,35 @@ import { SelectBox } from './SelectBox.js';
 interface ParamField {
   key: string;
   label: string;
-  defaultValue: number;
+  type: ScriptInputType;
+  defaultValue: number | string | boolean;
   min?: number;
   max?: number;
   step?: number;
+  options?: Array<string | number>;
+  group?: string;
+}
+
+const PINE_SOURCE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'close', label: 'close' },
+  { value: 'open', label: 'open' },
+  { value: 'high', label: 'high' },
+  { value: 'low', label: 'low' },
+  { value: 'hl2', label: 'hl2' },
+  { value: 'hlc3', label: 'hlc3' },
+  { value: 'ohlc4', label: 'ohlc4' },
+  { value: 'hlcc4', label: 'hlcc4' },
+];
+
+function normalizeHex6(color: unknown, fallback = '#2962ff'): string {
+  if (typeof color !== 'string') return fallback;
+  const clean = color.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(clean)) return clean;
+  if (/^#[0-9a-fA-F]{8}$/.test(clean)) return clean.slice(0, 7);
+  if (/^#[0-9a-fA-F]{3}$/.test(clean)) {
+    return `#${clean[1]}${clean[1]}${clean[2]}${clean[2]}${clean[3]}${clean[3]}`;
+  }
+  return fallback;
 }
 
 interface CustomLineDef {
@@ -173,7 +198,7 @@ export const IndicatorParamsModal: React.FC = () => {
 
   const customProbe = useMemo(() => {
     if (!customScript) return null;
-    return executeScript(customScript.code, []);
+    return probeScript(customScript.code, customScript.language);
   }, [customScript]);
 
   const fields: ParamField[] = useMemo(() => {
@@ -182,6 +207,7 @@ export const IndicatorParamsModal: React.FC = () => {
       return meta.defaultParams.map((defVal, idx) => ({
         key: `p${idx}`,
         label: meta.paramLabels[idx] ?? `参数 ${idx + 1}`,
+        type: 'int' as const,
         defaultValue: defVal,
         min: 1,
         step: 1,
@@ -190,11 +216,14 @@ export const IndicatorParamsModal: React.FC = () => {
     if (indicator.kind === 'custom' && customProbe?.ok) {
       return customProbe.inputs.map((inp: ScriptInputDef) => ({
         key: inp.name,
-        label: inp.name,
+        label: inp.label ?? inp.name,
+        type: inp.type ?? 'float',
         defaultValue: inp.defaultValue,
         min: inp.min,
         max: inp.max,
-        step: inp.step ?? 1,
+        step: inp.step ?? (inp.type === 'int' ? 1 : undefined),
+        options: inp.options,
+        group: inp.group,
       }));
     }
     return [];
@@ -224,9 +253,9 @@ export const IndicatorParamsModal: React.FC = () => {
         },
       }));
     }
-    if (indicator.kind === 'custom' && customProbe?.ok) {
-      return customProbe.result.plots
-        .filter((p) => p.kind === 'line')
+    if (indicator.kind === 'custom' && customProbe?.ok && customProbe.plots) {
+      return customProbe.plots
+        .filter((p) => p.kind === 'line' && !p.displayNone)
         .map((p) => ({
           label: p.title,
           defaultStyle: {
@@ -247,7 +276,7 @@ export const IndicatorParamsModal: React.FC = () => {
   const [periodStrs, setPeriodStrs] = useState<string[]>([]);
 
   // Fixed-param mode state
-  const [paramDraft, setParamDraft] = useState<Record<string, number>>({});
+  const [paramDraft, setParamDraft] = useState<Record<string, number | string | boolean>>({});
   const [paramStrs, setParamStrs] = useState<Record<string, string>>({});
 
   // Fundamental indicator params state
@@ -319,14 +348,20 @@ export const IndicatorParamsModal: React.FC = () => {
         },
       ]);
     } else {
-      const initVals: Record<string, number> = {};
+      const initVals: Record<string, number | string | boolean> = {};
       const initStrs: Record<string, string> = {};
       for (const f of fields) {
         const cur = indicator.params[f.key];
-        const num =
-          typeof cur === 'number' && Number.isFinite(cur) ? cur : f.defaultValue;
-        initVals[f.key] = num;
-        initStrs[f.key] = String(num);
+        let val: number | string | boolean = f.defaultValue;
+        if (f.type === 'bool') {
+          val = typeof cur === 'boolean' ? cur : Boolean(f.defaultValue);
+        } else if (f.type === 'int' || f.type === 'float') {
+          val = typeof cur === 'number' && Number.isFinite(cur) ? cur : Number(f.defaultValue);
+        } else {
+          val = cur !== undefined ? String(cur) : String(f.defaultValue);
+        }
+        initVals[f.key] = val;
+        initStrs[f.key] = String(val);
       }
       setParamDraft(initVals);
       setParamStrs(initStrs);
@@ -494,13 +529,24 @@ export const IndicatorParamsModal: React.FC = () => {
     setParamStrs((prev) => ({ ...prev, [f.key]: raw }));
     const parsed = Number(raw);
     if (raw.trim() !== '' && Number.isFinite(parsed)) {
-      const nextDraft = { ...paramDraft, [f.key]: parsed };
+      const nextVal = f.type === 'int' ? Math.round(parsed) : parsed;
+      const nextDraft = { ...paramDraft, [f.key]: nextVal };
       setParamDraft(nextDraft);
       updateIndicatorConfig(slot.slotId, indicator.instanceId, {
         params: nextDraft,
         lineStyles: lineStyles.length > 0 ? lineStyles : undefined,
       });
     }
+  };
+
+  const handleDirectParamChange = (f: ParamField, nextVal: number | string | boolean) => {
+    const nextDraft = { ...paramDraft, [f.key]: nextVal };
+    setParamDraft(nextDraft);
+    setParamStrs((prev) => ({ ...prev, [f.key]: String(nextVal) }));
+    updateIndicatorConfig(slot.slotId, indicator.instanceId, {
+      params: nextDraft,
+      lineStyles: lineStyles.length > 0 ? lineStyles : undefined,
+    });
   };
 
   const handleVisibilityToggle = (unit: TimeframeUnit, enabled: boolean) => {
@@ -593,7 +639,7 @@ export const IndicatorParamsModal: React.FC = () => {
       return;
     }
 
-    const defParams: Record<string, number> = {};
+    const defParams: Record<string, number | string | boolean> = {};
     const defStrs: Record<string, string> = {};
     for (const f of fields) {
       defParams[f.key] = f.defaultValue;
@@ -781,27 +827,103 @@ export const IndicatorParamsModal: React.FC = () => {
         <>
           {fields.length > 0 && (
             <div className="ind-params-list">
-              {fields.map((f) => (
-                <div key={f.key} className="ind-param-row">
-                  <label className="ind-param-label">{f.label}</label>
-                  <input
-                    type="number"
-                    value={paramStrs[f.key] ?? String(paramDraft[f.key] ?? f.defaultValue)}
-                    min={f.min}
-                    max={f.max}
-                    step={f.step ?? 1}
-                    className="mono ind-param-input"
-                    aria-label={f.label}
-                    onChange={(e) => handleFixedParamChange(f, e.target.value)}
-                    onBlur={() =>
-                      setParamStrs((prev) => ({
-                        ...prev,
-                        [f.key]: String(paramDraft[f.key] ?? f.defaultValue),
-                      }))
-                    }
-                  />
-                </div>
-              ))}
+              {fields.map((f, idx) => {
+                const prevGroup = idx > 0 ? fields[idx - 1].group : undefined;
+                const showGroupHeader = Boolean(f.group && f.group !== prevGroup);
+                const curVal = paramDraft[f.key] ?? f.defaultValue;
+                const selectOpts =
+                  f.options && f.options.length > 0
+                    ? f.options.map((opt) => ({ value: String(opt), label: String(opt) }))
+                    : null;
+
+                let control: React.ReactNode;
+                if (f.type === 'bool') {
+                  control = null;
+                } else if (f.type === 'color') {
+                  control = (
+                    <ColorPickerButton
+                      value={normalizeHex6(curVal, normalizeHex6(f.defaultValue))}
+                      onChange={(hex) => handleDirectParamChange(f, hex)}
+                      ariaLabel={f.label}
+                    />
+                  );
+                } else if (f.type === 'source') {
+                  control = (
+                    <SelectBox
+                      options={PINE_SOURCE_OPTIONS}
+                      value={String(curVal)}
+                      onChange={(v) => handleDirectParamChange(f, v)}
+                      ariaLabel={f.label}
+                    />
+                  );
+                } else if (selectOpts) {
+                  control = (
+                    <SelectBox
+                      options={selectOpts}
+                      value={String(curVal)}
+                      onChange={(v) => {
+                        const next =
+                          f.type === 'int' || f.type === 'float' ? Number(v) : v;
+                        handleDirectParamChange(f, next);
+                      }}
+                      ariaLabel={f.label}
+                    />
+                  );
+                } else if (f.type === 'string') {
+                  control = (
+                    <input
+                      type="text"
+                      value={String(curVal)}
+                      className="ind-param-input ind-param-text"
+                      aria-label={f.label}
+                      onChange={(e) => handleDirectParamChange(f, e.target.value)}
+                    />
+                  );
+                } else {
+                  control = (
+                    <input
+                      type="number"
+                      value={paramStrs[f.key] ?? String(curVal)}
+                      min={f.min}
+                      max={f.max}
+                      step={f.step ?? (f.type === 'int' ? 1 : 'any')}
+                      className="mono ind-param-input"
+                      aria-label={f.label}
+                      onChange={(e) => handleFixedParamChange(f, e.target.value)}
+                      onBlur={() =>
+                        setParamStrs((prev) => ({
+                          ...prev,
+                          [f.key]: String(paramDraft[f.key] ?? f.defaultValue),
+                        }))
+                      }
+                    />
+                  );
+                }
+
+                return (
+                  <React.Fragment key={f.key}>
+                    {showGroupHeader && (
+                      <div className="ind-param-group-title">{f.group}</div>
+                    )}
+                    {f.type === 'bool' ? (
+                      <div className="ind-param-row">
+                        <CheckBox
+                          compact
+                          checked={Boolean(curVal)}
+                          onChange={(checked) => handleDirectParamChange(f, checked)}
+                        >
+                          {f.label}
+                        </CheckBox>
+                      </div>
+                    ) : (
+                      <div className="ind-param-row">
+                        <label className="ind-param-label">{f.label}</label>
+                        {control}
+                      </div>
+                    )}
+                  </React.Fragment>
+                );
+              })}
             </div>
           )}
 

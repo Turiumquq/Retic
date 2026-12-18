@@ -1,13 +1,46 @@
-import type { Candle } from '../../shared/types.js';
+import type { Candle, Instrument, ScriptLanguage, Timeframe } from '../../shared/types.js';
 import * as taLib from './ta.js';
+import { detectScriptLanguage } from './pine/detect.js';
+import { executePineScript, probePineScript, type ExecutePineOptions } from './pine/adapter.js';
+
+export { detectScriptLanguage, extractPineMeta } from './pine/detect.js';
+export { upgradePineV4ToV5 } from './pine/v4Upgrade.js';
+export { clearPineSecurityCache } from './pine/provider.js';
+
+export type ScriptInputType = 'int' | 'float' | 'bool' | 'string' | 'color' | 'source';
 
 export interface ScriptInputDef {
+  /** Storage key in indicator.params. */
   name: string;
-  defaultValue: number;
+  /** Optional Pine input id (e.g. in_0). */
+  id?: string;
+  /** Optional Pine variable identifier fallback. */
+  varId?: string;
+  /** Optional human-facing label (defaults to name). */
+  label?: string;
+  /** Input control kind (defaults to 'float' for legacy JS inputs). */
+  type?: ScriptInputType;
+  defaultValue: number | string | boolean;
   min?: number;
   max?: number;
   step?: number;
+  options?: Array<string | number>;
+  group?: string;
+  inline?: string;
+  tooltip?: string;
 }
+
+export type PlotLineStyleMode =
+  | 'line'
+  | 'linebr'
+  | 'stepline'
+  | 'steplinebr'
+  | 'circles'
+  | 'cross'
+  | 'area'
+  | 'areabr'
+  | 'columns'
+  | 'histogram';
 
 export interface PlotLineSpec {
   kind: 'line';
@@ -17,6 +50,12 @@ export interface PlotLineSpec {
   lineWidth: number;
   style: 'solid' | 'dashed';
   values: Array<number | null>;
+  /** Optional per-bar dynamic colors (Pine). */
+  colors?: Array<string | null>;
+  /** Optional Pine plot style mode. */
+  plotStyle?: PlotLineStyleMode;
+  /** True when display=display.none (kept for fill() reference, not drawn). */
+  displayNone?: boolean;
 }
 
 export interface PlotHistSpec {
@@ -28,6 +67,23 @@ export interface PlotHistSpec {
   downColor: string;
   baseValue: number;
   values: Array<number | null>;
+  /** Optional per-bar dynamic colors (Pine). */
+  colors?: Array<string | null>;
+  plotStyle?: 'columns' | 'histogram';
+  displayNone?: boolean;
+}
+
+export interface PlotCandleSpec {
+  kind: 'candle' | 'bar';
+  key: string;
+  title: string;
+  open: Array<number | null>;
+  high: Array<number | null>;
+  low: Array<number | null>;
+  close: Array<number | null>;
+  colors: Array<string | null>;
+  wickColors: Array<string | null>;
+  borderColors: Array<string | null>;
 }
 
 export interface PlotAreaSpec {
@@ -35,6 +91,8 @@ export interface PlotAreaSpec {
   b: Array<number | null>;
   color: string;
   opacity: number;
+  /** Optional per-bar dynamic fill colors (Pine fill()). */
+  colors?: Array<string | null>;
 }
 
 export interface HLineSpec {
@@ -44,22 +102,140 @@ export interface HLineSpec {
   label?: string;
 }
 
+export interface BgColorSpec {
+  colors: Array<string | null>;
+}
+
+export interface BarColorSpec {
+  colors: Array<string | null>;
+}
+
 export type MarkerShape =
   | 'triangleUp'
   | 'triangleDown'
   | 'circle'
   | 'arrowUp'
   | 'arrowDown'
+  | 'diamond'
+  | 'square'
+  | 'cross'
+  | 'xcross'
+  | 'flag'
+  | 'labelUp'
+  | 'labelDown'
   | 'none';
 
 export interface MarkerSpec {
+  /** Pine plotshape / plotchar title: names the marker as an alert signal. */
+  title?: string;
+  /** Where a Pine marker comes from: alerts list strategy fills, shapes only as a fallback. */
+  source?: 'shape' | 'strategy';
+  /** display.none / display.data_window, or a plotchar with nothing to draw: not on the chart. */
+  offChart?: boolean;
   condition: boolean[];
   text: string;
   texts?: Array<string | null>;
   shape: MarkerShape;
   color: string;
+  colors?: Array<string | null>;
+  textColors?: Array<string | null>;
   position: 'aboveBar' | 'belowBar';
+  location?: 'aboveBar' | 'belowBar' | 'top' | 'bottom' | 'absolute';
+  /** Y-coordinates when location === 'absolute'. */
+  values?: Array<number | null>;
+  size?: 'tiny' | 'small' | 'normal' | 'large' | 'huge' | 'auto';
   fontSize?: number;
+  forceOverlay?: boolean;
+}
+
+export interface PineLabelSpec {
+  x: number;
+  xloc: 'bar_index' | 'bar_time';
+  y: number;
+  yloc: 'price' | 'abovebar' | 'belowbar';
+  text: string;
+  color: string;
+  textColor: string;
+  style: string;
+  size: 'tiny' | 'small' | 'normal' | 'large' | 'huge' | 'auto';
+  textAlign: 'left' | 'center' | 'right';
+  forceOverlay?: boolean;
+}
+
+export interface PineLineSpec {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  xloc: 'bar_index' | 'bar_time';
+  extend: 'none' | 'left' | 'right' | 'both';
+  color: string;
+  style: 'solid' | 'dashed' | 'dotted';
+  width: number;
+  forceOverlay?: boolean;
+}
+
+export interface PineBoxSpec {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  xloc: 'bar_index' | 'bar_time';
+  extend: 'none' | 'left' | 'right' | 'both';
+  borderColor: string;
+  borderWidth: number;
+  borderStyle: 'solid' | 'dashed' | 'dotted';
+  bgColor: string;
+  text: string;
+  textColor: string;
+  textSize: 'tiny' | 'small' | 'normal' | 'large' | 'huge' | 'auto';
+  textHAlign: 'left' | 'center' | 'right';
+  textVAlign: 'top' | 'center' | 'bottom';
+  forceOverlay?: boolean;
+}
+
+/** linefill.new(): the area between two lines, following their extend. */
+export interface PineLinefillSpec {
+  line1: PineLineSpec;
+  line2: PineLineSpec;
+  color: string;
+}
+
+export interface PinePolylinePointSpec {
+  x: number;
+  xloc: 'bar_index' | 'bar_time';
+  y: number;
+}
+
+export interface PinePolylineSpec {
+  points: PinePolylinePointSpec[];
+  curved: boolean;
+  closed: boolean;
+  lineColor: string;
+  fillColor: string;
+  lineStyle: 'solid' | 'dashed' | 'dotted';
+  lineWidth: number;
+  forceOverlay?: boolean;
+}
+
+export interface PineTableCellSpec {
+  text: string;
+  textColor: string;
+  bgColor: string;
+  textHAlign: 'left' | 'center' | 'right';
+  textSize: 'tiny' | 'small' | 'normal' | 'large' | 'huge' | 'auto';
+}
+
+export interface PineTableSpec {
+  position: string;
+  columns: number;
+  rows: number;
+  bgColor: string;
+  frameColor: string;
+  frameWidth: number;
+  borderColor: string;
+  borderWidth: number;
+  cells: Array<Array<PineTableCellSpec | null>>;
 }
 
 /** A named condition the script exposes to alerts (alertCondition). */
@@ -70,12 +246,40 @@ export interface AlertConditionSpec {
 
 export interface CompiledPlotResult {
   plots: Array<PlotLineSpec | PlotHistSpec>;
+  candles?: PlotCandleSpec[];
   areas: PlotAreaSpec[];
   hlines: HLineSpec[];
   markers: MarkerSpec[];
+  bgColors?: BgColorSpec[];
+  barColors?: BarColorSpec[];
+  labels?: PineLabelSpec[];
+  lines?: PineLineSpec[];
+  boxes?: PineBoxSpec[];
+  tables?: PineTableSpec[];
+  linefills?: PineLinefillSpec[];
+  polylines?: PinePolylineSpec[];
   inputs: ScriptInputDef[];
   /** Conditions declared with alertCondition(), for alerts only (not drawn). */
   alerts?: AlertConditionSpec[];
+  warnings?: string[];
+  indicatorMeta?: {
+    title?: string;
+    overlay?: boolean;
+    format?: string;
+  };
+}
+
+export interface ScriptProbeResult {
+  ok: boolean;
+  language: ScriptLanguage;
+  inputs: ScriptInputDef[];
+  plots?: Array<PlotLineSpec | PlotHistSpec>;
+  title?: string;
+  paneType?: 'overlay' | 'sub';
+  pineVersion?: number;
+  declarationType?: 'indicator' | 'strategy';
+  error?: string;
+  line?: number;
 }
 
 export type ScriptRunResponse =
@@ -149,6 +353,8 @@ export interface ScriptSymbolInfo {
   ticker: string;
   market: string;
   exchange: string;
+  timeframe?: Timeframe;
+  instrument?: Pick<Instrument, 'id' | 'symbol' | 'market' | 'source' | 'secid' | 'exchange'>;
 }
 
 export function executeScript(
@@ -507,4 +713,87 @@ export function executeScript(
       line,
     };
   }
+}
+
+function signalName(text: string, index: number): string {
+  return text.trim() || `信号 ${index + 1}`;
+}
+
+/**
+ * The signals a script offers to alerts, by name. Pine follows TradingView: the script's
+ * alertcondition() / alert() calls and strategy fills; shapes drawn on the chart stand in
+ * only when the script declares no alerts. JS scripts offer their markers and alertCondition().
+ */
+export function scriptSignals(
+  result: CompiledPlotResult,
+  language: ScriptLanguage,
+): Record<string, boolean[]> {
+  const signals: Record<string, boolean[]> = {};
+  const add = (name: string, condition: boolean[]) => {
+    if (!signals[name]) signals[name] = condition;
+  };
+  const alerts = result.alerts ?? [];
+  if (language === 'pine') {
+    for (const a of alerts) add(a.title, a.condition);
+    result.markers.forEach((m, i) => {
+      if (m.source === 'strategy') add(signalName(m.text, i), m.condition);
+    });
+    if (alerts.length === 0) {
+      result.markers.forEach((m, i) => {
+        if (m.source === 'shape' && !m.offChart) add(signalName(m.title ?? m.text, i), m.condition);
+      });
+    }
+  } else {
+    result.markers.forEach((m, i) => add(signalName(m.title ?? m.text, i), m.condition));
+    for (const a of alerts) add(a.title, a.condition);
+  }
+  return signals;
+}
+
+/**
+ * Synchronous probe for both JS and Pine scripts: parses/compiles and returns
+ * input definitions, declaration metadata (title/overlay), and syntax errors.
+ */
+export function probeScript(
+  code: string,
+  explicitLanguage?: ScriptLanguage,
+): ScriptProbeResult {
+  const language = detectScriptLanguage(code, explicitLanguage);
+  if (language === 'pine') {
+    return probePineScript(code);
+  }
+  const res = executeScript(code, []);
+  if (!res.ok) {
+    return {
+      ok: false,
+      language: 'js',
+      inputs: [],
+      error: res.error,
+      line: res.line,
+    };
+  }
+  return {
+    ok: true,
+    language: 'js',
+    inputs: res.inputs,
+    plots: res.result.plots,
+  };
+}
+
+/**
+ * Unified async execution entry point for both JS and Pine Script (v4/v5/v6).
+ * JS scripts run synchronously under the hood; Pine scripts run via PineTS.
+ */
+export async function executeScriptAsync(
+  code: string,
+  candles: Candle[],
+  paramOverrides: Record<string, number | string | boolean> = {},
+  symbol?: Partial<ScriptSymbolInfo>,
+  options?: ExecutePineOptions & { language?: ScriptLanguage },
+): Promise<ScriptRunResponse> {
+  const language = detectScriptLanguage(code, options?.language);
+  if (language === 'pine') {
+    return executePineScript(code, candles, paramOverrides, symbol, options);
+  }
+  return executeScript(code, candles, paramOverrides, symbol);
 }

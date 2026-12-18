@@ -1115,6 +1115,7 @@ export const AlertEditorModal: React.FC = () => {
             bars ?? [],
             instrument,
             scripts,
+            tf,
           );
           info = out
             ? { lines: out.lines, signals: Object.keys(out.signals) }

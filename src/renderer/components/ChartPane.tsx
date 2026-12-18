@@ -1673,6 +1673,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
         resolvedTheme: resolvedThemeRef.current,
         colorScheme: settingsRef.current.colorScheme,
         timeframe: slotRef.current.timeframe,
+        instrument: slotRef.current.instrument,
         fundamentalsEntry: fundamentalsEntryRef.current,
         unitMode: slotRef.current.instrument.market === 'US' ? 'intl' : 'cn',
         minCandleShare: splitViewRef.current ? SPLIT_MIN_CANDLE_SHARE : undefined,
@@ -2338,6 +2339,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
         resolvedTheme,
         colorScheme: settings.colorScheme,
         timeframe: slot.timeframe,
+        instrument: slot.instrument,
         fundamentalsEntry,
         unitMode: fundamentalUnitMode,
         minCandleShare: splitView ? SPLIT_MIN_CANDLE_SHARE : undefined,
@@ -2368,6 +2370,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
   }, [
     activeIndicators,
     slot.timeframe,
+    slot.instrument,
     splitView,
     scripts,
     scriptRevision,

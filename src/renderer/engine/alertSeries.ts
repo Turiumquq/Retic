@@ -7,6 +7,7 @@ import type {
   CustomScript,
   Instrument,
   PriceAlert,
+  Timeframe,
 } from '../../shared/types.js';
 import {
   conditionIndicators,
@@ -15,7 +16,7 @@ import {
   type BarFrame,
 } from '../../shared/alertEngine.js';
 import { BUILTIN_INDICATORS } from './builtins.js';
-import { executeScript } from './scriptEngine.js';
+import { detectScriptLanguage, executeScriptAsync, scriptSignals } from './scriptEngine.js';
 
 /** One output line of an indicator. */
 export interface IndicatorLineInfo {
@@ -121,35 +122,37 @@ async function computeBuiltin(ref: AlertIndicatorRef, candles: Candle[]): Promis
   return { lines: builtinLines(ref.name, calcParams), values, signals: {} };
 }
 
-function signalName(text: string, index: number): string {
-  return text.trim() || `信号 ${index + 1}`;
-}
-
-function computeScript(
+async function computeScript(
   script: CustomScript,
   inputs: Record<string, number | string | boolean> | undefined,
   candles: Candle[],
   instrument: Instrument,
-): IndicatorOutput | null {
-  const res = executeScript(script.code, candles, inputs ?? {}, {
-    ticker: instrument.symbol,
-    market: instrument.market,
-    exchange: instrument.exchange ?? '',
-  });
+  timeframe: Timeframe | undefined,
+  lastBarClosed: boolean,
+): Promise<IndicatorOutput | null> {
+  const res = await executeScriptAsync(
+    script.code,
+    candles,
+    inputs ?? {},
+    {
+      ticker: instrument.symbol,
+      market: instrument.market,
+      exchange: instrument.exchange ?? '',
+      instrument,
+      // Pine's timeframe.* and barstate.isconfirmed on the newest bar depend on it.
+      timeframe,
+    },
+    { language: script.language, lastBarClosed },
+  );
   if (!res.ok) return null;
   const lines: IndicatorLineInfo[] = [];
   const values: Record<string, Array<number | null>> = {};
   for (const p of res.result.plots) {
-    if (values[p.key]) continue;
+    if (p.displayNone || values[p.key]) continue;
     lines.push({ key: p.key, title: p.title || p.key, bar: p.kind === 'histogram' });
     values[p.key] = p.values;
   }
-  const signals: Record<string, boolean[]> = {};
-  res.result.markers.forEach((m, i) => {
-    const name = signalName(m.text, i);
-    if (!signals[name]) signals[name] = m.condition;
-  });
-  for (const a of res.result.alerts ?? []) if (!signals[a.title]) signals[a.title] = a.condition;
+  const signals = scriptSignals(res.result, detectScriptLanguage(script.code, script.language));
   return { lines, values, signals };
 }
 
@@ -158,10 +161,15 @@ export async function computeIndicator(
   candles: Candle[],
   instrument: Instrument,
   scripts: CustomScript[],
+  timeframe?: Timeframe,
+  /** Every candle is closed: alerts that confirm on bar close pass only closed bars. */
+  lastBarClosed = false,
 ): Promise<IndicatorOutput | null> {
   if (ref.source === 'builtin') return computeBuiltin(ref, candles);
   const script = scripts.find((s) => s.id === ref.name);
-  return script ? computeScript(script, ref.inputs, candles, instrument) : null;
+  return script
+    ? await computeScript(script, ref.inputs, candles, instrument, timeframe, lastBarClosed)
+    : null;
 }
 
 /** Outputs of every indicator a condition reads, keyed by `indicatorRefKey`. */
@@ -194,8 +202,9 @@ export async function buildConditionFrame(
   };
   const outputs: IndicatorOutputs = new Map();
   if (cond.kind === 'indicator') {
+    const closedOnly = cond.confirm !== 'live';
     for (const ref of conditionIndicators(cond)) {
-      const output = await computeIndicator(ref, candles, instrument, scripts);
+      const output = await computeIndicator(ref, candles, instrument, scripts, cond.timeframe, closedOnly);
       if (!output) return null;
       outputs.set(indicatorRefKey(ref), output);
     }
@@ -210,7 +219,14 @@ export async function buildConditionFrame(
   }
   if (cond.kind === 'signal') {
     const ref: AlertIndicatorRef = { source: 'script', name: cond.scriptId, inputs: cond.inputs };
-    const output = await computeIndicator(ref, candles, instrument, scripts);
+    const output = await computeIndicator(
+      ref,
+      candles,
+      instrument,
+      scripts,
+      cond.timeframe,
+      cond.confirm !== 'live',
+    );
     const signal = output?.signals[cond.signal];
     if (!output || !signal) return null;
     frame.signal = signal;

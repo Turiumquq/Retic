@@ -4930,6 +4930,26 @@ html[data-theme='light'] {
   font-size: var(--ui-font-size);
 }
 
+.ind-param-text {
+  width: 156px;
+}
+
+.ind-param-group-title {
+  margin-top: 10px;
+  margin-bottom: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--ui-font-size);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ind-param-group-title:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
 .ind-section-sep {
   height: 1px;
   background: var(--border-subtle);

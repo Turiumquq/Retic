@@ -11,7 +11,13 @@ import {
   X,
 } from 'lucide-react';
 import type { Candle, CustomScript } from '../../shared/types.js';
-import { executeScript } from '../engine/scriptEngine.js';
+import {
+  detectScriptLanguage,
+  executeScript,
+  extractPineMeta,
+  probeScript,
+} from '../engine/scriptEngine.js';
+import { pineLanguage } from '../engine/pine/highlighter.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore.js';
 import { SelectBox } from './SelectBox.js';
@@ -150,19 +156,54 @@ export const ScriptEditorDrawer: React.FC = () => {
     };
   }, []);
 
-  const compilePreview = useMemo(
-    () => executeScript(draftCode, SAMPLE_CANDLES),
+  const detectedLanguage = useMemo(
+    () => detectScriptLanguage(draftCode),
     [draftCode],
   );
 
+  const editorExtensions = useMemo(
+    () => [detectedLanguage === 'pine' ? pineLanguage : javascript()],
+    [detectedLanguage],
+  );
+
+  const compilePreview = useMemo(() => {
+    if (detectedLanguage === 'pine') {
+      return probeScript(draftCode, 'pine');
+    }
+    const res = executeScript(draftCode, SAMPLE_CANDLES);
+    return res.ok
+      ? { ok: true as const, language: 'js' as const, inputs: res.inputs }
+      : { ok: false as const, language: 'js' as const, inputs: [], error: res.error, line: res.line };
+  }, [draftCode, detectedLanguage]);
+
   if (!editorOpen) return null;
+
+  const handleCodeChange = (val: string) => {
+    setDraftCode(val);
+    setDirty(true);
+    if (detectScriptLanguage(val) === 'pine') {
+      const meta = extractPineMeta(val);
+      if (meta.title && (/^自定义指标\s*\d*$/.test(draftName.trim()) || !draftName.trim())) {
+        setDraftName(meta.title);
+      }
+      if (typeof meta.overlay === 'boolean') {
+        const nextPane = meta.overlay ? 'overlay' : 'sub';
+        if (nextPane !== draftPaneType) {
+          setDraftPaneType(nextPane);
+        }
+      }
+    }
+  };
 
   const handleSave = () => {
     if (!activeScript) return;
+    const lang = detectScriptLanguage(draftCode);
+    const pineMeta = lang === 'pine' ? extractPineMeta(draftCode) : null;
     const updated: CustomScript = {
       ...activeScript,
-      name: draftName.trim() || '未命名指标',
+      name: draftName.trim() || pineMeta?.title || '未命名指标',
       paneType: draftPaneType,
+      language: lang,
       code: draftCode,
       updatedAt: Date.now(),
     };
@@ -371,11 +412,8 @@ export const ScriptEditorDrawer: React.FC = () => {
                   ? [oneDark, neutralDarkOverride]
                   : [defaultLightThemeOption, neutralLightOverride]
               }
-              extensions={[javascript()]}
-              onChange={(val) => {
-                setDraftCode(val);
-                setDirty(true);
-              }}
+              extensions={editorExtensions}
+              onChange={handleCodeChange}
               style={{ height: '100%', fontSize: 'var(--ui-font-size)' }}
             />
           ) : (
@@ -385,20 +423,18 @@ export const ScriptEditorDrawer: React.FC = () => {
       </div>
 
       <div className="editor-statusbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {compilePreview.ok ? (
-            <>
-              <span style={{ color: 'var(--success)' }}>
-                校验通过
-              </span>
-            </>
+            <span style={{ color: 'var(--success)' }}>
+              {detectedLanguage === 'pine'
+                ? `Pine v${compilePreview.pineVersion ?? 5} · 校验通过`
+                : 'JS · 校验通过'}
+            </span>
           ) : (
-            <>
-              <span style={{ color: 'var(--danger-text)' }}>
-                {compilePreview.line ? `第 ${compilePreview.line} 行：` : ''}
-                {compilePreview.error}
-              </span>
-            </>
+            <span style={{ color: 'var(--danger-text)' }}>
+              {compilePreview.line ? `第 ${compilePreview.line} 行：` : ''}
+              {compilePreview.error}
+            </span>
           )}
         </div>
         <div style={{ color: 'var(--text-muted)' }}>

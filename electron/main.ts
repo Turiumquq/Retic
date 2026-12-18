@@ -6,6 +6,7 @@ import {
   ipcMain,
   Menu,
   nativeTheme,
+  net as electronNet,
   Notification,
   powerMonitor,
   screen,
@@ -25,6 +26,7 @@ import type {
   KlineRequestParams,
   MarketCategory,
   PersistedState,
+  SecurityKlineRequest,
   SystemFontInfo,
   ThemeMode,
   Timeframe,
@@ -991,6 +993,12 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('market:klines', async (_event, params: KlineRequestParams) => {
     return await dataManager.getKlines(params);
+  });
+
+  ipcMain.handle('market:security-klines', async (_event, params: SecurityKlineRequest) => {
+    return await dataManager.getSecurityKlines(params, (url, init) =>
+      electronNet.fetch(url, init),
+    );
   });
 
   ipcMain.handle('market:quotes', async (_event, instruments: Instrument[]) => {

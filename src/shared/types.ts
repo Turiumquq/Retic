@@ -159,12 +159,22 @@ export interface IndicatorInstance {
   scriptId?: string;
 }
 
+export type ScriptLanguage = 'js' | 'pine';
+
 export interface CustomScript {
   id: string;
   name: string;
   paneType: 'overlay' | 'sub';
+  language?: ScriptLanguage;
   code: string;
   updatedAt: number;
+}
+
+export interface SecurityKlineRequest {
+  symbol: string;
+  timeframe: Timeframe;
+  limit?: number;
+  currentInstrument?: Pick<Instrument, 'id' | 'symbol' | 'market' | 'source' | 'secid' | 'exchange'>;
 }
 
 export interface SavedDrawing {
@@ -719,6 +729,7 @@ export interface TradingAPI {
   saveChartScreenshot: (dataUrl: string, defaultFileName: string) => Promise<boolean>;
   searchSymbols: (query: string, market?: MarketCategory | 'ALL') => Promise<Instrument[]>;
   getKlines: (params: KlineRequestParams) => Promise<Candle[]>;
+  getSecurityKlines?: (params: SecurityKlineRequest) => Promise<Candle[]>;
   getQuotes: (instruments: Instrument[]) => Promise<Record<string, Quote>>;
   subscribeKline: (
     subId: string,

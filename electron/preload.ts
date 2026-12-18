@@ -8,6 +8,7 @@ import type {
   OrderBookUpdate,
   PersistedState,
   Quote,
+  SecurityKlineRequest,
   Timeframe,
   DragGrabOffset,
   TabDropAnswer,
@@ -103,6 +104,8 @@ const api: TradingAPI = {
   searchSymbols: (query: string, market?: MarketCategory | 'ALL') =>
     ipcRenderer.invoke('market:search', query, market),
   getKlines: (params: KlineRequestParams) => ipcRenderer.invoke('market:klines', params),
+  getSecurityKlines: (params: SecurityKlineRequest) =>
+    ipcRenderer.invoke('market:security-klines', params),
   getQuotes: (instruments: Instrument[]) => ipcRenderer.invoke('market:quotes', instruments),
   subscribeKline: (
     subId: string,

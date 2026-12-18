@@ -13,6 +13,7 @@ import type {
   OrderBookUpdate,
   Quote,
   QuoteSource,
+  SecurityKlineRequest,
   Timeframe,
   TradeTick,
 } from '../../src/shared/types.js';
@@ -106,6 +107,7 @@ import { Mt5GatewayProcessManager, type Mt5GatewayProcessOptions } from './mt5Ga
 import { rankSearchResults } from './searchRank.js';
 import { isCryptoContract } from '../../src/shared/cryptoContract.js';
 import { isBinanceFuturesReachable } from './binance.js';
+import { resolveSecurityKlines, type SecurityFetchFn } from './securityData.js';
 
 interface CacheEntry {
   expiresAt: number;
@@ -3139,6 +3141,15 @@ export class MarketDataManager {
     this.futu.dispose();
     this.mt5.dispose();
     this.mt5Process.stop();
+  }
+
+  async getSecurityKlines(req: SecurityKlineRequest, fetchFn?: SecurityFetchFn): Promise<Candle[]> {
+    return await resolveSecurityKlines(req, {
+      getKlines: (params) => this.getKlines(params),
+      searchSymbols: (query, market) => this.searchSymbols(query, market),
+      getGateRestUrl: () => this.settings.gateRestUrl || 'https://api.gateio.ws',
+      fetchFn,
+    });
   }
 
   async testConnectivity(): Promise<DataSourceHealth[]> {

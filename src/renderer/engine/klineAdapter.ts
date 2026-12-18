@@ -97,12 +97,29 @@ import {
   type FundamentalSeriesResult,
 } from './fundamentalIndicators.js';
 import {
+  detectScriptLanguage,
   executeScript,
+  executeScriptAsync,
   type CompiledPlotResult,
-  type MarkerShape,
   type ScriptRunResponse,
   type ScriptSymbolInfo,
 } from './scriptEngine.js';
+import { disposePineSession, pineNeedsFullRecalc } from './pine/adapter.js';
+import { createCalcQueue } from './pine/calcQueue.js';
+import {
+  drawBarColors,
+  drawBgColors,
+  drawPineBoxes,
+  drawPineLabels,
+  drawPineLinefills,
+  drawPineLines,
+  drawPinePolylines,
+  drawPineTables,
+  drawPlotCandles,
+  drawRichMarkerShape,
+  resolveColorWithAlpha,
+  trimCompiledPlotResult,
+} from './pine/renderer.js';
 import { computeDefaultPositionPoints, constrainPositionPoints } from './overlays/overlayMath.js';
 
 interface CustomRuntimeEntry {
@@ -111,12 +128,26 @@ interface CustomRuntimeEntry {
   lineStyles?: IndicatorLineStyleConfig[];
   paneType: 'overlay' | 'sub';
   version: number;
+  calcSeq: number;
+  timeframe?: Timeframe;
+  instrument?: Instrument;
   lastResponse?: ScriptRunResponse;
   compiled?: CompiledPlotResult;
   getSymbol?: () => Partial<ScriptSymbolInfo> | undefined;
 }
 
 const customRuntimeMap = new Map<string, CustomRuntimeEntry>();
+
+type CustomRows = Array<Record<string, number | null>>;
+
+/** Pine runs per chart indicator; scripts that must rerun in full recompute a tick at most once a second or so. */
+const pineCalcQueue = createCalcQueue<CustomRows>({ minGapMs: 1000, maxGapMs: 5000 });
+
+function dropCustomRuntime(runtimeKey: string): void {
+  customRuntimeMap.delete(runtimeKey);
+  pineCalcQueue.drop(runtimeKey);
+  disposePineSession(runtimeKey);
+}
 
 const FUNDAMENTAL_SUB_INDICATOR_NAME = 'ANTITRADE_FUNDAMENTAL_SUB';
 
@@ -1237,63 +1268,6 @@ export function applyTimeRangePreset(chart: Chart, months: number): boolean {
   return covered;
 }
 
-function drawMarkerShape(
-  ctx: CanvasRenderingContext2D,
-  shape: MarkerShape,
-  x: number,
-  y: number,
-  color: string,
-  text: string,
-  position: 'aboveBar' | 'belowBar',
-  fontSize = 11,
-): void {
-  ctx.fillStyle = color;
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.5;
-
-  const r = 5;
-  switch (shape) {
-    case 'none':
-      break;
-    case 'circle': {
-      ctx.beginPath();
-      ctx.arc(x, y, 4, 0, Math.PI * 2);
-      ctx.fill();
-      break;
-    }
-    case 'triangleUp':
-    case 'arrowUp': {
-      ctx.beginPath();
-      ctx.moveTo(x, y - r);
-      ctx.lineTo(x - r, y + r);
-      ctx.lineTo(x + r, y + r);
-      ctx.closePath();
-      ctx.fill();
-      break;
-    }
-    case 'triangleDown':
-    case 'arrowDown': {
-      ctx.beginPath();
-      ctx.moveTo(x, y + r);
-      ctx.lineTo(x - r, y - r);
-      ctx.lineTo(x + r, y - r);
-      ctx.closePath();
-      ctx.fill();
-      break;
-    }
-  }
-
-  if (text) {
-    ctx.font = `600 ${fontSize}px ${APP_FONT_STACK.num}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = position === 'aboveBar' ? 'bottom' : 'top';
-    const textY =
-      shape === 'none' ? y : position === 'aboveBar' ? y - 7 : y + 7;
-    ctx.fillStyle = color;
-    ctx.fillText(text, x, textY);
-  }
-}
-
 const MARKER_LABEL_GAP_PX = 4;
 
 /**
@@ -1509,7 +1483,7 @@ export function cleanupChartCustomRuntimes(chart: Chart): void {
   const prefix = `${chart.id}::`;
   for (const key of customRuntimeMap.keys()) {
     if (key.startsWith(prefix)) {
-      customRuntimeMap.delete(key);
+      dropCustomRuntime(key);
     }
   }
   for (const key of chartBuiltinCalcWrapperMap.keys()) {
@@ -2120,96 +2094,142 @@ function ensureCustomIndicatorRegistered(): string {
     figures: [],
     shouldUpdate: () => ({ calc: true, draw: true }),
     calc: (dataList: KLineData[], indicator: Indicator<Record<string, number | null>>) => {
-      const runtimeKey = extractRuntimeKey(indicator.extendData);
-      const entry = runtimeKey ? customRuntimeMap.get(runtimeKey) : undefined;
-      if (!entry) return dataList.map(() => ({}));
+      const compute = (): CustomRows | Promise<CustomRows> => {
+        const runtimeKey = extractRuntimeKey(indicator.extendData);
+        const entry = runtimeKey ? customRuntimeMap.get(runtimeKey) : undefined;
+        if (!entry) return dataList.map(() => ({}));
 
-      indicator.shortName = entry.script.name;
-      indicator.series = entry.paneType === 'overlay' ? 'price' : 'normal';
+        indicator.shortName = entry.script.name;
+        indicator.series = entry.paneType === 'overlay' ? 'price' : 'normal';
 
-      const sepIdx = runtimeKey ? runtimeKey.indexOf('::') : -1;
-      const chartId = sepIdx > 0 ? runtimeKey!.slice(0, sepIdx) : '';
-      const validWarmup = chartId
-        ? filterValidWarmupBars(chartIndicatorWarmupMap.get(chartId), dataList)
-        : [];
-      const warmupOffset = validWarmup.length;
+        const sepIdx = runtimeKey ? runtimeKey.indexOf('::') : -1;
+        const chartId = sepIdx > 0 ? runtimeKey!.slice(0, sepIdx) : '';
+        const validWarmup = chartId
+          ? filterValidWarmupBars(chartIndicatorWarmupMap.get(chartId), dataList)
+          : [];
+        const warmupOffset = validWarmup.length;
 
-      const toCandle = (d: KLineData): Candle => ({
-        timestamp: d.timestamp,
-        open: d.open,
-        high: d.high,
-        low: d.low,
-        close: d.close,
-        volume: d.volume ?? 0,
-        turnover: d.turnover ?? 0,
-      });
-      const candles: Candle[] =
-        warmupOffset > 0
-          ? validWarmup.map(toCandle).concat(dataList.map(toCandle))
-          : dataList.map(toCandle);
-
-      const res = executeScript(entry.script.code, candles, entry.params, entry.getSymbol?.());
-      entry.lastResponse = res;
-
-      if (!res.ok) {
-        entry.compiled = undefined;
-        indicator.figures = [];
-        return dataList.map(() => ({}));
-      }
-
-      const trimmedResult: CompiledPlotResult =
-        warmupOffset > 0
-          ? {
-              ...res.result,
-              plots: res.result.plots.map((p) => ({
-                ...p,
-                values: p.values.slice(warmupOffset),
-              })),
-              areas: res.result.areas.map((a) => ({
-                ...a,
-                a: a.a.slice(warmupOffset),
-                b: a.b.slice(warmupOffset),
-              })),
-              markers: res.result.markers.map((m) => ({
-                ...m,
-                condition: m.condition.slice(warmupOffset),
-                texts: m.texts ? m.texts.slice(warmupOffset) : undefined,
-              })),
-            }
-          : res.result;
-
-      entry.compiled = trimmedResult;
-
-      let calcLineIdx = 0;
-      const figures: Array<IndicatorFigure<Record<string, number | null>>> =
-        trimmedResult.plots.map((plotSpec) => {
-          const overrideStyle =
-            plotSpec.kind === 'line' ? entry.lineStyles?.[calcLineIdx++] : undefined;
-          return {
-            key: plotSpec.key,
-            title: `${plotSpec.title}: `,
-            type: plotSpec.kind === 'histogram' ? 'bar' : 'line',
-            baseValue: plotSpec.kind === 'histogram' ? plotSpec.baseValue : undefined,
-            styles: () => ({
-              color: overrideStyle?.color || plotSpec.color,
-              size:
-                plotSpec.kind === 'line'
-                  ? (overrideStyle?.size ?? plotSpec.lineWidth)
-                  : 1,
-            }),
-          };
+        const toCandle = (d: KLineData): Candle => ({
+          timestamp: d.timestamp,
+          open: d.open,
+          high: d.high,
+          low: d.low,
+          close: d.close,
+          volume: d.volume ?? 0,
+          turnover: d.turnover ?? 0,
         });
-      indicator.figures = figures;
+        const candles: Candle[] =
+          warmupOffset > 0
+            ? validWarmup.map(toCandle).concat(dataList.map(toCandle))
+            : dataList.map(toCandle);
 
-      const out: Array<Record<string, number | null>> = new Array(dataList.length);
-      for (let i = 0; i < dataList.length; i++) {
-        const row: Record<string, number | null> = {};
-        for (const p of trimmedResult.plots) {
-          row[p.key] = p.values[i] ?? null;
+        const mySeq = ++entry.calcSeq;
+        const symbolInfo: Partial<ScriptSymbolInfo> | undefined = {
+          ...(entry.getSymbol?.() ?? {}),
+          timeframe: entry.timeframe,
+          instrument: entry.instrument,
+        };
+
+        const applyResponse = (res: ScriptRunResponse): Array<Record<string, number | null>> => {
+          if (entry.calcSeq !== mySeq) {
+            return dataList.map(() => ({}));
+          }
+          entry.lastResponse = res;
+
+          if (!res.ok) {
+            entry.compiled = undefined;
+            indicator.figures = [];
+            return dataList.map(() => ({}));
+          }
+
+          const trimmedResult = trimCompiledPlotResult(res.result, warmupOffset);
+          entry.compiled = trimmedResult;
+          indicator.shouldFormatBigNumber = trimmedResult.indicatorMeta?.format === 'volume';
+
+          let calcLineIdx = 0;
+          const figures: Array<IndicatorFigure<Record<string, number | null>>> = [];
+          for (const plotSpec of trimmedResult.plots) {
+            if (plotSpec.displayNone) continue;
+            const overrideStyle =
+              plotSpec.kind === 'line' ? entry.lineStyles?.[calcLineIdx++] : undefined;
+            figures.push({
+              key: plotSpec.key,
+              title: `${plotSpec.title}: `,
+              type: plotSpec.kind === 'histogram' ? 'bar' : 'line',
+              baseValue: plotSpec.kind === 'histogram' ? plotSpec.baseValue : undefined,
+              styles: () => ({
+                color: overrideStyle?.color || plotSpec.color,
+                size:
+                  plotSpec.kind === 'line'
+                    ? (overrideStyle?.size ?? plotSpec.lineWidth)
+                    : 1,
+              }),
+            });
+          }
+          // Register internal high/low figures for plotcandle so klinecharts auto-scales sub-pane Y-axis,
+          // plus a close legend figure (hidden from Y-axis label clutter).
+          for (const cs of trimmedResult.candles ?? []) {
+            figures.push(
+              { key: `__scale_${cs.key}_h`, title: '', type: 'line', styles: () => ({ color: 'transparent', size: 0 }) },
+              { key: `__scale_${cs.key}_l`, title: '', type: 'line', styles: () => ({ color: 'transparent', size: 0 }) },
+            );
+          }
+          indicator.figures = figures;
+
+          // Pre-detect plotcandle series that have non-zero bars so leading all-zero placeholder bars
+          // (e.g. nz(oi, 0) before history starts) don't drag the Y-axis down to 0 and squash the candles.
+          const candleHasNonZero = (trimmedResult.candles ?? []).map((cs) =>
+            cs.close.some((v) => v !== null && v !== 0),
+          );
+
+          const out: Array<Record<string, number | null>> = new Array(dataList.length);
+          for (let i = 0; i < dataList.length; i++) {
+            const row: Record<string, number | null> = {};
+            for (const p of trimmedResult.plots) {
+              if (!p.displayNone) {
+                row[p.key] = p.values[i] ?? null;
+              }
+            }
+            const candlesList = trimmedResult.candles ?? [];
+            for (let ci = 0; ci < candlesList.length; ci++) {
+              const cs = candlesList[ci];
+              const o = cs.open[i];
+              const h = cs.high[i];
+              const l = cs.low[i];
+              const c = cs.close[i];
+              const isFlatZero = candleHasNonZero[ci] && o === 0 && h === 0 && l === 0 && c === 0;
+              row[`__scale_${cs.key}_h`] = isFlatZero ? null : (h ?? null);
+              row[`__scale_${cs.key}_l`] = isFlatZero ? null : (l ?? null);
+            }
+            out[i] = row;
+          }
+          return out;
+        };
+
+        const lang = detectScriptLanguage(entry.script.code, entry.script.language);
+        if (lang === 'pine') {
+          return executeScriptAsync(entry.script.code, candles, entry.params, symbolInfo, {
+            language: 'pine',
+            sessionKey: runtimeKey ?? undefined,
+          }).then(applyResponse);
         }
-        out[i] = row;
+
+        const res = executeScript(entry.script.code, candles, entry.params, symbolInfo);
+        return applyResponse(res);
+      };
+      const key = extractRuntimeKey(indicator.extendData);
+      const current = key ? customRuntimeMap.get(key) : undefined;
+      if (key && current && detectScriptLanguage(current.script.code, current.script.language) === 'pine') {
+        return pineCalcQueue.schedule(key, {
+          run: compute,
+          throttleKey: () => {
+            const latest = customRuntimeMap.get(key);
+            if (!latest || !pineNeedsFullRecalc(latest.script.code)) return null;
+            return `${latest.script.code}\0${JSON.stringify(latest.params)}\0${dataList[0]?.timestamp}\0${dataList.length}`;
+          },
+        });
       }
-      return out;
+      return compute();
     },
     draw: ({ ctx, chart, indicator, bounding: paneBounding, xAxis, yAxis }) => {
       if (!indicator.visible) return true;
@@ -2231,19 +2251,26 @@ function ensureCustomIndicatorRegistered(): string {
       const barWidth = Math.max(1.5, Math.floor(barSpace.bar * 0.72));
 
       ctx.save();
+      // The canvas can arrive with a dash left by an earlier figure (the dotted price line).
+      ctx.setLineDash([]);
       ctx.beginPath();
       ctx.rect(bounding.left, bounding.top, bounding.width, bounding.height);
       ctx.clip();
 
-      // 1. plotArea fills between seriesA and seriesB
+      // 0. bgcolor strips
+      drawBgColors(ctx, compiled.bgColors, from, to, bounding, xAxis, barSpace.bar);
+
+      // 1. plotArea / fill() between seriesA and seriesB (supports per-bar dynamic color)
       for (const area of compiled.areas) {
         let segPointsA: Array<{ x: number; y: number }> = [];
         let segPointsB: Array<{ x: number; y: number }> = [];
+        let segColor: string | null = null;
 
         const flushSegment = () => {
           if (segPointsA.length < 2) {
             segPointsA = [];
             segPointsB = [];
+            segColor = null;
             return;
           }
           ctx.beginPath();
@@ -2255,22 +2282,37 @@ function ensureCustomIndicatorRegistered(): string {
             ctx.lineTo(segPointsB[k].x, segPointsB[k].y);
           }
           ctx.closePath();
-          ctx.fillStyle = hexToRgba(area.color, area.opacity);
+          ctx.fillStyle = resolveColorWithAlpha(segColor ?? area.color, area.colors ? 1 : area.opacity);
           ctx.fill();
           segPointsA = [];
           segPointsB = [];
+          segColor = null;
         };
 
         for (let i = from; i <= to; i++) {
           const va = area.a[i];
           const vb = area.b[i];
-          if (va === null || vb === null || !Number.isFinite(va) || !Number.isFinite(vb)) {
+          const barColor = area.colors ? area.colors[i] : area.color;
+          if (
+            va === null ||
+            vb === null ||
+            !Number.isFinite(va) ||
+            !Number.isFinite(vb) ||
+            !barColor
+          ) {
             flushSegment();
             continue;
           }
           const x = xAxis.convertToPixel(i);
           const ya = yAxis.convertToPixel(va);
           const yb = yAxis.convertToPixel(vb);
+          if (segColor !== null && segColor !== barColor && segPointsA.length > 0) {
+            // Overlap junction bar cleanly before flushing
+            segPointsA.push({ x, y: ya });
+            segPointsB.push({ x, y: yb });
+            flushSegment();
+          }
+          segColor = barColor;
           segPointsA.push({ x, y: ya });
           segPointsB.push({ x, y: yb });
         }
@@ -2283,7 +2325,7 @@ function ensureCustomIndicatorRegistered(): string {
         if (y < bounding.top - 2 || y > bounding.top + bounding.height + 2) continue;
         ctx.save();
         ctx.beginPath();
-        ctx.strokeStyle = hl.color;
+        ctx.strokeStyle = resolveColorWithAlpha(hl.color);
         ctx.lineWidth = 1;
         if (hl.style === 'dashed') ctx.setLineDash([4, 4]);
         ctx.moveTo(bounding.left, y);
@@ -2292,7 +2334,7 @@ function ensureCustomIndicatorRegistered(): string {
 
         if (hl.label) {
           ctx.font = `10px ${APP_FONT_STACK.num}`;
-          ctx.fillStyle = hl.color;
+          ctx.fillStyle = resolveColorWithAlpha(hl.color);
           ctx.textAlign = 'right';
           ctx.textBaseline = 'bottom';
           ctx.fillText(hl.label, bounding.left + bounding.width - 6, y - 2);
@@ -2300,61 +2342,142 @@ function ensureCustomIndicatorRegistered(): string {
         ctx.restore();
       }
 
-      // 3. histograms
+      // 2.5. Pine boxes (box.new)
+      drawPineBoxes(ctx, compiled.boxes, dataList, bounding, xAxis, yAxis, barSpace.bar);
+
+      // 2.8. Pine plotcandle / plotbar
+      drawPlotCandles(ctx, compiled.candles, from, to, xAxis, yAxis, barWidth);
+
+      // 3. histograms & columns
       for (const p of compiled.plots) {
-        if (p.kind !== 'histogram') continue;
+        if (p.kind !== 'histogram' || p.displayNone) continue;
         const baseY = yAxis.convertToPixel(p.baseValue);
+        const isThinHist = p.plotStyle === 'histogram';
+        const colW = isThinHist ? Math.max(1.5, Math.min(3, barWidth * 0.3)) : barWidth;
         for (let i = from; i <= to; i++) {
           const v = p.values[i];
           if (v === null || !Number.isFinite(v)) continue;
           const x = xAxis.convertToPixel(i);
           const y = yAxis.convertToPixel(v);
-          ctx.fillStyle = v >= p.baseValue ? p.upColor : p.downColor;
+          const perBarColor = p.colors?.[i];
+          ctx.fillStyle = resolveColorWithAlpha(
+            perBarColor ?? (v >= p.baseValue ? p.upColor : p.downColor),
+          );
           const topY = Math.min(y, baseY);
           const h = Math.max(1, Math.abs(baseY - y));
-          ctx.fillRect(x - barWidth / 2, topY, barWidth, h);
+          ctx.fillRect(x - colW / 2, topY, colW, h);
         }
       }
 
-      // 4. lines
+      // 4. lines (supports per-bar dynamic color + Pine plot styles)
       let drawLineIdx = 0;
       for (const p of compiled.plots) {
-        if (p.kind !== 'line') continue;
+        if (p.kind !== 'line' || p.displayNone) continue;
         const overrideStyle = entry.lineStyles?.[drawLineIdx++];
+        const defaultColor = overrideStyle?.color || p.color;
+        const lineWidth = overrideStyle?.size ?? p.lineWidth;
+        const strokeStyle = overrideStyle?.style ?? p.style;
+        const plotStyle = p.plotStyle ?? 'line';
+
         ctx.save();
-        ctx.strokeStyle = overrideStyle?.color || p.color;
-        ctx.lineWidth = overrideStyle?.size ?? p.lineWidth;
-        if ((overrideStyle?.style ?? p.style) === 'dashed') ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        let started = false;
-        for (let i = from; i <= to; i++) {
-          const v = p.values[i];
-          if (v === null || !Number.isFinite(v)) {
-            started = false;
-            continue;
+        ctx.lineWidth = lineWidth;
+        if (strokeStyle === 'dashed') ctx.setLineDash([5, 4]);
+
+        if (plotStyle === 'circles' || plotStyle === 'cross') {
+          const r = Math.max(2, lineWidth * 1.4);
+          for (let i = from; i <= to; i++) {
+            const v = p.values[i];
+            if (v === null || !Number.isFinite(v)) continue;
+            const c = resolveColorWithAlpha((overrideStyle?.color ? undefined : p.colors?.[i]) ?? defaultColor);
+            const x = xAxis.convertToPixel(i);
+            const y = yAxis.convertToPixel(v);
+            if (plotStyle === 'circles') {
+              ctx.fillStyle = c;
+              ctx.beginPath();
+              ctx.arc(x, y, r, 0, Math.PI * 2);
+              ctx.fill();
+            } else {
+              ctx.strokeStyle = c;
+              ctx.beginPath();
+              ctx.moveTo(x - r, y);
+              ctx.lineTo(x + r, y);
+              ctx.moveTo(x, y - r);
+              ctx.lineTo(x, y + r);
+              ctx.stroke();
+            }
           }
-          const x = xAxis.convertToPixel(i);
-          const y = yAxis.convertToPixel(v);
-          if (!started) {
-            ctx.moveTo(x, y);
-            started = true;
-          } else {
-            ctx.lineTo(x, y);
+          ctx.restore();
+          continue;
+        }
+
+        const isStep = plotStyle === 'stepline' || plotStyle === 'steplinebr';
+        const hasDynamicColors = !overrideStyle?.color && Boolean(p.colors?.some((c) => c && c !== defaultColor));
+
+        if (!hasDynamicColors) {
+          ctx.strokeStyle = resolveColorWithAlpha(defaultColor);
+          ctx.beginPath();
+          let started = false;
+          let prevY = 0;
+          for (let i = from; i <= to; i++) {
+            const v = p.values[i];
+            if (v === null || !Number.isFinite(v)) {
+              started = false;
+              continue;
+            }
+            const x = xAxis.convertToPixel(i);
+            const y = yAxis.convertToPixel(v);
+            if (!started) {
+              ctx.moveTo(x, y);
+              started = true;
+            } else {
+              if (isStep) ctx.lineTo(x, prevY);
+              ctx.lineTo(x, y);
+            }
+            prevY = y;
+          }
+          ctx.stroke();
+        } else {
+          let prevX = 0;
+          let prevY = 0;
+          let hasPrev = false;
+          for (let i = from; i <= to; i++) {
+            const v = p.values[i];
+            if (v === null || !Number.isFinite(v)) {
+              hasPrev = false;
+              continue;
+            }
+            const x = xAxis.convertToPixel(i);
+            const y = yAxis.convertToPixel(v);
+            const segColor = resolveColorWithAlpha(p.colors?.[i] ?? defaultColor);
+            if (hasPrev) {
+              ctx.strokeStyle = segColor;
+              ctx.beginPath();
+              ctx.moveTo(prevX, prevY);
+              if (isStep) ctx.lineTo(x, prevY);
+              ctx.lineTo(x, y);
+              ctx.stroke();
+            }
+            prevX = x;
+            prevY = y;
+            hasPrev = true;
           }
         }
-        ctx.stroke();
         ctx.restore();
       }
 
-      // 5. markers
-      // On the line chart the price is drawn through the close, so overlay markers hang
-      // off the close rather than the bar's high/low.
+      // 4.5. Pine lines (line.new)
+      drawPineLinefills(ctx, compiled.linefills, dataList, bounding, xAxis, yAxis, barSpace.bar);
+      drawPineLines(ctx, compiled.lines, dataList, bounding, xAxis, yAxis, barSpace.bar);
+      drawPinePolylines(ctx, compiled.polylines, dataList, xAxis, yAxis, barSpace.bar);
+
+      // 5. markers (plotMarker / plotLabel / plotshape / plotchar / strategy fills)
       const isLineSeries = chart.getStyles().candle.type === 'area';
       const extremeBoxes = entry.paneType === 'overlay'
         ? getHighLowLabelBoxes(chart, ctx, xAxis, yAxis, isLineSeries)
         : [];
       for (const m of compiled.markers) {
-        const firstLine = compiled.plots.find((p) => p.kind === 'line');
+        if (m.offChart) continue;
+        const firstLine = compiled.plots.find((p) => p.kind === 'line' && !p.displayNone);
         ctx.font = `600 ${m.fontSize ?? 11}px ${APP_FONT_STACK.num}`;
         const widthCache = new Map<string, number>();
         const halfWidthOf = (text: string): number => {
@@ -2365,10 +2488,6 @@ function ensureCustomIndicatorRegistered(): string {
           }
           return w;
         };
-        // Labels closer than their own width (dense 1m data, zoomed-out candles) would
-        // print on top of each other; keep one and skip the ones it covers. The pass
-        // starts at bar 0 in bar-grid units, so which labels survive doesn't change as
-        // the chart is dragged.
         const space = Math.max(0.05, barSpace.bar);
         let lastLabelRight = -Infinity;
         for (let i = 0; i <= to; i++) {
@@ -2382,34 +2501,40 @@ function ensureCustomIndicatorRegistered(): string {
           }
           if (i < from) continue;
           const x = xAxis.convertToPixel(i);
-          let anchorVal: number;
-          if (entry.paneType === 'overlay' && isLineSeries) {
-            // Hang the label off the lowest (or highest) close under its whole width so
-            // the line doesn't run through the text.
-            const reach = Math.ceil(halfWidth / space);
-            const lo = Math.max(0, i - reach);
-            const hi = Math.min(dataList.length - 1, i + reach);
-            anchorVal = dataList[i].close;
-            for (let j = lo; j <= hi; j++) {
-              const c = dataList[j].close;
-              anchorVal = m.position === 'aboveBar' ? Math.max(anchorVal, c) : Math.min(anchorVal, c);
-            }
-          } else if (entry.paneType === 'overlay') {
-            const bar = dataList[i];
-            anchorVal = m.position === 'aboveBar' ? bar.high : bar.low;
+          const loc = m.location ?? m.position;
+          let y: number;
+          if (loc === 'absolute' && m.values && m.values[i] !== null && m.values[i] !== undefined) {
+            y = yAxis.convertToPixel(m.values[i]!);
+          } else if (loc === 'top') {
+            y = bounding.top + 14;
+          } else if (loc === 'bottom') {
+            y = bounding.top + bounding.height - 14;
           } else {
-            const plotVal = firstLine?.values[i];
-            anchorVal =
-              typeof plotVal === 'number' && Number.isFinite(plotVal) ? plotVal : 50;
+            let anchorVal: number;
+            if (entry.paneType === 'overlay' && isLineSeries) {
+              const reach = Math.ceil(halfWidth / space);
+              const lo = Math.max(0, i - reach);
+              const hi = Math.min(dataList.length - 1, i + reach);
+              anchorVal = dataList[i].close;
+              for (let j = lo; j <= hi; j++) {
+                const c = dataList[j].close;
+                anchorVal = m.position === 'aboveBar' ? Math.max(anchorVal, c) : Math.min(anchorVal, c);
+              }
+            } else if (entry.paneType === 'overlay') {
+              const bar = dataList[i];
+              anchorVal = m.position === 'aboveBar' ? bar.high : bar.low;
+            } else {
+              const plotVal = firstLine?.values[i];
+              anchorVal =
+                typeof plotVal === 'number' && Number.isFinite(plotVal) ? plotVal : 50;
+            }
+            const basePx = yAxis.convertToPixel(anchorVal);
+            const offset = m.shape === 'none' ? 5 : 14;
+            y = m.position === 'aboveBar' ? basePx - offset : basePx + offset;
           }
-          const basePx = yAxis.convertToPixel(anchorVal);
-          const offset = m.shape === 'none' ? 5 : 14;
-          const y = m.position === 'aboveBar' ? basePx - offset : basePx + offset;
-          // The high / low price text wins over a label that would sit on top of it.
+
           const textTop = m.position === 'aboveBar' ? y - 7 - (m.fontSize ?? 11) : y + 7;
           const textBottom = textTop + (m.fontSize ?? 11) + 2;
-          // A label cut off by the pane edge (the newest bar, next to the price axis)
-          // reads as a different number; leave it out until there's room.
           if (
             text &&
             (x - halfWidth < bounding.left || x + halfWidth > bounding.left + bounding.width)
@@ -2428,9 +2553,44 @@ function ensureCustomIndicatorRegistered(): string {
           ) {
             continue;
           }
-          drawMarkerShape(ctx, m.shape, x, y, m.color, text, m.position, m.fontSize);
+          const barColor = m.colors?.[i] ?? m.color;
+          const barTextColor = m.textColors?.[i] ?? barColor;
+          drawRichMarkerShape(
+            ctx,
+            m.shape,
+            x,
+            y,
+            barColor,
+            barTextColor,
+            text,
+            m.position,
+            m.fontSize,
+            m.size,
+          );
         }
       }
+
+      // 6. Pine labels (label.new)
+      drawPineLabels(
+        ctx,
+        compiled.labels,
+        dataList,
+        bounding,
+        xAxis,
+        yAxis,
+        barSpace.bar,
+        entry.paneType === 'overlay',
+        isLineSeries,
+        extremeBoxes,
+      );
+
+      // 7. Pine barcolor (overlay only)
+      if (entry.paneType === 'overlay') {
+        drawBarColors(ctx, compiled.barColors, dataList, from, to, xAxis, yAxis, barWidth);
+      }
+
+      // 8. Pine tables (table.new)
+      drawPineTables(ctx, compiled.tables, bounding);
 
       ctx.restore();
       return true;
@@ -3162,6 +3322,7 @@ export function getIndicatorLegendValues(
   let lineIdx = 0;
 
   for (const fig of ind.figures ?? []) {
+    if (fig.key.startsWith('__scale_')) continue;
     const isLine = !fig.type || fig.type === 'line';
     const curLineIdx = isLine ? lineIdx++ : -1;
     const rawVal = row[fig.key];
@@ -3211,6 +3372,27 @@ export function getIndicatorLegendValues(
     }
 
     items.push({ label, value: formatted, color });
+  }
+
+  // Append clean close-value legend entries for custom plotcandle series
+  if (ind.name === CUSTOM_SCRIPT_INDICATOR_NAME) {
+    const runtimeKey = extractRuntimeKey(ind.extendData);
+    const entry = runtimeKey ? customRuntimeMap.get(runtimeKey) : undefined;
+    for (const cs of entry?.compiled?.candles ?? []) {
+      const c = cs.close[dataIndex];
+      const o = cs.open[dataIndex];
+      if (typeof c !== 'number' || !Number.isFinite(c) || (c === 0 && o === 0)) continue;
+      const formatted = ind.shouldFormatBigNumber
+        ? c < 0
+          ? `-${formatVolumeCompact(Math.abs(c))}`
+          : formatVolumeCompact(c)
+        : c.toFixed(2);
+      items.push({
+        label: cs.title,
+        value: formatted,
+        color: cs.colors[dataIndex] ?? undefined,
+      });
+    }
   }
 
   return items;
@@ -3265,6 +3447,7 @@ export function syncIndicatorsOnChart(
     resolvedTheme?: 'dark' | 'light';
     colorScheme?: ColorScheme;
     timeframe?: Timeframe;
+    instrument?: Instrument;
     fundamentalsEntry?: FundamentalFeedState;
     unitMode?: 'cn' | 'intl';
     /** Smallest share of the chart's height the candle pane keeps (split views). */
@@ -3298,7 +3481,7 @@ export function syncIndicatorsOnChart(
     if (!desiredIds.has(ind.id)) {
       chart.removeIndicator({ id: ind.id });
       const rk = makeRuntimeKey(chart.id, ind.id);
-      customRuntimeMap.delete(rk);
+      dropCustomRuntime(rk);
       fundamentalRuntimeMap.delete(rk);
     }
   }
@@ -3307,7 +3490,7 @@ export function syncIndicatorsOnChart(
     if (key.startsWith(chartPrefix)) {
       const id = key.slice(chartPrefix.length);
       if (!desiredIds.has(id)) {
-        customRuntimeMap.delete(key);
+        dropCustomRuntime(key);
       }
     }
   }
@@ -3592,7 +3775,7 @@ export function syncIndicatorsOnChart(
     const runtimeKey = makeRuntimeKey(chart.id, inst.instanceId);
     if (!script) {
       chart.removeIndicator({ id: inst.instanceId });
-      customRuntimeMap.delete(runtimeKey);
+      dropCustomRuntime(runtimeKey);
       continue;
     }
 
@@ -3606,6 +3789,9 @@ export function syncIndicatorsOnChart(
       lineStyles: inst.lineStyles,
       paneType: inst.paneType,
       version: nextVersion,
+      calcSeq: prevEntry?.calcSeq ?? 0,
+      timeframe: options?.timeframe,
+      instrument: options?.instrument,
       compiled: prevEntry?.compiled,
       lastResponse: prevEntry?.lastResponse,
       getSymbol: () => {

@@ -123,7 +123,7 @@ import {
   resolveIndicatorLineStyles,
 } from '../engine/builtins.js';
 import { getFundamentalMeta } from '../engine/fundamentalIndicators.js';
-import { executeScript } from '../engine/scriptEngine.js';
+import { probeScript } from '../engine/scriptEngine.js';
 import {
   addInstrumentToCollection,
   moveFolderOrder,
@@ -1474,7 +1474,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   addCustomIndicator: (slotId, scriptId) => {
     const script = get().scripts.find((s) => s.id === scriptId);
     if (!script) return;
-    const probe = executeScript(script.code, []);
+    const probe = probeScript(script.code, script.language);
     const params: Record<string, number | string | boolean> = {};
     if (probe.ok) {
       for (const inp of probe.inputs) {
@@ -1689,11 +1689,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
       id,
       name: `自定义指标 ${count}`,
       paneType,
+      language: 'pine',
       updatedAt: Date.now(),
       code:
         paneType === 'overlay'
-          ? `// JavaScript\nconst len1 = input('均线周期', 20, { min: 2, max: 500, step: 1 });\nconst maLine = ema(close, len1);\nplot(maLine, { title: 'EMA', color: '#2962ff', lineWidth: 2 });\n`
-          : `// JavaScript\nconst len1 = input('周期', 14, { min: 2, max: 200, step: 1 });\nconst val = rsi(close, len1);\nplot(val, { title: 'RSI', color: '#ab47bc', lineWidth: 1.8 });\nhline(70, { color: '#ef5350', style: 'dashed' });\nhline(30, { color: '#26a69a', style: 'dashed' });\n`,
+          ? `//@version=5\nindicator("自定义指标 ${count}", overlay=true)\nlength = input.int(20, "均线周期", minval=1)\nmaLine = ta.ema(close, length)\nplot(maLine, title="EMA", color=#2962ff, linewidth=2)\n`
+          : `//@version=5\nindicator("自定义指标 ${count}", overlay=false)\nlength = input.int(14, "周期", minval=1)\nval = ta.rsi(close, length)\nplot(val, title="RSI", color=#ab47bc, linewidth=2)\nhline(70, color=#ef5350)\nhline(30, color=#26a69a)\n`,
     };
     set((state) => ({
       scripts: [newScript, ...state.scripts],
