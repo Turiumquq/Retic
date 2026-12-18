@@ -20,13 +20,13 @@ import {
 } from 'klinecharts';
 import {
   COLLAPSED_SUB_PANE_HEIGHT,
-  getEffectiveIndicatorPaneType,
   isIndicatorVisibleOnTimeframe,
   isOverlayVolumeIndicator,
   MIN_SUB_PANE_HEIGHT,
   resolveAppliedSubPaneHeights,
   sanitizePaneHeight,
 } from '../../shared/indicatorLayoutUtils.js';
+import { listSubPaneHosts, resolveSubPaneHostId } from '../../shared/indicatorArrange.js';
 import { formatVolumeCompact } from '../utils/chartFormat.js';
 import type { ThemeLabChartOverrides } from '../utils/themeLab.js';
 import { TRANSIENT_DRAWING_NAMES } from '../utils/drawingKeys.js';
@@ -2961,6 +2961,22 @@ export interface IndicatorLegendItem {
   color?: string;
 }
 
+/**
+ * Indicators on `chart` that own a sub-pane, in pane order. One merged into another
+ * indicator's pane owns none (unless that indicator is not on the chart).
+ */
+function subPaneHostsOnChart(
+  chart: Chart,
+  indicators: IndicatorInstance[],
+  volumeDisplayMode?: VolumeDisplayMode,
+): IndicatorInstance[] {
+  const existingIds = new Set(chart.getIndicators().map((ind) => ind.id));
+  return listSubPaneHosts(
+    indicators.filter((ind) => existingIds.has(ind.instanceId)),
+    volumeDisplayMode,
+  );
+}
+
 export function applySubPaneLayoutOnChart(
   chart: Chart,
   indicators: IndicatorInstance[],
@@ -2969,12 +2985,7 @@ export function applySubPaneLayoutOnChart(
   unitMode: 'cn' | 'intl' = 'cn',
   minCandleShare?: number,
 ): void {
-  const existingIds = new Set(chart.getIndicators().map((ind) => ind.id));
-  const subIndicators = indicators.filter(
-    (ind) =>
-      getEffectiveIndicatorPaneType(ind, volumeDisplayMode) === 'sub' &&
-      existingIds.has(ind.instanceId),
-  );
+  const subIndicators = subPaneHostsOnChart(chart, indicators, volumeDisplayMode);
   if (subIndicators.length === 0) return;
 
   const effectiveContainerHeight = containerHeight ?? chart.getSize()?.height ?? 0;
@@ -3058,10 +3069,8 @@ export function captureSubPaneHeights(
   volumeDisplayMode?: VolumeDisplayMode,
 ): Record<string, number> {
   const captured: Record<string, number> = {};
-  for (const ind of indicators) {
-    if (getEffectiveIndicatorPaneType(ind, volumeDisplayMode) !== 'sub' || ind.paneCollapsed) {
-      continue;
-    }
+  for (const ind of subPaneHostsOnChart(chart, indicators, volumeDisplayMode)) {
+    if (ind.paneCollapsed) continue;
     const paneId = `sub_${ind.instanceId}`;
     const rawOpts = chart.getPaneOptions(paneId);
     const opts = rawOpts && !Array.isArray(rawOpts) ? (rawOpts as PaneOptions) : null;
@@ -3084,8 +3093,7 @@ export function measureSubPaneRects(
   volumeDisplayMode?: VolumeDisplayMode,
 ): Record<string, SubPaneRect> {
   const rects: Record<string, SubPaneRect> = {};
-  for (const ind of indicators) {
-    if (getEffectiveIndicatorPaneType(ind, volumeDisplayMode) !== 'sub') continue;
+  for (const ind of subPaneHostsOnChart(chart, indicators, volumeDisplayMode)) {
     const paneId = `sub_${ind.instanceId}`;
     const root = chart.getSize(paneId, 'root');
     if (!root || root.height <= 0) continue;
@@ -3314,8 +3322,38 @@ export function syncIndicatorsOnChart(
 
   const results = new Map<string, ScriptRunResponse>();
   let renderedVisibleOverlayVol = false;
+  const byId = new Map(filteredDesired.map((d) => [d.instanceId, d]));
+  /** A sub-pane indicator's pane: its own, or the one it is merged into. */
+  const subPaneOf = (inst: IndicatorInstance): IndicatorInstance =>
+    byId.get(resolveSubPaneHostId(inst, filteredDesired, volumeDisplayMode)) ?? inst;
+  const paneIdOf = (inst: IndicatorInstance): string =>
+    inst.paneType === 'overlay' ? 'candle_pane' : `sub_${subPaneOf(inst).instanceId}`;
+  const visibleOf = (inst: IndicatorInstance): boolean =>
+    inst.paneType === 'sub' ? inst.visible && !subPaneOf(inst).paneCollapsed : inst.visible;
+  /**
+   * An indicator merged into another one's pane keeps its own scale, on an axis that is
+   * not drawn: the pane's axis and value tags stay the pane owner's.
+   */
+  const guestAxisIdOf = (inst: IndicatorInstance): string | undefined =>
+    inst.paneType === 'sub' && subPaneOf(inst) !== inst
+      ? `merged_axis_${inst.instanceId}`
+      : undefined;
+  const ensureGuestAxis = (paneId: string, axisId: string) => {
+    if (chart.getYAxes({ paneId, id: axisId }).length > 0) return;
+    chart.createYAxis({ paneId, id: axisId, needWidget: false });
+  };
+  // Draw order within a pane follows the list: later ones are drawn over earlier ones.
+  // Kept within [0, 1) so the chart's own layers (above 1, below 0) stay where they are.
+  const zLevelOf = new Map(
+    filteredDesired.map((d, i) => [d.instanceId, i / (filteredDesired.length + 1)]),
+  );
 
-  for (const inst of filteredDesired) {
+  // Pane owners first: a merged indicator joins a pane its owner has made.
+  const syncOrder = [
+    ...filteredDesired.filter((d) => !guestAxisIdOf(d)),
+    ...filteredDesired.filter((d) => guestAxisIdOf(d)),
+  ];
+  for (const inst of syncOrder) {
     if (isOverlayVolumeIndicator(inst, volumeDisplayMode)) {
       const regName = ensureVolOverlayIndicatorRegistered();
       const targetPaneId = 'candle_pane';
@@ -3388,17 +3426,23 @@ export function syncIndicatorsOnChart(
             }
           : undefined;
       const styleSig = JSON.stringify({ calcParams, lines: resolvedLines });
-      const targetPaneId =
-        inst.paneType === 'overlay' ? 'candle_pane' : `sub_${inst.instanceId}`;
+      const targetPaneId = paneIdOf(inst);
+      const zLevel = zLevelOf.get(inst.instanceId) ?? 0;
+      const guestAxisId = guestAxisIdOf(inst);
 
       const prev = existingById.get(inst.instanceId);
-      if (prev && (prev.paneId !== targetPaneId || prev.name !== inst.name)) {
+      if (
+        prev &&
+        (prev.paneId !== targetPaneId ||
+          prev.name !== inst.name ||
+          (guestAxisId !== undefined && prev.yAxisId !== guestAxisId))
+      ) {
         chart.removeIndicator({ id: inst.instanceId });
       }
+      if (guestAxisId) ensureGuestAxis(targetPaneId, guestAxisId);
 
       const tooltipOverride = SUPPRESS_OVERLAY_TOOLTIP;
-      const effectiveVisible =
-        inst.paneType === 'sub' ? inst.visible && !inst.paneCollapsed : inst.visible;
+      const effectiveVisible = visibleOf(inst);
 
       const stillExists = chart.getIndicators({ id: inst.instanceId }).length > 0;
       if (!stillExists) {
@@ -3408,13 +3452,16 @@ export function syncIndicatorsOnChart(
             name: inst.name,
             shortName: inst.name,
             paneId: targetPaneId,
+            ...(guestAxisId ? { yAxisId: guestAxisId } : {}),
             calcParams,
+            zLevel,
             visible: effectiveVisible,
             styles: indStyles,
             extendData: styleSig,
             createTooltipDataSource: tooltipOverride,
           },
-          inst.paneType === 'overlay',
+          // Stack: a sub-pane may hold indicators merged into it; stale ones were removed above.
+          true,
         );
         const created = chart.getIndicators({ id: inst.instanceId })[0];
         const wrappedCalc = getWarmupWrappedBuiltinCalc(chart.id, inst.name, created);
@@ -3436,6 +3483,7 @@ export function syncIndicatorsOnChart(
           id: inst.instanceId,
           name: inst.name,
           calcParams,
+          zLevel,
           visible: effectiveVisible,
           styles: indStyles,
           extendData: styleSig,
@@ -3556,7 +3604,7 @@ export function syncIndicatorsOnChart(
       script,
       params: inst.params,
       lineStyles: inst.lineStyles,
-      paneType: script.paneType,
+      paneType: inst.paneType,
       version: nextVersion,
       compiled: prevEntry?.compiled,
       lastResponse: prevEntry?.lastResponse,
@@ -3571,13 +3619,19 @@ export function syncIndicatorsOnChart(
       },
     });
 
-    const targetPaneId =
-      script.paneType === 'overlay' ? 'candle_pane' : `sub_${inst.instanceId}`;
+    const targetPaneId = paneIdOf(inst);
+    const zLevel = zLevelOf.get(inst.instanceId) ?? 0;
+    const guestAxisId = guestAxisIdOf(inst);
 
     const prev = existingById.get(inst.instanceId);
-    if (prev && prev.paneId !== targetPaneId) {
+    if (
+      prev &&
+      (prev.paneId !== targetPaneId ||
+        (guestAxisId !== undefined && prev.yAxisId !== guestAxisId))
+    ) {
       chart.removeIndicator({ id: inst.instanceId });
     }
+    if (guestAxisId) ensureGuestAxis(targetPaneId, guestAxisId);
 
     const customSig = JSON.stringify({
       k: runtimeKey,
@@ -3587,8 +3641,7 @@ export function syncIndicatorsOnChart(
     });
 
     const tooltipOverride = SUPPRESS_OVERLAY_TOOLTIP;
-    const effectiveVisible =
-      script.paneType === 'sub' ? inst.visible && !inst.paneCollapsed : inst.visible;
+    const effectiveVisible = visibleOf(inst);
 
     const stillExists = chart.getIndicators({ id: inst.instanceId }).length > 0;
     if (!stillExists) {
@@ -3598,17 +3651,20 @@ export function syncIndicatorsOnChart(
           name: regName,
           shortName: script.name,
           paneId: targetPaneId,
+          ...(guestAxisId ? { yAxisId: guestAxisId } : {}),
+          zLevel,
           visible: effectiveVisible,
           extendData: customSig,
           createTooltipDataSource: tooltipOverride,
         },
-        script.paneType === 'overlay',
+        true,
       );
     } else {
       chart.overrideIndicator({
         id: inst.instanceId,
         name: regName,
         shortName: script.name,
+        zLevel,
         visible: effectiveVisible,
         extendData: customSig,
         createTooltipDataSource: tooltipOverride,

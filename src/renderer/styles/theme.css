@@ -11366,3 +11366,40 @@ body.tl-picking-active .theme-lab-panel button * {
   background: var(--danger);
   flex: none;
 }
+
+/* Indicator menu ("⋯" on an indicator legend row, or right-click on it). */
+.context-menu-item:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.context-menu-item:disabled:hover {
+  background: transparent;
+}
+
+.ind-chip-action.is-open {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.hud-ind-actions:has(.is-open),
+.sub-pane-actions:has(.is-open) {
+  opacity: 1;
+}
+
+/* A sub-pane with indicators merged into it: one legend row each. */
+.sub-pane-hud.has-guests {
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* Merged rows line up with the pane owner's row, past its collapse arrow. */
+.sub-pane-chip.guest {
+  padding-left: 27px;
+}
+
+.sub-pane-collapsed-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

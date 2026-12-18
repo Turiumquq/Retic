@@ -149,6 +149,8 @@ export interface IndicatorInstance {
   /** Sub-pane height as a share of the chart's height, so it scales with split views. */
   paneRatio?: number;
   paneCollapsed?: boolean;
+  /** A sub-pane indicator drawn in another indicator's pane: that indicator's instanceId. */
+  mergedInto?: string;
   params: Record<string, number | string | boolean>;
   dynamicPeriods?: number[];
   lineStyles?: IndicatorLineStyleConfig[];

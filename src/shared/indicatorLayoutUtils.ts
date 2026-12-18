@@ -194,6 +194,9 @@ export function sanitizeIndicatorInstance(raw: unknown): IndicatorInstance | nul
   if (obj.paneType === 'sub' && obj.paneCollapsed === true) {
     sanitized.paneCollapsed = true;
   }
+  if (obj.paneType === 'sub' && typeof obj.mergedInto === 'string' && obj.mergedInto.trim()) {
+    sanitized.mergedInto = obj.mergedInto.trim();
+  }
   if (dynamicPeriods !== undefined) {
     sanitized.dynamicPeriods = [...dynamicPeriods];
   }
@@ -243,6 +246,9 @@ export function cloneIndicatorInstance(
   } else {
     delete cloned.paneCollapsed;
   }
+  if (ind.paneType !== 'sub' || !ind.mergedInto) {
+    delete cloned.mergedInto;
+  }
   return cloned;
 }
 
@@ -280,14 +286,24 @@ export function detachTabSlotIndicatorIds(
           indicators: cloneIndicatorsPreservingIds(slot.indicators),
         };
       }
+      const idMap = new Map(
+        slot.indicators.map((ind) => [
+          ind.instanceId,
+          idFactory(ind.kind === 'custom' ? 'cs' : ind.kind === 'fundamental' ? 'fn' : 'bi'),
+        ]),
+      );
       return {
         ...slot,
-        indicators: slot.indicators.map((ind) =>
-          cloneIndicatorInstance(
-            ind,
-            idFactory(ind.kind === 'custom' ? 'cs' : ind.kind === 'fundamental' ? 'fn' : 'bi'),
-          ),
-        ),
+        indicators: slot.indicators.map((ind) => {
+          const cloned = cloneIndicatorInstance(ind, idMap.get(ind.instanceId));
+          // Keep merged indicators in the pane they were merged into.
+          if (cloned.mergedInto) {
+            const host = idMap.get(cloned.mergedInto);
+            if (host) cloned.mergedInto = host;
+            else delete cloned.mergedInto;
+          }
+          return cloned;
+        }),
       };
     }),
   }));

@@ -290,7 +290,7 @@ export const IndicatorParamsModal: React.FC = () => {
     const resolvedVis = resolveIndicatorVisibility(indicator.visibility);
     setVisibility(resolvedVis);
     setVisStrs(makeVisStrs(resolvedVis));
-    setActiveTab('main');
+    setActiveTab(editingIndicator?.tab ?? 'main');
 
     if (meta?.variablePeriods) {
       const resolvedPeriods = resolveBuiltinCalcParams(meta, indicator);

@@ -164,6 +164,24 @@ function choiceOfRef(
       };
 }
 
+/** The choice for an indicator on the chart; null for ones alerts cannot read. */
+function choiceOfInstance(
+  inst: IndicatorInstance,
+  scripts: CustomScript[],
+): IndicatorChoice | null {
+  if (inst.kind === "builtin") {
+    const meta = BUILTIN_INDICATORS.find((b) => b.name === inst.name);
+    return meta
+      ? builtinChoice(inst.name, resolveBuiltinCalcParams(meta, inst))
+      : null;
+  }
+  if (inst.kind === "custom" && inst.scriptId) {
+    const script = scripts.find((x) => x.id === inst.scriptId);
+    return script ? scriptChoice(script, inst.params) : null;
+  }
+  return null;
+}
+
 /** Indicators of saved conditions first, then the active chart's, then every built-in and script. */
 function indicatorChoices(
   saved: IndicatorChoice[],
@@ -179,14 +197,8 @@ function indicatorChoices(
   };
   for (const c of saved) push(c);
   for (const inst of onChart) {
-    if (inst.kind === "builtin") {
-      const meta = BUILTIN_INDICATORS.find((b) => b.name === inst.name);
-      if (meta)
-        push(builtinChoice(inst.name, resolveBuiltinCalcParams(meta, inst)));
-    } else if (inst.kind === "custom" && inst.scriptId) {
-      const script = scripts.find((x) => x.id === inst.scriptId);
-      if (script) push(scriptChoice(script, inst.params));
-    }
+    const c = choiceOfInstance(inst, scripts);
+    if (c) push(c);
   }
   for (const b of BUILTIN_INDICATORS)
     push(builtinChoice(b.name, [...b.defaultParams]));
@@ -990,15 +1002,27 @@ export const AlertEditorModal: React.FC = () => {
         return;
       }
       setEditingId(null);
-      setDraft(
-        newDraft(
-          inst,
-          timeframe,
-          request.price,
-          s.quotes[inst.id]?.price,
-          precisionOf(inst),
-        ),
+      const fresh = newDraft(
+        inst,
+        timeframe,
+        request.price,
+        s.quotes[inst.id]?.price,
+        precisionOf(inst),
       );
+      const onChart = request.indicatorInstanceId
+        ? activeSlot?.indicators.find(
+            (x) => x.instanceId === request.indicatorInstanceId,
+          )
+        : undefined;
+      const picked = onChart ? choiceOfInstance(onChart, s.scripts) : null;
+      if (picked) {
+        fresh.main = {
+          ...fresh.main,
+          kind: "indicator",
+          src: { key: picked.key, line: "", text: "" },
+        };
+      }
+      setDraft(fresh);
     }
     setError(null);
   }, [request, close]);

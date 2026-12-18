@@ -23,12 +23,21 @@ import {
 import {
   ChevronDownSmallIcon,
   ChevronRightSmallIcon,
-  CodeIcon,
   EyeIcon,
   EyeOffIcon,
-  RemoveIcon,
+  MoreIcon,
   SlidersIcon,
 } from './IndicatorIcons.js';
+import {
+  availableOrderMoves,
+  listMergedGuests,
+  matchTimeframeVisibilityPreset,
+  mergeTargets,
+  resolveSubPaneHostId,
+  timeframeVisibilityPreset,
+  type IndicatorOrderMove,
+  type TimeframeVisibilityPreset,
+} from '../../shared/indicatorArrange.js';
 import { useShallow } from 'zustand/react/shallow';
 import {
   alignBarsToSessionTimeline,
@@ -219,9 +228,12 @@ function indicatorsOnChart(
   volumeDisplayMode: AppSettings['volumeDisplayMode'],
 ): IndicatorInstance[] {
   if (!splitView) return list;
-  return list.filter(
-    (ind) => getEffectiveIndicatorPaneType(ind, volumeDisplayMode) !== 'sub' || !ind.paneCollapsed,
-  );
+  const byId = new Map(list.map((ind) => [ind.instanceId, ind]));
+  return list.filter((ind) => {
+    if (getEffectiveIndicatorPaneType(ind, volumeDisplayMode) !== 'sub') return true;
+    const pane = byId.get(resolveSubPaneHostId(ind, list, volumeDisplayMode)) ?? ind;
+    return !pane.paneCollapsed;
+  });
 }
 
 export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
@@ -312,6 +324,12 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
     (s) => s.toggleIndicatorPaneCollapsed,
   );
   const removeIndicator = useAppStore((s) => s.removeIndicator);
+  const reorderIndicator = useAppStore((s) => s.reorderIndicator);
+  const moveIndicatorPane = useAppStore((s) => s.moveIndicatorPane);
+  const duplicateIndicator = useAppStore((s) => s.duplicateIndicator);
+  const updateIndicatorConfig = useAppStore((s) => s.updateIndicatorConfig);
+  const toggleFavoriteIndicator = useAppStore((s) => s.toggleFavoriteIndicator);
+  const favoriteIndicators = useAppStore((s) => s.settings.favoriteIndicators);
   const setEditingIndicator = useAppStore((s) => s.setEditingIndicator);
   const setActiveScriptId = useAppStore((s) => s.setActiveScriptId);
   const setEditorOpen = useAppStore((s) => s.setEditorOpen);
@@ -358,6 +376,9 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
   const [alertMenu, setAlertMenu] = useState<{ x: number; y: number; alertId: string } | null>(
     null,
   );
+  const [indicatorMenu, setIndicatorMenu] = useState<
+    { x: number; y: number; instanceId: string } | null
+  >(null);
   const [alertDrag, setAlertDrag] = useState<{ id: string; price: number } | null>(null);
   const [hoverTooltip, setHoverTooltip] = useState<{
     bar: HudBarInfo;
@@ -3153,15 +3174,209 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
       ]
     : [];
 
+  /** The indicator whose sub-pane `ind` is drawn in (itself unless merged into another). */
+  const paneHostIdOf = (ind: IndicatorInstance) =>
+    resolveSubPaneHostId(ind, activeIndicators, settings.volumeDisplayMode);
+  const mergedGuestsOf = (hostId: string) =>
+    listMergedGuests(activeIndicators, hostId, settings.volumeDisplayMode);
+
+  const indicatorMenuNodes: ContextMenuNode[] = (() => {
+    if (!indicatorMenu) return [];
+    const ind = activeIndicators.find((x) => x.instanceId === indicatorMenu.instanceId);
+    if (!ind) return [];
+    const id = ind.instanceId;
+    const vdm = settings.volumeDisplayMode;
+    const timeframe = slot.timeframe;
+    const scope = { volumeDisplayMode: vdm, timeframe };
+    const paneType = getEffectiveIndicatorPaneType(ind, vdm);
+    const isVol = ind.kind === 'builtin' && ind.name === 'VOL';
+    const nodes: ContextMenuNode[] = [];
+
+    if (ind.kind !== 'fundamental') {
+      nodes.push(
+        {
+          type: 'item',
+          key: 'alert',
+          label: '添加警报…',
+          onClick: () =>
+            openAlertEditor({ instrument: slot.instrument, indicatorInstanceId: id }),
+        },
+        { type: 'separator', key: 'sep-alert' },
+      );
+    }
+
+    const moves = availableOrderMoves(activeIndicators, id, scope);
+    if (moves.length > 0) {
+      const orderLabels: Array<[IndicatorOrderMove, string]> = [
+        ['top', '置顶'],
+        ['up', '上移'],
+        ['down', '下移'],
+        ['bottom', '置底'],
+      ];
+      nodes.push({
+        type: 'submenu',
+        key: 'order',
+        label: '视觉顺序',
+        items: orderLabels.map(([move, label]) => ({
+          key: move,
+          label,
+          disabled: !moves.includes(move),
+          onClick: () => reorderIndicator(slot.slotId, id, move, timeframe),
+        })),
+      });
+    }
+
+    if (!isVol && ind.kind !== 'fundamental') {
+      const defaultPane =
+        ind.kind === 'builtin'
+          ? BUILTIN_INDICATORS.find((b) => b.name === ind.name)?.paneType
+          : scripts.find((x) => x.id === ind.scriptId)?.paneType;
+      const paneItems: Array<{ key: string; label: string; onClick: () => void }> = [];
+      // Only indicators drawn on prices go to the main pane: others would squash the candles.
+      if (paneType === 'sub' && defaultPane === 'overlay') {
+        paneItems.push({
+          key: 'main',
+          label: '主图',
+          onClick: () => moveIndicatorPane(slot.slotId, id, { kind: 'main' }, timeframe),
+        });
+      }
+      if (paneType === 'overlay' || paneHostIdOf(ind) !== id) {
+        paneItems.push({
+          key: 'new',
+          label: '新副图',
+          onClick: () => moveIndicatorPane(slot.slotId, id, { kind: 'newPane' }, timeframe),
+        });
+      }
+      for (const host of mergeTargets(activeIndicators, id, scope)) {
+        paneItems.push({
+          key: `merge-${host.instanceId}`,
+          label: `并入 ${host.title}`,
+          onClick: () =>
+            moveIndicatorPane(
+              slot.slotId,
+              id,
+              { kind: 'merge', hostId: host.instanceId },
+              timeframe,
+            ),
+        });
+      }
+      if (paneItems.length > 0) {
+        nodes.push({ type: 'submenu', key: 'pane', label: '移动到', items: paneItems });
+      }
+    }
+
+    const visPreset = matchTimeframeVisibilityPreset(ind.visibility, timeframe);
+    const presetLabels: Array<[TimeframeVisibilityPreset, string]> = [
+      ['all', '所有周期'],
+      ['currentAndAbove', '当前及以上'],
+      ['currentAndBelow', '当前及以下'],
+      ['currentOnly', '仅当前'],
+    ];
+    nodes.push({
+      type: 'submenu',
+      key: 'visibility',
+      label: '时间周期可见性',
+      items: [
+        ...presetLabels.map(([preset, label]) => ({
+          key: preset,
+          label,
+          active: visPreset === preset,
+          onClick: () => {
+            const rules = timeframeVisibilityPreset(preset, timeframe);
+            if (rules === null) return;
+            updateIndicatorConfig(slot.slotId, id, { visibility: rules ?? null });
+          },
+        })),
+        {
+          key: 'custom',
+          label: '自定义…',
+          active: visPreset === null,
+          onClick: () =>
+            setEditingIndicator({ slotId: slot.slotId, instanceId: id, tab: 'visibility' }),
+        },
+      ],
+    });
+
+    nodes.push({ type: 'separator', key: 'sep-edit' });
+    if (paneType === 'sub') {
+      const hostId = paneHostIdOf(ind);
+      const host = activeIndicators.find((x) => x.instanceId === hostId) ?? ind;
+      nodes.push({
+        type: 'item',
+        key: 'collapse',
+        label: host.paneCollapsed ? '展开' : '收起',
+        onClick: () => toggleIndicatorPaneCollapsed(slot.slotId, hostId),
+      });
+    }
+    if (!isOverlayVolumeIndicator(ind, vdm)) {
+      nodes.push({
+        type: 'item',
+        key: 'duplicate',
+        label: '复制',
+        onClick: () => duplicateIndicator(slot.slotId, id),
+      });
+    }
+    if (ind.kind === 'custom' && ind.scriptId) {
+      const scriptId = ind.scriptId;
+      nodes.push({
+        type: 'item',
+        key: 'source',
+        label: '源代码…',
+        onClick: () => {
+          setActiveScriptId(scriptId);
+          setEditorOpen(true);
+        },
+      });
+    }
+    const favKey =
+      ind.kind === 'custom' ? (ind.scriptId ? `custom:${ind.scriptId}` : '') : `${ind.kind}:${ind.name}`;
+    if (favKey) {
+      const isFav = (favoriteIndicators ?? []).includes(favKey);
+      nodes.push({
+        type: 'item',
+        key: 'favorite',
+        label: isFav ? '取消收藏' : '添加到收藏',
+        onClick: () => toggleFavoriteIndicator(favKey),
+      });
+    }
+    nodes.push(
+      { type: 'separator', key: 'sep-remove' },
+      {
+        type: 'item',
+        key: 'remove',
+        label: '移除',
+        danger: true,
+        onClick: () => removeIndicator(slot.slotId, id),
+      },
+    );
+    return nodes;
+  })();
+
+  const openIndicatorMenu = (
+    ind: IndicatorInstance,
+    at: { x: number; y: number },
+  ) => {
+    setActiveSlot(slot.slotId);
+    setIndicatorMenu({ x: at.x, y: at.y, instanceId: ind.instanceId });
+  };
+  const indicatorContextMenu = (ind: IndicatorInstance) => (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openIndicatorMenu(ind, { x: e.clientX, y: e.clientY });
+  };
+
   const overlayIndicators: IndicatorInstance[] = [];
+  /** Indicators that own a sub-pane; ones merged into them are listed in that pane. */
   const subIndicators: IndicatorInstance[] = [];
   /** Split view: collapsed sub-panes (with what is merged into them), listed with the main pane's indicators. */
   const foldedSubIndicators: IndicatorInstance[] = [];
   for (const ind of activeIndicators) {
     if (getEffectiveIndicatorPaneType(ind, settings.volumeDisplayMode) === 'overlay') {
       overlayIndicators.push(ind);
+    } else if (paneHostIdOf(ind) !== ind.instanceId) {
+      continue;
     } else if (splitView && ind.paneCollapsed) {
-      foldedSubIndicators.push(ind);
+      foldedSubIndicators.push(ind, ...mergedGuestsOf(ind.instanceId));
     } else {
       subIndicators.push(ind);
     }
@@ -3225,6 +3440,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
       {includeVisibility && (
         <button
           className="ind-chip-action"
+          aria-label={ind.visible ? '隐藏' : '显示'}
           onClick={(e) => {
             e.stopPropagation();
             toggleIndicatorVisibility(slot.slotId, ind.instanceId);
@@ -3235,6 +3451,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
       )}
       <button
         className="ind-chip-action"
+        aria-label="设置"
         onClick={(e) => {
           e.stopPropagation();
           setEditingIndicator({ slotId: slot.slotId, instanceId: ind.instanceId });
@@ -3242,27 +3459,17 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
       >
         <SlidersIcon />
       </button>
-      {ind.kind === 'custom' && ind.scriptId && (
-        <button
-          className="ind-chip-action"
-          onClick={(e) => {
-            e.stopPropagation();
-            setActiveScriptId(ind.scriptId!);
-            setEditorOpen(true);
-          }}
-          data-tip="编辑代码"
-        >
-          <CodeIcon />
-        </button>
-      )}
       <button
-        className="ind-chip-action del"
+        className={`ind-chip-action${indicatorMenu?.instanceId === ind.instanceId ? ' is-open' : ''}`}
+        aria-label="更多"
+        aria-haspopup="menu"
         onClick={(e) => {
           e.stopPropagation();
-          removeIndicator(slot.slotId, ind.instanceId);
+          const r = e.currentTarget.getBoundingClientRect();
+          openIndicatorMenu(ind, { x: r.left, y: r.bottom + 4 });
         }}
       >
-        <RemoveIcon />
+        <MoreIcon />
       </button>
     </>
   );
@@ -3791,6 +3998,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
                   <div
                     key={ind.instanceId}
                     className={`hud-ind-row ${!ind.visible ? 'hidden-ind' : ''}`}
+                    onContextMenu={indicatorContextMenu(ind)}
                     onDoubleClick={(e) => {
                       e.stopPropagation();
                       setEditingIndicator({ slotId: slot.slotId, instanceId: ind.instanceId });
@@ -3845,8 +4053,9 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
                     className="hud-ind-row folded-sub"
                     onClick={(e) => {
                       e.stopPropagation();
-                      toggleIndicatorPaneCollapsed(slot.slotId, ind.instanceId);
+                      toggleIndicatorPaneCollapsed(slot.slotId, paneHostIdOf(ind));
                     }}
+                    onContextMenu={indicatorContextMenu(ind)}
                     onDoubleClick={(e) => e.stopPropagation()}
                   >
                     <button
@@ -3855,7 +4064,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
                       aria-label="展开"
                       onClick={(e) => {
                         e.stopPropagation();
-                        toggleIndicatorPaneCollapsed(slot.slotId, ind.instanceId);
+                        toggleIndicatorPaneCollapsed(slot.slotId, paneHostIdOf(ind));
                       }}
                     >
                       <ChevronRight size={12} />
@@ -3888,16 +4097,28 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
         </div>
 
         {/* Sub-pane floating header bars (anchored directly to each sub-pane) */}
-        {subIndicators.map((ind) => {
-          const rect = subPaneRects[ind.instanceId];
+        {subIndicators.map((host) => {
+          const rect = subPaneRects[host.instanceId];
           if (!rect) return null;
-          const isCollapsed = Boolean(ind.paneCollapsed);
-          const { paramVals, dotStyles } = getIndicatorMetaView(ind, false);
+          const isCollapsed = Boolean(host.paneCollapsed);
+          const paneMembers = [host, ...mergedGuestsOf(host.instanceId)];
+          const renderDots = (dotStyles: Array<{ color: string }>) =>
+            dotStyles.length > 0 && (
+              <span className="ind-hud-dots">
+                {dotStyles.slice(0, 6).map((ds, i) => (
+                  <span
+                    key={i}
+                    className="ind-hud-dot"
+                    style={{ backgroundColor: ds.color }}
+                  />
+                ))}
+              </span>
+            );
 
           if (isCollapsed) {
             return (
               <div
-                key={ind.instanceId}
+                key={host.instanceId}
                 className="sub-pane-hud collapsed"
                 style={{
                   top: rect.top,
@@ -3909,116 +4130,118 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
-                  toggleIndicatorPaneCollapsed(slot.slotId, ind.instanceId);
+                  toggleIndicatorPaneCollapsed(slot.slotId, host.instanceId);
                 }}
+                onContextMenu={indicatorContextMenu(host)}
               >
                 <button
                   type="button"
                   className="sub-pane-collapse-btn"
+                  aria-label="展开"
                   onClick={(e) => {
                     e.stopPropagation();
-                    toggleIndicatorPaneCollapsed(slot.slotId, ind.instanceId);
+                    toggleIndicatorPaneCollapsed(slot.slotId, host.instanceId);
                   }}
                 >
                   <ChevronRight size={12} />
                 </button>
-                {dotStyles.length > 0 && (
-                  <span className="ind-hud-dots">
-                    {dotStyles.slice(0, 6).map((ds, i) => (
-                      <span
-                        key={i}
-                        className="ind-hud-dot"
-                        style={{ backgroundColor: ds.color }}
-                      />
-                    ))}
-                  </span>
-                )}
-                <span>{ind.title}</span>
-                {paramVals.length > 0 && (
-                  <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 'var(--axis-font-size)' }}>
-                    {paramVals.join(', ')}
-                  </span>
-                )}
+                {paneMembers.map((ind, idx) => {
+                  const { paramVals, dotStyles } = getIndicatorMetaView(ind, false);
+                  return (
+                    <span
+                      key={ind.instanceId}
+                      className="sub-pane-collapsed-item"
+                      onContextMenu={idx > 0 ? indicatorContextMenu(ind) : undefined}
+                    >
+                      {renderDots(dotStyles)}
+                      <span>{ind.title}</span>
+                      {paramVals.length > 0 && (
+                        <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 'var(--axis-font-size)' }}>
+                          {paramVals.join(', ')}
+                        </span>
+                      )}
+                    </span>
+                  );
+                })}
                 <div className="sub-pane-actions">
-                  {renderIndicatorActionButtons(ind, false)}
+                  {renderIndicatorActionButtons(host, false)}
                 </div>
               </div>
             );
           }
 
-          const legends =
-            ind.visible && hudBar && chartRef.current
-              ? getIndicatorLegendValues(
-                  chartRef.current,
-                  ind.instanceId,
-                  hudBar.dataIndex,
-                )
-              : [];
-
           return (
             <div
-              key={ind.instanceId}
-              className="sub-pane-hud"
+              key={host.instanceId}
+              className={`sub-pane-hud${paneMembers.length > 1 ? ' has-guests' : ''}`}
               style={{
                 top: rect.top + 4,
                 left: rect.left + 8,
                 maxWidth: Math.max(120, rect.width - 16),
               }}
             >
-              <div
-                className={`sub-pane-chip ${!ind.visible ? 'hidden-ind' : ''}`}
-                onMouseDown={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  setEditingIndicator({ slotId: slot.slotId, instanceId: ind.instanceId });
-                }}
-              >
-                <button
-                  type="button"
-                  className="sub-pane-collapse-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleIndicatorPaneCollapsed(slot.slotId, ind.instanceId);
-                  }}
-                >
-                  <ChevronDownSmallIcon />
-                </button>
-                {dotStyles.length > 0 && (
-                  <span className="ind-hud-dots">
-                    {dotStyles.slice(0, 6).map((ds, i) => (
-                      <span
-                        key={i}
-                        className="ind-hud-dot"
-                        style={{ backgroundColor: ds.color }}
-                      />
-                    ))}
-                  </span>
-                )}
-                <span style={{ flexShrink: 0 }}>{ind.title}</span>
-                {paramVals.length > 0 && (
-                  <span
-                    className="mono"
-                    style={{ color: 'var(--text-muted)', fontSize: 'var(--axis-font-size)', flexShrink: 0 }}
+              {paneMembers.map((ind, idx) => {
+                const { paramVals, dotStyles } = getIndicatorMetaView(ind, false);
+                const legends =
+                  ind.visible && hudBar && chartRef.current
+                    ? getIndicatorLegendValues(
+                        chartRef.current,
+                        ind.instanceId,
+                        hudBar.dataIndex,
+                      )
+                    : [];
+                return (
+                  <div
+                    key={ind.instanceId}
+                    className={`sub-pane-chip${idx > 0 ? ' guest' : ''}${!ind.visible ? ' hidden-ind' : ''}`}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onContextMenu={indicatorContextMenu(ind)}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      setEditingIndicator({ slotId: slot.slotId, instanceId: ind.instanceId });
+                    }}
                   >
-                    {paramVals.join(', ')}
-                  </span>
-                )}
-                {legends.length > 0 && (
-                  <span className="sub-pane-legends mono">
-                    {legends.map((item, idx) => (
-                      <span key={`${item.label}-${idx}`} className="sub-pane-legend-item">
-                        <span style={{ color: 'var(--text-muted)' }}>{item.label}</span>
-                        <span style={{ color: item.color ?? 'var(--text-primary)' }}>
-                          {item.value}
-                        </span>
+                    {idx === 0 && (
+                      <button
+                        type="button"
+                        className="sub-pane-collapse-btn"
+                        aria-label="收起"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleIndicatorPaneCollapsed(slot.slotId, host.instanceId);
+                        }}
+                      >
+                        <ChevronDownSmallIcon />
+                      </button>
+                    )}
+                    {renderDots(dotStyles)}
+                    <span style={{ flexShrink: 0 }}>{ind.title}</span>
+                    {paramVals.length > 0 && (
+                      <span
+                        className="mono"
+                        style={{ color: 'var(--text-muted)', fontSize: 'var(--axis-font-size)', flexShrink: 0 }}
+                      >
+                        {paramVals.join(', ')}
                       </span>
-                    ))}
-                  </span>
-                )}
-                <div className="sub-pane-actions">
-                  {renderIndicatorActionButtons(ind, true)}
-                </div>
-              </div>
+                    )}
+                    {legends.length > 0 && (
+                      <span className="sub-pane-legends mono">
+                        {legends.map((item, li) => (
+                          <span key={`${item.label}-${li}`} className="sub-pane-legend-item">
+                            <span style={{ color: 'var(--text-muted)' }}>{item.label}</span>
+                            <span style={{ color: item.color ?? 'var(--text-primary)' }}>
+                              {item.value}
+                            </span>
+                          </span>
+                        ))}
+                      </span>
+                    )}
+                    <div className="sub-pane-actions">
+                      {renderIndicatorActionButtons(ind, true)}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           );
         })}
@@ -4214,6 +4437,16 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
           y={canvasMenu.y}
           nodes={canvasMenuNodes}
           onClose={() => setCanvasMenu(null)}
+        />
+      )}
+
+      {indicatorMenu && indicatorMenuNodes.length > 0 && (
+        <ContextMenu
+          key={`${indicatorMenu.instanceId}@${indicatorMenu.x},${indicatorMenu.y}`}
+          x={indicatorMenu.x}
+          y={indicatorMenu.y}
+          nodes={indicatorMenuNodes}
+          onClose={() => setIndicatorMenu(null)}
         />
       )}
 

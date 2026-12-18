@@ -36,6 +36,7 @@ export type ContextMenuNode =
         key: string;
         label: string;
         active?: boolean;
+        disabled?: boolean;
         onClick: () => void;
       }>;
     };
@@ -175,6 +176,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, nodes, onClose }
                         key={sub.key}
                         className="context-menu-item"
                         style={{ padding: '5px 8px', fontSize: 'var(--ui-font-sm)' }}
+                        disabled={sub.disabled}
                         onClick={() => {
                           sub.onClick();
                           onClose();

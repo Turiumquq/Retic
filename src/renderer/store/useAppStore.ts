@@ -110,6 +110,14 @@ import {
   syncIndicatorsToTabs,
 } from '../../shared/indicatorLayoutUtils.js';
 import {
+  duplicateIndicator,
+  moveIndicatorToPane,
+  removeIndicatorFromList,
+  reorderIndicator,
+  type IndicatorOrderMove,
+  type IndicatorPaneTarget,
+} from '../../shared/indicatorArrange.js';
+import {
   BUILTIN_INDICATORS,
   builtinArrayToParamsRecord,
   resolveIndicatorLineStyles,
@@ -193,7 +201,8 @@ interface AppStore extends PersistedState {
   sidebarTab: 'watchlist' | 'orderbook' | 'company';
   fundamentalsDrawerOpen: boolean;
   fundamentalsById: Record<string, FundamentalsEntry>;
-  editingIndicator: { slotId: string; instanceId: string } | null;
+  /** `tab`: the settings tab to open on (default: the main one). */
+  editingIndicator: { slotId: string; instanceId: string; tab?: 'visibility' } | null;
   maximizedSlotId: string | null;
   closedTabs: WorkspaceTab[];
 
@@ -321,6 +330,20 @@ interface AppStore extends PersistedState {
     containerHeight: number,
   ) => void;
   toggleIndicatorPaneCollapsed: (slotId: string, instanceId: string) => void;
+  /** Draw order: among sub-panes, or among the main pane's indicators. */
+  reorderIndicator: (
+    slotId: string,
+    instanceId: string,
+    move: IndicatorOrderMove,
+    timeframe?: Timeframe,
+  ) => void;
+  moveIndicatorPane: (
+    slotId: string,
+    instanceId: string,
+    target: IndicatorPaneTarget,
+    timeframe?: Timeframe,
+  ) => void;
+  duplicateIndicator: (slotId: string, instanceId: string) => void;
 
   setActiveScriptId: (id: string) => void;
   createScript: (paneType?: 'overlay' | 'sub') => string;
@@ -387,7 +410,9 @@ interface AppStore extends PersistedState {
   setFundamentalsDrawerOpen: (open: boolean) => void;
   markFundamentalsSeen: (instrumentId: string) => void;
   loadCompanyFundamentals: (instrument: Instrument, forceRefresh?: boolean) => Promise<void>;
-  setEditingIndicator: (target: { slotId: string; instanceId: string } | null) => void;
+  setEditingIndicator: (
+    target: { slotId: string; instanceId: string; tab?: 'visibility' } | null,
+  ) => void;
 
   setActiveDrawingTool: (tool: string | null) => void;
   setMagnetMode: (mode: 'normal' | 'weak_magnet' | 'strong_magnet') => void;
@@ -472,6 +497,8 @@ export interface AlertEditorRequest {
   instrument?: Instrument;
   /** Prefilled price for a new price alert. */
   price?: number;
+  /** A new indicator alert on this indicator of the active chart. */
+  indicatorInstanceId?: string;
 }
 
 /** Last quote price seen per instrument, for crossing detection (session only). */
@@ -1509,8 +1536,44 @@ export const useAppStore = create<AppStore>((set, get) => ({
   removeIndicator: (slotId, instanceId) => {
     set((state) =>
       applyIndicatorMutation(state, slotId, (indicators) =>
-        indicators.filter((ind) => ind.instanceId !== instanceId),
+        removeIndicatorFromList(indicators, instanceId, state.settings.volumeDisplayMode),
       ),
+    );
+    schedulePersist(get);
+  },
+
+  reorderIndicator: (slotId, instanceId, move, timeframe) => {
+    set((state) =>
+      applyIndicatorMutation(state, slotId, (indicators) =>
+        reorderIndicator(indicators, instanceId, move, {
+          volumeDisplayMode: state.settings.volumeDisplayMode,
+          timeframe,
+        }),
+      ),
+    );
+    schedulePersist(get);
+  },
+
+  moveIndicatorPane: (slotId, instanceId, target, timeframe) => {
+    set((state) =>
+      applyIndicatorMutation(state, slotId, (indicators) =>
+        moveIndicatorToPane(indicators, instanceId, target, {
+          volumeDisplayMode: state.settings.volumeDisplayMode,
+          timeframe,
+        }),
+      ),
+    );
+    schedulePersist(get);
+  },
+
+  duplicateIndicator: (slotId, instanceId) => {
+    set((state) =>
+      applyIndicatorMutation(state, slotId, (indicators) => {
+        const src = indicators.find((ind) => ind.instanceId === instanceId);
+        if (!src) return indicators;
+        const prefix = src.kind === 'builtin' ? 'bi' : src.kind === 'fundamental' ? 'fn' : 'cs';
+        return duplicateIndicator(indicators, instanceId, makeInstanceId(prefix));
+      }),
     );
     schedulePersist(get);
   },
@@ -1643,17 +1706,23 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   saveScript: (script) => {
     const updated: CustomScript = { ...script, updatedAt: Date.now() };
+    // An indicator moved to another pane from its menu stays there, unless the
+    // script's own pane type changes.
+    const prevPaneType = get().scripts.find((s) => s.id === updated.id)?.paneType;
+    const paneTypeChanged = prevPaneType !== updated.paneType;
     const patchScriptIndicator = (ind: IndicatorInstance): IndicatorInstance => {
       if (ind.scriptId !== updated.id) return ind;
       const next: IndicatorInstance = {
         ...ind,
         name: updated.name,
         title: updated.name,
-        paneType: updated.paneType,
+        paneType: paneTypeChanged ? updated.paneType : ind.paneType,
       };
-      if (updated.paneType === 'overlay') {
+      if (next.paneType === 'overlay') {
         delete next.paneHeight;
         delete next.paneRatio;
+        delete next.paneCollapsed;
+        delete next.mergedInto;
       }
       return next;
     };

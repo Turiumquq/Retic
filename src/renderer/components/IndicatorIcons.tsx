@@ -58,17 +58,14 @@ export const SlidersIcon: React.FC = () => (
   </Svg>
 );
 
-/** 编辑脚本代码：圆头尖括号 */
-export const CodeIcon: React.FC = () => (
+/** 指标菜单：三个实心圆点 */
+export const MoreIcon: React.FC = () => (
   <Svg>
-    <path d="M6.5 4.5 3.6 7.4q-1.6 1.6 0 3.2l2.9 2.9M11.5 4.5l2.9 2.9q1.6 1.6 0 3.2l-2.9 2.9" />
-  </Svg>
-);
-
-/** 移除指标 */
-export const RemoveIcon: React.FC = () => (
-  <Svg>
-    <path d="M5 5l8 8M13 5l-8 8" />
+    <g fill="currentColor" stroke="none">
+      <circle cx="3.5" cy="9" r="1.6" />
+      <circle cx="9" cy="9" r="1.6" />
+      <circle cx="14.5" cy="9" r="1.6" />
+    </g>
   </Svg>
 );
 
