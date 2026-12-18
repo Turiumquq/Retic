@@ -119,6 +119,7 @@ import { attachTradingViewYAxis } from '../engine/tvYAxisRenderer.js';
 import {
   buildOverlayStylesPatch,
   DRAWING_TOOL_META,
+  saveFibDefaults,
   type DrawingConfig,
   type SelectedDrawingSnapshot,
 } from '../engine/drawingConfig.js';
@@ -2804,6 +2805,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
       extendData: nextCfg,
       styles: buildOverlayStylesPatch(nextCfg),
     });
+    saveFibDefaults(selectedSnapshot.name, nextCfg);
     persistCurrentDrawings();
     setDrawingUiRev((n) => n + 1);
   };

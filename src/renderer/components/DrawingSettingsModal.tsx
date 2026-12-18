@@ -12,7 +12,7 @@ import {
   DRAWING_TOOL_META,
   getDefaultFibLevelsForTool,
   getPointEditFields,
-  saveDefaultFibTemplate,
+  saveFibDefaults,
   savePositionDefaults,
   type DrawingConfig,
   type FibLevelItem,
@@ -51,7 +51,6 @@ interface DrawingSettingsModalProps {
   onPreview: (next: { extendData: DrawingConfig; points: Array<Partial<Point>> }) => void;
   onConfirm: (next: { extendData: DrawingConfig; points: Array<Partial<Point>> }) => void;
   onCancel: () => void;
-  onSaveFibTemplate?: (cfg: DrawingConfig) => void;
 }
 
 function formatBarTimestamp(ts?: number): string {
@@ -108,7 +107,6 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
   onPreview,
   onConfirm,
   onCancel,
-  onSaveFibTemplate,
 }) => {
   const backdropDismiss = useBackdropDismiss({
     stopMouseDownPropagation: true,
@@ -955,20 +953,6 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
         </div>
 
         <div className="modal-footer">
-          <div>
-            {meta?.isFib && (
-              <button
-                type="button"
-                className="pill-btn"
-                onClick={() => {
-                  saveDefaultFibTemplate(draftConfig);
-                  onSaveFibTemplate?.(draftConfig);
-                }}
-              >
-                设为默认模板
-              </button>
-            )}
-          </div>
           <div className="modal-footer-actions">
             <button type="button" className="pill-btn" onClick={onCancel}>
               取消
@@ -978,6 +962,8 @@ export const DrawingSettingsModal: React.FC<DrawingSettingsModalProps> = ({
               className="tb-btn tb-btn-primary"
               onClick={() => {
                 if (isPosition) savePositionDefaults(draftConfig);
+                // The next Fibonacci of this tool starts from these settings.
+                if (meta?.isFib) saveFibDefaults(snapshot.name, draftConfig);
                 onConfirm({ extendData: draftConfig, points: draftPoints });
               }}
             >

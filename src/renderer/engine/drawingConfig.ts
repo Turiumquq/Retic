@@ -1080,24 +1080,33 @@ export function fibLevelColor(cfg: DrawingConfig, levelColor: string): string {
   return cfg.fibOneColor || levelColor;
 }
 
-export function loadDefaultFibTemplate(): Partial<DrawingConfig> {
+/** Each Fibonacci tool remembers its own last settings (the retracement keeps the old key). */
+function fibDefaultsKey(toolName: string): string {
+  return toolName === 'fibonacciLine' ? FIB_TEMPLATE_STORAGE_KEY : `${FIB_TEMPLATE_STORAGE_KEY}:${toolName}`;
+}
+
+/** Settings a new drawing of this Fibonacci tool starts with; {} until one was saved. */
+export function loadFibDefaults(toolName: string): Partial<DrawingConfig> {
   if (typeof window === 'undefined' || !window.localStorage) return {};
   try {
-    const raw = window.localStorage.getItem(FIB_TEMPLATE_STORAGE_KEY);
+    const raw = window.localStorage.getItem(fibDefaultsKey(toolName));
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    return normalizeDrawingConfig('fibonacciLine', parsed);
+    return normalizeDrawingConfig(toolName, parsed);
   } catch {
     return {};
   }
 }
 
-export function saveDefaultFibTemplate(cfg: Partial<DrawingConfig>): void {
+/** Remembers a Fibonacci drawing's settings for the next one of the same tool. */
+export function saveFibDefaults(toolName: string, cfg: Partial<DrawingConfig>): void {
+  if (!DRAWING_TOOL_META[toolName]?.isFib) return;
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    const clean = normalizeDrawingConfig('fibonacciLine', cfg);
-    window.localStorage.setItem(FIB_TEMPLATE_STORAGE_KEY, JSON.stringify(clean));
+    const clean: Partial<DrawingConfig> = normalizeDrawingConfig(toolName, cfg);
+    delete clean.text;
+    window.localStorage.setItem(fibDefaultsKey(toolName), JSON.stringify(clean));
   } catch {
     // ignore storage quota errors
   }

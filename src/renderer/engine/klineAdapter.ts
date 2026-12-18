@@ -46,7 +46,7 @@ import {
 import {
   createOverlayRightClickHandler,
   DRAWING_TOOL_META,
-  loadDefaultFibTemplate,
+  loadFibDefaults,
   loadPositionDefaults,
   normalizeDrawingConfig,
   type DrawingConfig,
@@ -4179,9 +4179,7 @@ export function startInteractiveDrawing(
   const chartLineColor = chart.getStyles()?.overlay?.line?.color || '#5e8bff';
   const meta = DRAWING_TOOL_META[toolName];
   let extendData: DrawingConfig | undefined;
-  if (toolName === 'fibonacciLine') {
-    extendData = normalizeDrawingConfig('fibonacciLine', loadDefaultFibTemplate(), chartLineColor);
-  } else if (meta) {
+  if (meta) {
     const seed: DrawingConfig = {};
     let hasSeed = false;
     if (meta.defaultColor) {
@@ -4209,7 +4207,11 @@ export function startInteractiveDrawing(
       hasSeed = true;
     }
     if (meta.isFib) {
-      extendData = normalizeDrawingConfig(toolName, seed, chartLineColor);
+      extendData = normalizeDrawingConfig(
+        toolName,
+        { ...seed, ...loadFibDefaults(toolName) },
+        chartLineColor,
+      );
     } else if (hasSeed) {
       extendData = seed;
     }
