@@ -208,6 +208,24 @@ describe('QuoteBasisStabilizer', () => {
     assert.equal(afterSse.extendedQuote?.session, 'pre');
   });
 
+  it("lets an instrument's own feed replace a fallback feed's stale anchor", () => {
+    const stab = new QuoteBasisStabilizer();
+    // MT5 not ready yet: the free index feed, still before the US open, quotes
+    // the day before yesterday's close.
+    stab.stabilize(makeQuote('mt5:NAS100', 26252.68, 25728.48), 'tencent');
+
+    // MT5 comes up with today's prevClose: the primary feed wins.
+    const live = stab.stabilize(makeQuote('mt5:NAS100', 26828.71, 26282.81), 'mt5', {
+      primary: true,
+    });
+    assert.equal(live.prevClose, 26282.81);
+    assert.ok(Math.abs(live.changePercent - ((26828.71 - 26282.81) / 26282.81) * 100) < 1e-9);
+
+    // A later fallback tick stays on the primary basis.
+    const fb = stab.stabilize(makeQuote('mt5:NAS100', 26830, 26252.68), 'tencent');
+    assert.equal(fb.prevClose, 26282.81);
+  });
+
   it('clears individual symbol anchors via clearIds without disturbing others', () => {
     const stab = new QuoteBasisStabilizer();
     stab.stabilize(makeQuote('105.TSLA', 413.73, 400.0), 'tencent');

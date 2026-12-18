@@ -1382,10 +1382,15 @@ export class MarketDataManager {
 
     const result: Record<string, Quote> = {};
     const mt5RawQuotes: Record<string, Quote> = {};
-    const assignWithBasis = (quotes: Record<string, Quote>, source: QuoteSource, overwrite = true) => {
+    const assignWithBasis = (
+      quotes: Record<string, Quote>,
+      source: QuoteSource,
+      overwrite = true,
+      primaryIds?: ReadonlySet<string>,
+    ) => {
       for (const [k, v] of Object.entries(quotes)) {
         if (!overwrite && result[k]) continue;
-        result[k] = this.quoteBasis.stabilize(v, source);
+        result[k] = this.quoteBasis.stabilize(v, source, { primary: primaryIds?.has(k) });
       }
     };
 
@@ -1418,7 +1423,12 @@ export class MarketDataManager {
               mt5ForBasis[k] = v;
             }
           }
-          assignWithBasis(mt5ForBasis, 'mt5');
+          assignWithBasis(
+            mt5ForBasis,
+            'mt5',
+            true,
+            new Set(mt5DirectItems.map((inst) => inst.id)),
+          );
         } catch {
           // seamlessly fall through to free sources
         }

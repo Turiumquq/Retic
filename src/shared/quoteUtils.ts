@@ -183,7 +183,14 @@ function isContradictoryPrevClose(q: Quote): boolean {
 export class QuoteBasisStabilizer {
   private readonly anchors = new Map<string, QuoteBasisAnchor>();
 
-  stabilize(quote: Quote, source: QuoteSource): Quote {
+  /**
+   * `primary`: `source` is the instrument's own feed (e.g. MT5 for `mt5:NAS100`).
+   * Its prevClose always replaces an anchor a fallback feed set while the primary
+   * was unavailable; otherwise a fallback's stale basis (say, a free index feed
+   * still quoting the day before yesterday's close before the US open) sticks for
+   * the whole day because the primary's own prevClose never changes again.
+   */
+  stabilize(quote: Quote, source: QuoteSource, opts?: { primary?: boolean }): Quote {
     if (quote.priceOnly) {
       return { ...quote, quoteSource: source };
     }
@@ -229,8 +236,13 @@ export class QuoteBasisStabilizer {
       return { ...quote, quoteSource: source };
     }
 
+    // The instrument's own feed takes the anchor back from a fallback feed.
     // Upgrade if the previous anchor only had a placeholder prevClose === price
-    if (existing.isDegenerate && !incomingDegenerate && rawPrev > 0) {
+    if (
+      (opts?.primary || existing.isDegenerate) &&
+      !incomingDegenerate &&
+      rawPrev > 0
+    ) {
       this.anchors.set(quote.id, {
         prevClose: rawPrev,
         source,
