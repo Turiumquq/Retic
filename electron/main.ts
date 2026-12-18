@@ -279,6 +279,9 @@ function sendTo(contents: WebContents, channel: string, payload: unknown): void 
   if (!contents.isDestroyed()) contents.send(channel, payload);
 }
 
+/** Windows whose first Chromium compositor frame has painted (`ready-to-show`). */
+const paintedWindows = new WeakSet<BrowserWindow>();
+
 /** Creates a frameless app window showing `windowId`'s tabs. */
 function buildAppWindow(
   windowId: string,
@@ -303,6 +306,9 @@ function buildAppWindow(
       sandbox: false,
       additionalArguments: [`--retic-window=${windowId}`, `--retic-theme=${initialTheme}`],
     },
+  });
+  win.once('ready-to-show', () => {
+    paintedWindows.add(win);
   });
   const contentsId = win.webContents.id;
   windowIdByContents.set(contentsId, windowId);
@@ -577,9 +583,26 @@ function openDetachedWindow(
   const win = buildAppWindow(windowId, geometry, initialTheme, false);
   detachedWindows.set(windowId, win);
   if (opts.showNow) {
-    // A tab being dragged out: show the window at once, without taking focus
-    // (that would end the drag in the window the pointer started in).
-    win.showInactive();
+    // A tab being dragged out: wait for the first compositor paint so Windows
+    // never flashes an unpainted white/black surface, without taking focus
+    // (taking focus would end the drag in the source window).
+    const revealInactive = () => {
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (!win.isDestroyed() && !win.isVisible()) {
+        win.showInactive();
+      }
+    };
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = setTimeout(revealInactive, 260);
+    win.once('ready-to-show', revealInactive);
+    win.once('closed', () => {
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+    });
   } else {
     // Restored at launch: shown once painted, so it never flashes an empty frame.
     win.once('ready-to-show', () => {
@@ -709,13 +732,20 @@ function followPointer(win: BrowserWindow, grab: { x: number; y: number }, tab: 
   const dy = grab.y * zoom + (content.y - frame.y);
   // setPosition on a scaled display grows the window a little on every call; pin the size.
   const { width, height } = frame;
+  let lastX = Number.NaN;
+  let lastY = Number.NaN;
   const tick = () => {
     if (win.isDestroyed()) {
       stopWindowDrag();
       return;
     }
     const c = screen.getCursorScreenPoint();
-    win.setBounds({ x: Math.round(c.x - dx), y: Math.round(c.y - dy), width, height });
+    const nextX = Math.round(c.x - dx);
+    const nextY = Math.round(c.y - dy);
+    if (nextX === lastX && nextY === lastY) return;
+    lastX = nextX;
+    lastY = nextY;
+    win.setBounds({ x: nextX, y: nextY, width, height });
   };
   tick();
   windowDrag = { win, tab, timer: setInterval(tick, 8) };
@@ -754,8 +784,17 @@ async function finishWindowDrag(): Promise<'merged' | 'placed' | 'none'> {
     }
   }
   if (!drag.win.isDestroyed()) {
-    drag.win.show();
-    drag.win.focus();
+    const showAndFocus = () => {
+      if (!drag.win.isDestroyed()) {
+        drag.win.show();
+        drag.win.focus();
+      }
+    };
+    if (paintedWindows.has(drag.win) || drag.win.isVisible()) {
+      showAndFocus();
+    } else {
+      drag.win.once('ready-to-show', showAndFocus);
+    }
   }
   return 'placed';
 }
