@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { Chart } from 'klinecharts';
 import type { CorporateEvents, Instrument, Timeframe } from '../../shared/types.js';
 import { useAppStore } from '../store/useAppStore.js';
@@ -15,8 +15,10 @@ interface Props {
   chart: Chart;
   instrument: Instrument;
   timeframe: Timeframe;
-  /** Bumped by the chart on scroll / zoom / data changes. */
-  rev: number;
+  /** Bumped when the underlying bar series changes. */
+  dataRev: number;
+  /** Bumped when the visible viewport pans, zooms, or resizes. */
+  viewRev: number;
 }
 
 const MARK = 18;
@@ -87,9 +89,11 @@ function EventLines({ item, currency }: { item: EventMarkItem; currency: string 
 }
 
 /** Round marks above the time axis for earnings, splits and the next report. */
-export const ChartEventMarks: React.FC<Props> = ({ chart, instrument, timeframe, rev }) => {
-  const settings = useAppStore((s) => s.settings);
-  const enabled = settings.eventMarks !== false;
+export const ChartEventMarks: React.FC<Props> = React.memo(({ chart, instrument, timeframe, dataRev, viewRev }) => {
+  const enabled = useAppStore((s) => s.settings.eventMarks !== false);
+  const showEarnings = useAppStore((s) => s.settings.eventEarnings !== false);
+  const showSplits = useAppStore((s) => s.settings.eventSplits !== false);
+  const showNext = useAppStore((s) => s.settings.eventNextEarnings !== false);
   const supported = instrument.market === 'CN_A' || instrument.market === 'HK' || instrument.market === 'US';
   const [events, setEvents] = useState<{ id: string; data: CorporateEvents } | null>(null);
   const [hover, setHover] = useState<number | null>(null);
@@ -109,21 +113,28 @@ export const ChartEventMarks: React.FC<Props> = ({ chart, instrument, timeframe,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instrument.id, enabled, supported]);
 
-  if (!enabled || !supported || !events || events.id !== instrument.id) return null;
-  void rev;
+  // Placing events scans every bar through Intl timezone formatting; only recompute
+  // when bars, events, timeframe, or filter toggles change — never during pan/zoom.
+  const marks = useMemo(() => {
+    void dataRev;
+    if (!enabled || !supported || !events || events.id !== instrument.id) return [];
+    return placeEventMarks(
+      chart.getDataList(),
+      events.data,
+      {
+        earnings: showEarnings,
+        splits: showSplits,
+        next: showNext,
+      },
+      marketTimeZone(instrument.market),
+      timeframe,
+    );
+  }, [chart, dataRev, enabled, supported, events, instrument.id, instrument.market, showEarnings, showSplits, showNext, timeframe]);
+
+  if (!enabled || !supported || !events || events.id !== instrument.id || marks.length === 0) return null;
+  void viewRev;
   const pane = chart.getSize('candle_pane', 'main');
   if (!pane) return null;
-  const marks = placeEventMarks(
-    chart.getDataList(),
-    events.data,
-    {
-      earnings: settings.eventEarnings !== false,
-      splits: settings.eventSplits !== false,
-      next: settings.eventNextEarnings !== false,
-    },
-    marketTimeZone(instrument.market),
-    timeframe,
-  );
   const top = pane.top + pane.height - MARK - BOTTOM_GAP;
 
   // Marks too close to tell apart merge into one group.
@@ -185,4 +196,4 @@ export const ChartEventMarks: React.FC<Props> = ({ chart, instrument, timeframe,
       })}
     </>
   );
-};
+});

@@ -2115,10 +2115,13 @@ export class MarketDataManager {
         for (const bar of bars) effectiveOnCandle(bar);
       };
       // Seeds the forming bar, corrects the previous one and fills buckets a dropped
-      // connection missed (from the bucket before the forming one).
+      // connection or a missed push left out (from the oldest bucket kept, so a hole
+      // stays fillable for a few more reconciliations if one fetch fails).
       const reconcile = async () => {
+        const now = Date.now();
         const start =
-          aggregator.reconcileFromMs ?? futuUsBucketStartMs(Date.now(), timeframe);
+          aggregator.reconcileStartWithin(now, (FUTU_RECONCILE_MAX_MINUTES - 3) * 60_000) ??
+          futuUsBucketStartMs(now, timeframe);
         const minutes = Math.ceil((Date.now() - start) / 60_000) + 2;
         const bars = await this.futu
           .getUsIntradayKlines(
@@ -2128,7 +2131,15 @@ export class MarketDataManager {
             undefined,
             effectiveFqt,
           )
-          .catch(() => [] as Candle[]);
+          .catch((err: unknown) => {
+            // Logged so an occasional missing bar can be traced to a failed fetch
+            // (network, OpenD, or Futu's history rate limit).
+            console.warn(
+              `[futu] reconcile failed for ${instrument.symbol} ${timeframe}:`,
+              err instanceof Error ? err.message : err,
+            );
+            return [] as Candle[];
+          });
         emit(aggregator.ingest(bars, start));
       };
 

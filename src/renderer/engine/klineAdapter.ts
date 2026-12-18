@@ -29,6 +29,7 @@ import {
 } from '../../shared/indicatorLayoutUtils.js';
 import { formatVolumeCompact } from '../utils/chartFormat.js';
 import type { ThemeLabChartOverrides } from '../utils/themeLab.js';
+import { TRANSIENT_DRAWING_NAMES } from '../utils/drawingKeys.js';
 import {
   AREA_AXIS_EDGE_PX,
   areaAxisBandFromRange,
@@ -976,6 +977,27 @@ export const DEFAULT_CANDLE_Y_AXIS_GAP = { top: 0.2, bottom: 0.1 } as const;
 export const OVERLAY_VOLUME_CANDLE_Y_AXIS_GAP = { top: 0.16, bottom: 0.32 } as const;
 export const VOL_OVERLAY_INDICATOR_NAME = 'ANTITRADE_VOL_OVERLAY';
 export const VOL_OVERLAY_MAX_HEIGHT_RATIO = 0.2;
+
+/**
+ * Candle y-axis top gap that keeps the highest bar at least `minPx` below the pane's
+ * top edge, clear of the HUD; never less than the default gap.
+ */
+export function candleTopGapFor(
+  chart: Chart,
+  minPx: number,
+  hasOverlayVolume: boolean,
+): number {
+  const base = hasOverlayVolume ? OVERLAY_VOLUME_CANDLE_Y_AXIS_GAP : DEFAULT_CANDLE_Y_AXIS_GAP;
+  const height = chart.getSize('candle_pane', 'main')?.height ?? 0;
+  let top: number = base.top;
+  if (minPx > 0 && height > minPx * 2) {
+    // The axis pads the data range by `top` and `bottom` of it, so the gap in px is
+    // top * height / (1 + top + bottom).
+    const needed = (minPx * (1 + base.bottom)) / (height - minPx);
+    top = Math.min(0.6, Math.max(base.top, Math.round(needed * 100) / 100));
+  }
+  return top;
+}
 
 export function applyChartViewportSettings(
   chart: Chart,
@@ -2945,6 +2967,7 @@ export function applySubPaneLayoutOnChart(
   containerHeight?: number,
   volumeDisplayMode?: VolumeDisplayMode,
   unitMode: 'cn' | 'intl' = 'cn',
+  minCandleShare?: number,
 ): void {
   const existingIds = new Set(chart.getIndicators().map((ind) => ind.id));
   const subIndicators = indicators.filter(
@@ -2955,7 +2978,9 @@ export function applySubPaneLayoutOnChart(
   if (subIndicators.length === 0) return;
 
   const effectiveContainerHeight = containerHeight ?? chart.getSize()?.height ?? 0;
-  const targetHeights = resolveAppliedSubPaneHeights(subIndicators, effectiveContainerHeight);
+  const targetHeights = resolveAppliedSubPaneHeights(subIndicators, effectiveContainerHeight, {
+    minCandleShare,
+  });
 
   subIndicators.forEach((ind, subIdx) => {
     const paneId = `sub_${ind.instanceId}`;
@@ -3234,6 +3259,8 @@ export function syncIndicatorsOnChart(
     timeframe?: Timeframe;
     fundamentalsEntry?: FundamentalFeedState;
     unitMode?: 'cn' | 'intl';
+    /** Smallest share of the chart's height the candle pane keeps (split views). */
+    minCandleShare?: number;
   },
 ): Map<string, ScriptRunResponse> {
   const volumeDisplayMode = options?.volumeDisplayMode;
@@ -3600,6 +3627,7 @@ export function syncIndicatorsOnChart(
     containerHeight,
     volumeDisplayMode,
     unitMode,
+    options?.minCandleShare,
   );
   applyIndicatorPrecisionOnChart(chart);
 
@@ -3738,11 +3766,32 @@ export function removeInProgressDrawings(chart: Chart): void {
   }
 }
 
+/**
+ * Removes finished transient readings (the measure box). Returns whether any was there,
+ * so the caller can clear a selection that pointed at it.
+ */
+export function removeTransientDrawings(chart: Chart): boolean {
+  let removed = false;
+  suppressOnRemoved = true;
+  try {
+    for (const ov of chart.getOverlays({ paneId: 'candle_pane' })) {
+      if (ov.currentStep === -1 && TRANSIENT_DRAWING_NAMES.has(ov.name)) {
+        chart.removeOverlay({ id: ov.id });
+        removed = true;
+      }
+    }
+  } finally {
+    suppressOnRemoved = false;
+  }
+  return removed;
+}
+
 export function exportChartDrawings(chart: Chart): SavedDrawing[] {
   const overlays = chart.getOverlays({ paneId: 'candle_pane' });
   const saved: SavedDrawing[] = [];
   for (const ov of overlays) {
     if (ov.currentStep !== -1) continue;
+    if (TRANSIENT_DRAWING_NAMES.has(ov.name)) continue;
     if (!ov.points || ov.points.length === 0) continue;
     const validPoints = ov.points.filter(
       (p) => typeof p.timestamp === 'number' && typeof p.value === 'number',
@@ -3786,7 +3835,8 @@ export function restoreChartDrawings(
   } finally {
     suppressOnRemoved = false;
   }
-  if (!drawings || drawings.length === 0) return;
+  drawings = (drawings ?? []).filter((d) => !TRANSIENT_DRAWING_NAMES.has(d.name));
+  if (drawings.length === 0) return;
 
   const lock = options?.lock ?? false;
   const visible = options?.visible ?? true;

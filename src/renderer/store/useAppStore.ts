@@ -106,6 +106,7 @@ import {
   resolveSharedIndicatorsFromLoaded,
   sanitizeIndicatorVisibility,
   sanitizePaneHeight,
+  sanitizePaneRatio,
   syncIndicatorsToTabs,
 } from '../../shared/indicatorLayoutUtils.js';
 import {
@@ -313,9 +314,11 @@ interface AppStore extends PersistedState {
       visibility?: IndicatorVisibility | null;
     },
   ) => void;
+  /** Px heights of expanded sub panes in a chart `containerHeight` tall; stored as shares of it. */
   updateIndicatorPaneHeights: (
     slotId: string,
     heights: Record<string, number>,
+    containerHeight: number,
   ) => void;
   toggleIndicatorPaneCollapsed: (slotId: string, instanceId: string) => void;
 
@@ -1567,26 +1570,31 @@ export const useAppStore = create<AppStore>((set, get) => ({
     schedulePersist(get);
   },
 
-  updateIndicatorPaneHeights: (slotId, heights) => {
+  updateIndicatorPaneHeights: (slotId, heights, containerHeight) => {
+    if (!Number.isFinite(containerHeight) || containerHeight <= 0) return;
     const curState = get();
     const activeTab =
       curState.tabs.find((t) => t.id === curState.activeTabId) ?? curState.tabs[0];
     const targetSlot = activeTab?.slots.find((s) => s.slotId === slotId);
     if (!targetSlot) return;
 
+    const next = (ind: IndicatorInstance) => {
+      if (ind.paneType !== 'sub' || ind.paneCollapsed) return null;
+      const h = sanitizePaneHeight(heights[ind.instanceId]);
+      const ratio = h !== undefined ? sanitizePaneRatio(h / containerHeight) : undefined;
+      return h !== undefined && ratio !== undefined ? { h, ratio } : null;
+    };
     const changed = targetSlot.indicators.some((ind) => {
-      if (ind.paneType !== 'sub' || ind.paneCollapsed) return false;
-      const nextH = sanitizePaneHeight(heights[ind.instanceId]);
-      return nextH !== undefined && nextH !== ind.paneHeight;
+      const n = next(ind);
+      return n !== null && (n.h !== ind.paneHeight || n.ratio !== ind.paneRatio);
     });
     if (!changed) return;
 
     set((state) =>
       applyIndicatorMutation(state, slotId, (indicators) =>
         indicators.map((ind) => {
-          if (ind.paneType !== 'sub' || ind.paneCollapsed) return ind;
-          const nextH = sanitizePaneHeight(heights[ind.instanceId]);
-          return nextH !== undefined ? { ...ind, paneHeight: nextH } : ind;
+          const n = next(ind);
+          return n ? { ...ind, paneHeight: n.h, paneRatio: n.ratio } : ind;
         }),
       ),
     );
@@ -1645,6 +1653,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       };
       if (updated.paneType === 'overlay') {
         delete next.paneHeight;
+        delete next.paneRatio;
       }
       return next;
     };

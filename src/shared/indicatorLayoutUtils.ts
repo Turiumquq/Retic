@@ -113,6 +113,17 @@ export function sanitizePaneHeight(raw: unknown): number | undefined {
   return Math.max(MIN_SUB_PANE_HEIGHT, Math.min(MAX_SUB_PANE_HEIGHT, Math.round(raw)));
 }
 
+export const MIN_SUB_PANE_RATIO = 0.02;
+export const MAX_SUB_PANE_RATIO = 0.8;
+
+export function sanitizePaneRatio(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return undefined;
+  }
+  const clamped = Math.max(MIN_SUB_PANE_RATIO, Math.min(MAX_SUB_PANE_RATIO, raw));
+  return Math.round(clamped * 10_000) / 10_000;
+}
+
 function sanitizeLineStyles(raw: unknown): IndicatorLineStyleConfig[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: IndicatorLineStyleConfig[] = [];
@@ -154,6 +165,7 @@ export function sanitizeIndicatorInstance(raw: unknown): IndicatorInstance | nul
   if (obj.paneType !== 'overlay' && obj.paneType !== 'sub') return null;
 
   const paneHeight = obj.paneType === 'sub' ? sanitizePaneHeight(obj.paneHeight) : undefined;
+  const paneRatio = obj.paneType === 'sub' ? sanitizePaneRatio(obj.paneRatio) : undefined;
   const dynamicPeriods = Array.isArray(obj.dynamicPeriods)
     ? obj.dynamicPeriods.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
     : undefined;
@@ -175,6 +187,9 @@ export function sanitizeIndicatorInstance(raw: unknown): IndicatorInstance | nul
   }
   if (paneHeight !== undefined) {
     sanitized.paneHeight = paneHeight;
+  }
+  if (paneRatio !== undefined) {
+    sanitized.paneRatio = paneRatio;
   }
   if (obj.paneType === 'sub' && obj.paneCollapsed === true) {
     sanitized.paneCollapsed = true;
@@ -216,6 +231,12 @@ export function cloneIndicatorInstance(
     cloned.paneHeight = paneHeight;
   } else {
     delete cloned.paneHeight;
+  }
+  const paneRatio = ind.paneType === 'sub' ? sanitizePaneRatio(ind.paneRatio) : undefined;
+  if (paneRatio !== undefined) {
+    cloned.paneRatio = paneRatio;
+  } else {
+    delete cloned.paneRatio;
   }
   if (ind.paneType === 'sub' && ind.paneCollapsed === true) {
     cloned.paneCollapsed = true;
@@ -322,9 +343,21 @@ export function resolveSharedIndicatorsFromLoaded(
   };
 }
 
+/**
+ * Px height of each sub pane in a chart `containerHeight` tall: `paneRatio` of it (the
+ * px `paneHeight` for older saves), shrunk together when the candle pane would drop
+ * below its floor. `minCandleShare` raises that floor (split views keep the candles
+ * the larger part of a short chart).
+ */
 export function resolveAppliedSubPaneHeights(
-  subIndicators: Array<{ instanceId: string; paneHeight?: number; paneCollapsed?: boolean }>,
+  subIndicators: Array<{
+    instanceId: string;
+    paneHeight?: number;
+    paneRatio?: number;
+    paneCollapsed?: boolean;
+  }>,
   containerHeight: number,
+  options?: { minCandleShare?: number },
 ): Map<string, number> {
   const result = new Map<string, number>();
   if (subIndicators.length === 0) return result;
@@ -337,9 +370,14 @@ export function resolveAppliedSubPaneHeights(
       result.set(ind.instanceId, COLLAPSED_SUB_PANE_HEIGHT);
       collapsedCount += 1;
     } else {
+      const ratio = sanitizePaneRatio(ind.paneRatio);
+      const fromRatio =
+        ratio !== undefined && Number.isFinite(containerHeight) && containerHeight > 0
+          ? Math.max(MIN_SUB_PANE_HEIGHT, Math.round(ratio * containerHeight))
+          : undefined;
       expanded.push({
         instanceId: ind.instanceId,
-        desired: sanitizePaneHeight(ind.paneHeight) ?? DEFAULT_SUB_PANE_HEIGHT,
+        desired: fromRatio ?? sanitizePaneHeight(ind.paneHeight) ?? DEFAULT_SUB_PANE_HEIGHT,
       });
     }
   }
@@ -355,7 +393,10 @@ export function resolveAppliedSubPaneHeights(
 
   const xAxisReserve = 28;
   const separatorReserve = subIndicators.length;
-  const minCandleHeight = Math.min(120, Math.max(60, Math.round(containerHeight * 0.28)));
+  const minCandleHeight = Math.max(
+    Math.min(120, Math.max(60, Math.round(containerHeight * 0.28))),
+    Math.round(containerHeight * (options?.minCandleShare ?? 0)),
+  );
   const collapsedReserve = collapsedCount * COLLAPSED_SUB_PANE_HEIGHT;
   const maxSubTotal = Math.max(
     expanded.length * MIN_SUB_PANE_HEIGHT,

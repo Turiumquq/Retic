@@ -35,23 +35,41 @@ export function formatCandleTimestamp(
   return `${dateStr} ${get('hour')}:${get('minute')}`;
 }
 
-/** Format bar volume compactly while preserving small crypto decimal volumes. */
+/**
+ * 万 / 亿 with at most four significant digits: 46.75万, 263.0万, 6056万, 3.90亿.
+ * Null below 1万.
+ */
+function formatCnUnits(value: number): string | null {
+  if (value < 1e4) return null;
+  const toUnit = (div: number, suffix: string) => {
+    const x = value / div;
+    const decimals = x >= 1000 ? 0 : x >= 100 ? 1 : 2;
+    return { text: `${x.toFixed(decimals)}${suffix}`, rounded: Number(x.toFixed(decimals)) };
+  };
+  if (value < 1e8) {
+    const wan = toUnit(1e4, '万');
+    // 9999.6万 rounds up to 10000万: show it as 亿.
+    if (wan.rounded < 1e4) return wan.text;
+  }
+  return toUnit(1e8, '亿').text;
+}
+
+/**
+ * Volume in 万 / 亿 (four significant digits); plain integers below 1万, and two
+ * decimals below 1 for fractional crypto volumes.
+ */
 export function formatVolumeCompact(vol: number): string {
   if (!Number.isFinite(vol) || vol <= 0) return '--';
-  if (vol >= 1e8) return `${(vol / 1e8).toFixed(2)}亿`;
-  if (vol >= 1e4) return `${(vol / 1e4).toFixed(2)}万`;
-  if (vol >= 1000) return `${(vol / 1000).toFixed(1)}K`;
+  const cn = formatCnUnits(vol);
+  if (cn) return cn;
   if (vol < 1) return vol.toFixed(2);
   return vol.toFixed(0);
 }
 
-/** Format positive turnover compactly, returning null when unavailable. */
+/** Turnover in the same form as volume, or null when unavailable. */
 export function formatTurnoverCompact(turnover?: number): string | null {
   if (typeof turnover !== 'number' || !Number.isFinite(turnover) || turnover <= 0) {
     return null;
   }
-  if (turnover >= 1e8) return `${(turnover / 1e8).toFixed(2)}亿`;
-  if (turnover >= 1e4) return `${(turnover / 1e4).toFixed(2)}万`;
-  if (turnover >= 1000) return `${(turnover / 1000).toFixed(1)}K`;
-  return turnover.toFixed(2);
+  return formatVolumeCompact(turnover);
 }

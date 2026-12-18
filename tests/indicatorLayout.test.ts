@@ -116,6 +116,28 @@ describe('Indicator Layout Persistence & Multi-Window Sync', () => {
     assert.ok(scaled.get('vol')! >= scaled.get('rsi')!);
   });
 
+  it('sizes sub panes from their share of the chart, keeping the split-view candle floor', () => {
+    const subs = [
+      { instanceId: 'kdj', paneRatio: 0.22, paneHeight: 187 },
+      { instanceId: 'rsi', paneHeight: 69 },
+    ];
+    // The share wins over the legacy px height.
+    const full = resolveAppliedSubPaneHeights(subs, 850);
+    assert.equal(full.get('kdj'), 187);
+    assert.equal(full.get('rsi'), 69);
+    const half = resolveAppliedSubPaneHeights(subs, 425);
+    assert.equal(half.get('kdj'), 94);
+    // 60% floor: 425 - 28 (axis) - 2 (separators) - 255 (candles) = 140 for the sub panes.
+    const split = resolveAppliedSubPaneHeights(
+      [{ instanceId: 'kdj', paneRatio: 0.4 }, { instanceId: 'rsi', paneRatio: 0.2 }],
+      425,
+      { minCandleShare: 0.6 },
+    );
+    const total = (split.get('kdj') ?? 0) + (split.get('rsi') ?? 0);
+    assert.ok(total <= 140, `expected ${total} <= 140`);
+    assert.ok(split.get('kdj')! > split.get('rsi')!);
+  });
+
   it('migrates legacy multi-tab state without sharedIndicators using activeTab activeSlot and syncs all tabs/slots', () => {
     const fallbackSlots = createDefaultSlots();
     const tab1Slots = createDefaultSlots();

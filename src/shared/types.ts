@@ -144,7 +144,10 @@ export interface IndicatorInstance {
   title: string;
   paneType: 'overlay' | 'sub';
   paneId?: string;
+  /** Sub-pane height in px as last laid out; read only when `paneRatio` is missing (older saves). */
   paneHeight?: number;
+  /** Sub-pane height as a share of the chart's height, so it scales with split views. */
+  paneRatio?: number;
   paneCollapsed?: boolean;
   params: Record<string, number | string | boolean>;
   dynamicPeriods?: number[];

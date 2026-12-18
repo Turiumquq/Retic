@@ -62,12 +62,13 @@ import {
   isMarketTradingAt,
   shouldShowBarCountdown,
 } from '../../shared/marketHours.js';
-import type { Candle, ChartSlotState, IndicatorInstance } from '../../shared/types.js';
+import type { AppSettings, Candle, ChartSlotState, IndicatorInstance } from '../../shared/types.js';
 
 import {
   applyChartViewportSettings,
   applyDrawingsOverlayState,
   applySubPaneLayoutOnChart,
+  candleTopGapFor,
   applyTimeRangePreset,
   applyVisibleRangePreset,
   AREA_SINGLE_DAY_RIGHT_OFFSET_PX,
@@ -83,6 +84,7 @@ import {
   isChartYAxisAutoScale,
   measureSubPaneRects,
   removeInProgressDrawings,
+  removeTransientDrawings,
   resetChartYAxisAutoScale,
   restoreCandleBarSpace,
   clearChartIndicatorResults,
@@ -201,7 +203,28 @@ function crosshairWeekday(dateTimeFormat: Intl.DateTimeFormat, timestamp: number
   return fmt.format(timestamp);
 }
 
-export const ChartPane: React.FC<ChartPaneProps> = ({
+/**
+ * Indicators drawn on the chart. In a split view a collapsed sub-pane is left off: its
+ * title strip would cost the candles height. It is listed with the main pane's
+ * indicators instead, where it can be expanded.
+ */
+/** Split views: the candle pane keeps at least this share of the chart's height. */
+const SPLIT_MIN_CANDLE_SHARE = 0.6;
+/** Split views: room above the highest bar for the HUD's two lines. */
+const SPLIT_HUD_CLEARANCE_PX = 56;
+
+function indicatorsOnChart(
+  list: IndicatorInstance[],
+  splitView: boolean,
+  volumeDisplayMode: AppSettings['volumeDisplayMode'],
+): IndicatorInstance[] {
+  if (!splitView) return list;
+  return list.filter(
+    (ind) => getEffectiveIndicatorPaneType(ind, volumeDisplayMode) !== 'sub' || !ind.paneCollapsed,
+  );
+}
+
+export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
   tabId,
   slot: storedSlot,
   isActive,
@@ -300,7 +323,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const openSettingsAt = useAppStore((s) => s.openSettingsAt);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const showToast = useAppStore((s) => s.showToast);
-  const slotQuote = useAppStore((s) => s.quotes[slot.instrument.id]);
+  const areaQuotePrevClose = useAppStore((s) =>
+    slot.intraday === true ? s.quotes[slot.instrument.id]?.prevClose : undefined,
+  );
   const fundamentalsEntry = useAppStore((s) => s.fundamentalsById[slot.instrument.id]);
   const fundamentalsEntryRef = useRef(fundamentalsEntry);
   fundamentalsEntryRef.current = fundamentalsEntry;
@@ -378,10 +403,23 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
   const pointerPosRef = useRef<{ x: number; y: number } | null>(null);
+  const splitView = canMaximize && !isMaximized;
+  const splitViewRef = useRef(splitView);
+  splitViewRef.current = splitView;
+  /** Crosshair x on the chart, or null when it is off a bar (the HUD shows the latest). */
+  const crosshairXRef = useRef<number | null>(null);
+  const hostRectRef = useRef<DOMRect | null>(null);
+  const hostSizeRef = useRef<{ width: number; height: number }>({ width: 600, height: 400 });
   const isPointerDownRef = useRef(false);
   const isPaneDraggingRef = useRef(false);
   const paneHeightsDirtyRef = useRef(false);
   const paneDragCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const viewRevRafRef = useRef<number | null>(null);
+  const hudRafRef = useRef<number | null>(null);
+  const pendingHudRef = useRef<HudBarInfo | null>(null);
+  const lastHudKeyRef = useRef<string>('');
+  const needsViewRevRef = useRef(false);
+  const closeStampedRthOnlyRef = useRef(false);
   const yAxisAutoRef = useRef(true);
   const selectedOverlayIdRef = useRef(selectedOverlayId);
   selectedOverlayIdRef.current = selectedOverlayId;
@@ -491,9 +529,28 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const getActiveIndicators = (s: ChartSlotState): IndicatorInstance[] =>
     s.indicators.filter((ind) => isIndicatorVisibleOnTimeframe(ind, s.timeframe));
 
+  // Last candle y-axis top gap set by syncCandleTopGap (null: the default was put back).
+  const candleTopGapRef = useRef<number | null>(null);
+  const syncCandleTopGap = () => {
+    const chart = chartRef.current;
+    if (!chart || isAreaChartRef.current) return;
+    const top = candleTopGapFor(
+      chart,
+      splitViewRef.current ? SPLIT_HUD_CLEARANCE_PX : 0,
+      hasVisibleOverlayVolume(
+        getActiveIndicators(slotRef.current),
+        settingsRef.current.volumeDisplayMode,
+      ),
+    );
+    if (top === candleTopGapRef.current) return;
+    candleTopGapRef.current = top;
+    chart.overrideYAxis({ paneId: 'candle_pane', gap: { top } });
+  };
+
   const syncSubPaneRects = () => {
     const chart = chartRef.current;
     if (!chart) return;
+    syncCandleTopGap();
     const next = measureSubPaneRects(
       chart,
       getActiveIndicators(slotRef.current),
@@ -541,19 +598,27 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       settingsRef.current.volumeDisplayMode,
     );
     if (Object.keys(heights).length > 0) {
-      useAppStore.getState().updateIndicatorPaneHeights(slotRef.current.slotId, heights);
+      useAppStore
+        .getState()
+        .updateIndicatorPaneHeights(
+          slotRef.current.slotId,
+          heights,
+          hostRef.current?.clientHeight ?? 0,
+        );
     }
   };
 
-  const syncYAxisAutoState = () => {
+  const syncYAxisAutoState = (forceStoreSync = false) => {
     const chart = chartRef.current;
     if (!chart) return;
     const next = isChartYAxisAutoScale(chart);
     if (yAxisAutoRef.current !== next) {
       yAxisAutoRef.current = next;
       setYAxisAuto(next);
+      setSlotYAxisAuto(slotRef.current.slotId, next);
+    } else if (forceStoreSync) {
+      setSlotYAxisAuto(slotRef.current.slotId, next);
     }
-    setSlotYAxisAuto(slotRef.current.slotId, next);
   };
 
   const handleResetYAxisAuto = () => {
@@ -628,16 +693,55 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     onDeleted: (id) => drawingCallbacksRef.current.onDeleted?.(id),
   };
 
+  const makeHudKey = (info: HudBarInfo): string =>
+    `${info.dataIndex}|${info.timestamp}|${info.open}|${info.high}|${info.low}|${info.close}|${info.volume}|${info.turnover ?? ''}|${info.prevClose}`;
+
+  const commitHudBar = (info: HudBarInfo | null) => {
+    if (hudRafRef.current !== null) {
+      cancelAnimationFrame(hudRafRef.current);
+      hudRafRef.current = null;
+    }
+    pendingHudRef.current = null;
+    if (!info) {
+      if (lastHudKeyRef.current !== '') {
+        lastHudKeyRef.current = '';
+        setHudBar(null);
+      }
+      return;
+    }
+    const key = makeHudKey(info);
+    if (key === lastHudKeyRef.current) return;
+    lastHudKeyRef.current = key;
+    setHudBar(info);
+  };
+
+  const scheduleHudBar = (info: HudBarInfo) => {
+    const key = makeHudKey(info);
+    if (key === lastHudKeyRef.current && hudRafRef.current === null) return;
+    pendingHudRef.current = info;
+    if (hudRafRef.current !== null) return;
+    hudRafRef.current = requestAnimationFrame(() => {
+      hudRafRef.current = null;
+      const next = pendingHudRef.current;
+      pendingHudRef.current = null;
+      if (!next) return;
+      const nextKey = makeHudKey(next);
+      if (nextKey === lastHudKeyRef.current) return;
+      lastHudKeyRef.current = nextKey;
+      setHudBar(next);
+    });
+  };
+
   const syncLastBarHud = (chart: Chart) => {
     const list = chart.getDataList();
     if (list.length === 0) {
-      setHudBar(null);
+      commitHudBar(null);
       return;
     }
     const lastIdx = list.length - 1;
     const last = list[lastIdx];
     const prevClose = list.length > 1 ? list[lastIdx - 1].close : last.open;
-    setHudBar({
+    commitHudBar({
       dataIndex: lastIdx,
       timestamp: last.timestamp,
       open: last.open,
@@ -648,6 +752,40 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       turnover: last.turnover,
       prevClose,
     });
+  };
+
+  /**
+   * After bars change: keep showing the bar under the crosshair (its values may have
+   * changed, or it may now be a different bar if the view moved); the latest bar only
+   * when the crosshair is off the chart.
+   */
+  const refreshHudAfterData = (chart: Chart) => {
+    const x = crosshairXRef.current;
+    const list = chart.getDataList();
+    if (x === null || list.length === 0) {
+      syncLastBarHud(chart);
+      return;
+    }
+    const converted = chart.convertFromPixel([{ x }], { paneId: 'candle_pane' });
+    const idx = (Array.isArray(converted) ? converted[0] : converted)?.dataIndex;
+    if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx >= list.length) {
+      syncLastBarHud(chart);
+      return;
+    }
+    const bar = list[idx];
+    const info: HudBarInfo = {
+      dataIndex: idx,
+      timestamp: bar.timestamp,
+      open: bar.open,
+      high: bar.high,
+      low: bar.low,
+      close: bar.close,
+      volume: bar.volume ?? 0,
+      turnover: bar.turnover,
+      prevClose: idx > 0 ? list[idx - 1].close : bar.open,
+    };
+    commitHudBar(info);
+    setHoverTooltip((cur) => (cur ? { ...cur, bar: info } : cur));
   };
 
   // Initialize Chart once per slot mount (NEVER put theme/settings in deps)
@@ -673,13 +811,22 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     setChartInstance(chart);
     const detachAxisWheelFix = attachAxisWheelZoomFix(el, chart, syncYAxisAutoState);
 
+    const scheduleViewRev = (force = false) => {
+      if (!force && !needsViewRevRef.current) return;
+      if (viewRevRafRef.current !== null) return;
+      viewRevRafRef.current = requestAnimationFrame(() => {
+        viewRevRafRef.current = null;
+        setViewRev((n) => n + 1);
+      });
+    };
+
     const onCrosshair = (raw?: unknown) => {
       // While a new series loads the bars on screen are the old ones.
       if (loadingRef.current) return;
       const ch = raw as Crosshair | undefined;
       const list = chart.getDataList();
       if (list.length === 0) {
-        setHudBar(null);
+        commitHudBar(null);
         setHoverTooltip(null);
         return;
       }
@@ -708,15 +855,20 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           turnover: bar.turnover,
           prevClose: prev,
         };
-        setHudBar(info);
-
-        if (!isPointerDownRef.current) {
-          const ptr = pointerPosRef.current;
-          const x = ptr?.x ?? (typeof ch?.x === 'number' ? ch.x : 0);
-          const y = ptr?.y ?? (typeof ch?.y === 'number' ? ch.y : 60);
-          setHoverTooltip({ bar: info, x, y });
+        if (typeof ch?.x === 'number') crosshairXRef.current = ch.x;
+        if (isPointerDownRef.current) {
+          scheduleHudBar(info);
+        } else {
+          commitHudBar(info);
+          if (settingsRef.current.showHoverCard) {
+            const ptr = pointerPosRef.current;
+            const x = ptr?.x ?? (typeof ch?.x === 'number' ? ch.x : 0);
+            const y = ptr?.y ?? (typeof ch?.y === 'number' ? ch.y : 60);
+            setHoverTooltip({ bar: info, x, y });
+          }
         }
       } else {
+        crosshairXRef.current = null;
         setHoverTooltip(null);
         syncLastBarHud(chart);
       }
@@ -738,18 +890,19 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
     const onViewChange = () => {
       refreshPercentageYAxisBase(chart);
-      setViewRev((n) => n + 1);
+      scheduleViewRev();
     };
     chart.subscribeAction('onZoom', onViewChange);
     chart.subscribeAction('onScroll', onViewChange);
     chart.subscribeAction('onVisibleRangeChange', onViewChange);
 
     const onWindowPointerDone = () => {
+      if (!isPointerDownRef.current && !isPaneDraggingRef.current) return;
       isPointerDownRef.current = false;
       commitDraggedPaneHeights();
       syncYAxisAutoState();
       syncSubPaneRects();
-      setViewRev((n) => n + 1);
+      scheduleViewRev();
     };
     const onBeforeUnloadCapture = () => {
       commitDraggedPaneHeights();
@@ -900,6 +1053,63 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       return true;
     };
 
+    // A live bar that skips bars inside a session (a push lost to a network blip, or a
+    // failed reconciliation upstream) leaves a hole the stream never fills. If it is
+    // still there a little later, re-fetch the recent bars and merge them in place.
+    let holeTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastHoleFetchAt = 0;
+    const lastGapIsHole = (): boolean => {
+      const spanMin = parseTimeframe(slotRef.current.timeframe)?.approxMinutes ?? 0;
+      // Intraday only; daily bars skip weekends and holidays by design.
+      if (spanMin <= 0 || spanMin > 60 || isAreaChartRef.current) return false;
+      const list = chart.getDataList();
+      if (list.length < 2) return false;
+      const gap = list[list.length - 1].timestamp - list[list.length - 2].timestamp;
+      const span = spanMin * 60_000;
+      // Longer gaps are session breaks (overnight, lunch, an RTH-only filter).
+      return gap > span * 1.5 && gap <= span * 10;
+    };
+    const fillHole = async () => {
+      lastHoleFetchAt = Date.now();
+      const cur = slotRef.current;
+      const seq = loadSeqRef.current;
+      let fresh: Candle[];
+      try {
+        fresh = await window.tradingAPI.getKlines({
+          instrument: cur.instrument,
+          timeframe: cur.timeframe,
+          limit: 120,
+          fqt: settingsRef.current.defaultFqt,
+          sessionFilter: effectiveSessionFilterRef.current,
+        });
+      } catch {
+        return;
+      }
+      const feed = liveCbRef.current;
+      if (seq !== loadSeqRef.current || replayDataRef.current || chartRef.current !== chart || !feed) {
+        return;
+      }
+      const list = chart.getDataList();
+      const merged = mergeFetchedBars(list, fresh as KLineData[]);
+      if (!merged || (merged.append.length === 0 && !merged.changedOlder)) return;
+      const last = list[list.length - 1];
+      if (merged.append.length > 0) {
+        for (const bar of merged.append) feed(bar);
+      } else if (last) {
+        feed(last);
+      }
+      refreshHudAfterData(chart);
+      setDataRev((n) => n + 1);
+    };
+    const checkForHole = () => {
+      if (holeTimer !== null || Date.now() - lastHoleFetchAt < 60_000 || !lastGapIsHole()) return;
+      // The data source reconciles a few seconds after a new bar; give it the first try.
+      holeTimer = setTimeout(() => {
+        holeTimer = null;
+        void fillHole();
+      }, 15_000);
+    };
+
     const flushLive = () => {
       cancelLiveFlush();
       if (replayDataRef.current || !liveCbRef.current) {
@@ -911,8 +1121,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         if (applyLiveCandle(candle)) changed = true;
       }
       if (changed) {
-        syncLastBarHud(chart);
+        refreshHudAfterData(chart);
         setDataRev((n) => n + 1);
+        checkForHole();
       }
     };
 
@@ -1226,7 +1437,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                   } else if (merged.changedOlder && last) {
                     feed!(last);
                   }
-                  syncLastBarHud(chart);
+                  refreshHudAfterData(chart);
                   setDataRev((n) => n + 1);
                 }
               })
@@ -1425,11 +1636,15 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       ),
       slotRef.current.intraday === true,
     );
-    syncYAxisAutoState();
+    syncYAxisAutoState(true);
 
     syncIndicatorsOnChart(
       chart,
-      initialIndicators,
+      indicatorsOnChart(
+        initialIndicators,
+        splitViewRef.current,
+        settingsRef.current.volumeDisplayMode,
+      ),
       useAppStore.getState().scripts,
       el.clientHeight,
       {
@@ -1439,6 +1654,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         timeframe: slotRef.current.timeframe,
         fundamentalsEntry: fundamentalsEntryRef.current,
         unitMode: slotRef.current.instrument.market === 'US' ? 'intl' : 'cn',
+        minCandleShare: splitViewRef.current ? SPLIT_MIN_CANDLE_SHARE : undefined,
       },
     );
     syncSubPaneRects();
@@ -1472,14 +1688,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             ? effectiveSessionFilterRef.current === 'regular'
             : Boolean(settingsRef.current.usRegularHoursOnly);
         const now = Date.now();
-        const dataList = chart.getDataList();
-        const closeStampedRthOnly = isUsSessionInstrument(cur.instrument)
-          ? isCloseStampedRthOnlySeries(dataList.slice(-40).map((b) => b.timestamp))
-          : false;
         if (
           !shouldShowBarCountdown(cur.instrument, cur.timeframe, data.timestamp, now, {
             usRegularOnly: regularOnly,
-            closeStampedRthOnly,
+            closeStampedRthOnly: closeStampedRthOnlyRef.current,
           })
         ) {
           return '';
@@ -1493,10 +1705,14 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
     let lastContainerHeight = el.clientHeight;
     let lastContainerWidth = el.clientWidth;
+    hostSizeRef.current = { width: lastContainerWidth, height: lastContainerHeight };
+    hostRectRef.current = el.getBoundingClientRect();
     const ro = new ResizeObserver(() => {
       chart.resize();
       const nextHeight = el.clientHeight;
       const nextWidth = el.clientWidth;
+      hostSizeRef.current = { width: nextWidth, height: nextHeight };
+      hostRectRef.current = el.getBoundingClientRect();
       if (
         isAreaChartRef.current &&
         nextWidth > 0 &&
@@ -1526,12 +1742,14 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           getActiveIndicators(slotRef.current),
           nextHeight,
           settingsRef.current.volumeDisplayMode,
+          slotRef.current.instrument.market === 'US' ? 'intl' : 'cn',
+          splitViewRef.current ? SPLIT_MIN_CANDLE_SHARE : undefined,
         );
       } else if (nextHeight > 0) {
         lastContainerHeight = nextHeight;
       }
       syncSubPaneRects();
-      setViewRev((n) => n + 1);
+      scheduleViewRev(true);
       // The chart lays out its panes on a later frame; measure again once it has,
       // or the sub-pane legends stay at the old positions until the next data tick.
       requestAnimationFrame(() => {
@@ -1543,6 +1761,15 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
     return () => {
       clearEmptyRetry();
+      if (viewRevRafRef.current !== null) {
+        cancelAnimationFrame(viewRevRafRef.current);
+        viewRevRafRef.current = null;
+      }
+      if (hudRafRef.current !== null) {
+        cancelAnimationFrame(hudRafRef.current);
+        hudRafRef.current = null;
+      }
+      pendingHudRef.current = null;
       commitDraggedPaneHeights();
       window.removeEventListener('mouseup', onWindowPointerDone, true);
       window.removeEventListener('pointerup', onWindowPointerDone, true);
@@ -1555,6 +1782,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       chart.unsubscribeAction('onScroll', onViewChange);
       chart.unsubscribeAction('onVisibleRangeChange', onViewChange);
       offLive();
+      if (holeTimer !== null) clearTimeout(holeTimer);
       offReset();
       cancelLiveFlush();
       liveBuffer.clear();
@@ -1603,6 +1831,18 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     return chartRef.current?.getDataList() ?? [];
   })();
 
+  const eventMarksActive =
+    settings.eventMarks !== false &&
+    (slot.instrument.market === 'CN_A' ||
+      slot.instrument.market === 'HK' ||
+      slot.instrument.market === 'US');
+  needsViewRevRef.current =
+    slotAlerts.length > 0 ||
+    eventMarksActive ||
+    textEdit !== null ||
+    replay?.phase === 'run' ||
+    !yAxisAuto;
+
   const areaBaseline = isAreaChart
     ? resolveAreaBaseline(chartDataList, {
         instrument: slot.instrument,
@@ -1610,7 +1850,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         fallbackTimezone: settings.timezone,
         prevDayClose: areaDayInfo.prevDayClose,
         sameDayRthClose: areaDayInfo.sameDayRthClose,
-        quotePrevClose: areaDayInfo.isLatestTradingDay ? slotQuote?.prevClose : undefined,
+        quotePrevClose: areaDayInfo.isLatestTradingDay ? areaQuotePrevClose : undefined,
       })
     : null;
 
@@ -1647,9 +1887,14 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   // Mirrors the formatExtendText rule set up with the chart, so the price tag knows
   // whether to join with the countdown row underneath.
   const latestBarTs = chartDataList.length > 0 ? chartDataList[chartDataList.length - 1].timestamp : null;
-  const chartCloseStampedRthOnly = isUsSession
-    ? isCloseStampedRthOnlySeries(chartDataList.slice(-40).map((b) => b.timestamp))
-    : false;
+  const chartCloseStampedRthOnly = useMemo(() => {
+    void dataRev;
+    if (!isUsSession) return false;
+    const list = chartRef.current?.getDataList() ?? [];
+    if (list.length === 0) return false;
+    return isCloseStampedRthOnlySeries(list.slice(-40).map((b) => b.timestamp));
+  }, [isUsSession, dataRev]);
+  closeStampedRthOnlyRef.current = chartCloseStampedRthOnly;
   const countdownShown =
     settings.showLastPriceLine &&
     settings.showBarCountdown !== false &&
@@ -1766,6 +2011,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       hasOverlayVolume,
       isAreaChart,
     );
+    // That reset the candle axis gap; put the HUD clearance back.
+    candleTopGapRef.current = null;
+    syncCandleTopGap();
     if (isAreaChart && areaTimelineStateRef.current) {
       const tlState = areaTimelineStateRef.current;
       syncAreaSessionXAxis(chart, {
@@ -1977,7 +2225,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       setEmptyDataNotice(null);
       // The old bars stay on screen (dimmed) until the new series arrives;
       // never show their OHLC under the new symbol's name.
-      if (instChanged || tfChanged) setHudBar(null);
+      if (instChanged || tfChanged) commitHudBar(null);
       if (instChanged) {
         resetChartYAxisAutoScale(chart);
         syncYAxisAutoState();
@@ -2061,7 +2309,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     if (!chart) return;
     syncIndicatorsOnChart(
       chart,
-      activeIndicators,
+      indicatorsOnChart(activeIndicators, splitView, settings.volumeDisplayMode),
       scripts,
       hostRef.current?.clientHeight,
       {
@@ -2071,13 +2319,35 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         timeframe: slot.timeframe,
         fundamentalsEntry,
         unitMode: fundamentalUnitMode,
+        minCandleShare: splitView ? SPLIT_MIN_CANDLE_SHARE : undefined,
       },
     );
     syncSubPaneRects();
     requestAnimationFrame(() => syncSubPaneRects());
+    // Older saves hold sub-pane heights in px; store them as shares of the full-size
+    // chart they were set in, so split views scale them down instead of squeezing the
+    // candles.
+    const hostHeight = hostRef.current?.clientHeight ?? 0;
+    if (!splitView && hostHeight > 0) {
+      const legacy: Record<string, number> = {};
+      for (const ind of activeIndicators) {
+        if (
+          ind.paneHeight !== undefined &&
+          ind.paneRatio === undefined &&
+          !ind.paneCollapsed &&
+          getEffectiveIndicatorPaneType(ind, settings.volumeDisplayMode) === 'sub'
+        ) {
+          legacy[ind.instanceId] = ind.paneHeight;
+        }
+      }
+      if (Object.keys(legacy).length > 0) {
+        useAppStore.getState().updateIndicatorPaneHeights(slot.slotId, legacy, hostHeight);
+      }
+    }
   }, [
     activeIndicators,
     slot.timeframe,
+    splitView,
     scripts,
     scriptRevision,
     settings.volumeDisplayMode,
@@ -2401,6 +2671,20 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
+  // Esc on the active pane clears a finished measure (other Esc handlers still run).
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !isActiveRef.current) return;
+      const chart = chartRef.current;
+      if (chart && removeTransientDrawings(chart)) {
+        setSelectedOverlayId(null);
+        setDrawingUiRev((n) => n + 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const pickReplayIndexAt = (x: number) => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -2653,8 +2937,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     setDrawingUiRev((n) => n + 1);
   };
 
-  const hostW = hostRef.current?.clientWidth ?? 600;
-  const hostH = hostRef.current?.clientHeight ?? 400;
+  const hostW = hostSizeRef.current.width || 600;
+  const hostH = hostSizeRef.current.height || 400;
   const tooltipCardWidth = 188;
   const tooltipTurnover = hoverTooltip
     ? formatTurnoverCompact(hoverTooltip.bar.turnover)
@@ -2680,14 +2964,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     if (!isUsIntraday || effectiveSessionFilter !== 'all') return null;
     const s = classifyUsSession(ts);
     if (s === 'regular') return null;
-    if (s === 'post') {
-      const dataList = chartRef.current?.getDataList() ?? [];
-      if (
-        dataList.length > 0 &&
-        isCloseStampedRthOnlySeries(dataList.map((b) => b.timestamp))
-      ) {
-        return null;
-      }
+    if (s === 'post' && chartCloseStampedRthOnly) {
+      return null;
     }
     return s;
   };
@@ -2877,13 +3155,27 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
   const overlayIndicators: IndicatorInstance[] = [];
   const subIndicators: IndicatorInstance[] = [];
+  /** Split view: collapsed sub-panes (with what is merged into them), listed with the main pane's indicators. */
+  const foldedSubIndicators: IndicatorInstance[] = [];
   for (const ind of activeIndicators) {
     if (getEffectiveIndicatorPaneType(ind, settings.volumeDisplayMode) === 'overlay') {
       overlayIndicators.push(ind);
+    } else if (splitView && ind.paneCollapsed) {
+      foldedSubIndicators.push(ind);
     } else {
       subIndicators.push(ind);
     }
   }
+  // The HUD stays inside the candle pane; a long indicator list scrolls there.
+  let candlePaneBottom: number | null = null;
+  for (const ind of subIndicators) {
+    const top = subPaneRects[ind.instanceId]?.top;
+    if (typeof top === 'number' && (candlePaneBottom === null || top < candlePaneBottom)) {
+      candlePaneBottom = top;
+    }
+  }
+  const hudMaxHeight = candlePaneBottom !== null ? Math.max(60, candlePaneBottom - 16) : undefined;
+  const listedIndicatorCount = overlayIndicators.length + foldedSubIndicators.length;
 
   const getIndicatorMetaView = (ind: IndicatorInstance, isOverlayVol: boolean) => {
     if (ind.kind === 'fundamental') {
@@ -2906,7 +3198,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         : undefined;
     const paramVals = builtinMeta
       ? resolveBuiltinCalcParams(builtinMeta, ind)
-      : Object.values(ind.params);
+      : Object.values(ind.params)
+          .filter((v) => {
+            if (typeof v === 'boolean') return false;
+            if (typeof v === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v.trim())) return false;
+            return v !== '';
+          })
+          .slice(0, 4);
     const dotCount = isOverlayVol
       ? 0
       : builtinMeta
@@ -2971,7 +3269,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
   return (
     <div
-      className={`chart-pane ${isActive && showActiveRing ? 'active-multi' : ''} ${
+      className={`chart-pane ${splitView ? 'is-split' : ''} ${isActive && showActiveRing ? 'active-multi' : ''} ${
         replay?.phase === 'select' ? 'replay-selecting' : ''
       }`}
       onMouseDown={() => setActiveSlot(slot.slotId)}
@@ -2979,21 +3277,40 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       <div
         className={`chart-canvas-host${loadingPhase === 'running' ? ' is-loading' : ''}`}
         ref={hostRef}
+        onMouseEnter={(e) => {
+          hostRectRef.current = e.currentTarget.getBoundingClientRect();
+        }}
         onMouseMove={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect();
+          if (isPointerDownRef.current) {
+            syncYAxisAutoState();
+            return;
+          }
+          if (!settingsRef.current.showHoverCard && replay?.phase !== 'select') {
+            return;
+          }
+          const rect = hostRectRef.current ?? e.currentTarget.getBoundingClientRect();
+          const relX = e.clientX - rect.left;
           pointerPosRef.current = {
-            x: e.clientX - rect.left,
+            x: relX,
             y: e.clientY - rect.top,
           };
           if (replay?.phase === 'select') {
-            setReplayHoverX(e.clientX - rect.left);
+            setReplayHoverX(relX);
           }
-          if (isPointerDownRef.current) {
-            syncYAxisAutoState();
+        }}
+        onMouseDownCapture={(e) => {
+          // A finished measure is a one-off reading: the next click clears it. Runs
+          // before the chart sees the press, so the click that ends a measure keeps it.
+          if (e.button !== 0) return;
+          const chart = chartRef.current;
+          if (chart && removeTransientDrawings(chart)) {
+            setSelectedOverlayId(null);
+            setDrawingUiRev((n) => n + 1);
           }
         }}
         onMouseDown={(e) => {
           isPointerDownRef.current = true;
+          hostRectRef.current = e.currentTarget.getBoundingClientRect();
           setHoverTooltip(null);
           replayPressRef.current = { x: e.clientX, y: e.clientY };
         }}
@@ -3023,6 +3340,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         }}
         onMouseLeave={() => {
           isPointerDownRef.current = false;
+          crosshairXRef.current = null;
           setHoverTooltip(null);
           setReplayHoverX(null);
           if (chartRef.current) {
@@ -3092,7 +3410,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             chart={chartRef.current}
             instrument={slot.instrument}
             timeframe={slot.timeframe}
-            rev={viewRev * 100000 + dataRev}
+            dataRev={dataRev}
+            viewRev={viewRev}
           />
         )}
 
@@ -3314,7 +3633,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         )}
 
         {/* Floating Chart HUD */}
-        <div className="chart-hud">
+        <div className="chart-hud" style={{ maxHeight: hudMaxHeight }}>
           <div className="hud-top-row">
             <strong style={{ fontSize: 'var(--ui-font-size)', color: 'var(--text-primary)' }}>
               {slot.instrument.name}
@@ -3329,7 +3648,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
             {hudBar && (
               <div className="hud-ohlc mono">
-                <span style={{ color: 'var(--text-muted)' }}>
+                <span className="hud-opt-time" style={{ color: 'var(--text-muted)' }}>
                   {formatCandleTimestamp(hudBar.timestamp, slot.timeframe, settings.timezone)}
                 </span>
                 {hudSession && (
@@ -3351,26 +3670,28 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                       {hudDiffPct.toFixed(2)}%)
                     </span>
                     {hudVwap !== null && (
-                      <span style={{ color: '#e5a93b' }}>
+                      <span className="hud-opt-ohl" style={{ color: '#e5a93b' }}>
                         均 {hudVwap.toFixed(effectivePrecision)}
                       </span>
                     )}
-                    <span style={{ color: 'var(--text-muted)' }}>
+                    <span className="hud-opt-vol" style={{ color: 'var(--text-muted)' }}>
                       量 {formatVolumeCompact(hudBar.volume)}
                     </span>
                     {hudTurnover && (
-                      <span style={{ color: 'var(--text-muted)' }}>额 {hudTurnover}</span>
+                      <span className="hud-opt-turnover" style={{ color: 'var(--text-muted)' }}>
+                        额 {hudTurnover}
+                      </span>
                     )}
                   </>
                 ) : (
                   <>
-                    <span>
+                    <span className="hud-opt-ohl">
                       开 <span style={{ color: barColor }}>{hudBar.open.toFixed(effectivePrecision)}</span>
                     </span>
-                    <span>
+                    <span className="hud-opt-ohl">
                       高 <span style={{ color: barColor }}>{hudBar.high.toFixed(effectivePrecision)}</span>
                     </span>
-                    <span>
+                    <span className="hud-opt-ohl">
                       低 <span style={{ color: barColor }}>{hudBar.low.toFixed(effectivePrecision)}</span>
                     </span>
                     <span>
@@ -3381,11 +3702,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                       {barDiff.toFixed(effectivePrecision)} ({barPct >= 0 ? '+' : ''}
                       {barPct.toFixed(2)}%)
                     </span>
-                    <span style={{ color: 'var(--text-muted)' }}>
+                    <span className="hud-opt-vol" style={{ color: 'var(--text-muted)' }}>
                       量 {formatVolumeCompact(hudBar.volume)}
                     </span>
                     {hudTurnover && (
-                      <span style={{ color: 'var(--text-muted)' }}>额 {hudTurnover}</span>
+                      <span className="hud-opt-turnover" style={{ color: 'var(--text-muted)' }}>
+                        额 {hudTurnover}
+                      </span>
                     )}
                   </>
                 )}
@@ -3442,7 +3765,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             </div>
           )}
 
-          {overlayIndicators.length > 0 && (
+          {listedIndicatorCount > 0 && (
             <button
               className="hud-ind-toggle"
               onClick={(e) => {
@@ -3451,11 +3774,11 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               }}
             >
               {indicatorsCollapsed ? <ChevronRightSmallIcon /> : <ChevronDownSmallIcon />}
-              <span>指标 {overlayIndicators.length}</span>
+              <span>指标 {listedIndicatorCount}</span>
             </button>
           )}
 
-          {!indicatorsCollapsed && overlayIndicators.length > 0 && (
+          {!indicatorsCollapsed && listedIndicatorCount > 0 && (
             <div className="hud-ind-list">
               {overlayIndicators.map((ind) => {
                 const isOverlayVol = isOverlayVolumeIndicator(
@@ -3510,6 +3833,52 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
                     <div className="hud-ind-actions">
                       {renderIndicatorActionButtons(ind, true)}
+                    </div>
+                  </div>
+                );
+              })}
+              {foldedSubIndicators.map((ind) => {
+                const { paramVals, dotStyles } = getIndicatorMetaView(ind, false);
+                return (
+                  <div
+                    key={ind.instanceId}
+                    className="hud-ind-row folded-sub"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleIndicatorPaneCollapsed(slot.slotId, ind.instanceId);
+                    }}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      className="sub-pane-collapse-btn"
+                      aria-label="展开"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleIndicatorPaneCollapsed(slot.slotId, ind.instanceId);
+                      }}
+                    >
+                      <ChevronRight size={12} />
+                    </button>
+                    {dotStyles.length > 0 && (
+                      <span className="ind-hud-dots">
+                        {dotStyles.slice(0, 6).map((ds, i) => (
+                          <span
+                            key={i}
+                            className="ind-hud-dot"
+                            style={{ backgroundColor: ds.color }}
+                          />
+                        ))}
+                      </span>
+                    )}
+                    <span>{ind.title}</span>
+                    {paramVals.length > 0 && (
+                      <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 'var(--axis-font-size)' }}>
+                        {paramVals.join(', ')}
+                      </span>
+                    )}
+                    <div className="hud-ind-actions">
+                      {renderIndicatorActionButtons(ind, false)}
                     </div>
                   </div>
                 );
@@ -3870,4 +4239,4 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       )}
     </div>
   );
-};
+});

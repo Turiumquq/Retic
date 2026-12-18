@@ -34,16 +34,20 @@ describe('Chart Formatting Helpers', () => {
     assert.equal(formatVolumeCompact(-5), '--');
     assert.equal(formatVolumeCompact(0.456), '0.46');
     assert.equal(formatVolumeCompact(245), '245');
-    assert.equal(formatVolumeCompact(4250), '4.3K');
+    assert.equal(formatVolumeCompact(4250), '4250');
     assert.equal(formatVolumeCompact(125000), '12.50万');
     assert.equal(formatVolumeCompact(234000000), '2.34亿');
+    assert.equal(formatVolumeCompact(467500), '46.75万');
+    assert.equal(formatVolumeCompact(2630000), '263.0万');
+    assert.equal(formatVolumeCompact(60558300), '6056万');
+    assert.equal(formatVolumeCompact(99996000), '1.00亿');
   });
 
   it('formats turnover when positive and returns null when missing or zero', () => {
     assert.equal(formatTurnoverCompact(undefined), null);
     assert.equal(formatTurnoverCompact(0), null);
-    assert.equal(formatTurnoverCompact(512.5), '512.50');
-    assert.equal(formatTurnoverCompact(98000000), '9800.00万');
+    assert.equal(formatTurnoverCompact(512.4), '512');
+    assert.equal(formatTurnoverCompact(98000000), '9800万');
     assert.equal(formatTurnoverCompact(1250000000), '12.50亿');
   });
 });

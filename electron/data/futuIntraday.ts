@@ -163,13 +163,28 @@ export class FutuMinuteBucketAggregator {
   }
 
   /**
-   * Where a reconciliation fetch should start: the bucket before the forming one, so
-   * its final minute and anything missed between the two are fetched again.
+   * Where a reconciliation fetch should start: the oldest bucket kept. Finished bars
+   * get their final minute, and a bucket whose pushes never arrived is fetched again
+   * on every reconciliation until it leaves the kept window, so one failed fetch does
+   * not leave a permanent hole.
    */
   get reconcileFromMs(): number | null {
+    return this.oldestBucketStart;
+  }
+
+  /**
+   * `reconcileFromMs`, moved up to the oldest kept bucket that one fetch of `maxMs`
+   * still covers whole (long timeframes keep hours of buckets). Never later than the
+   * bucket before the forming one.
+   */
+  reconcileStartWithin(nowMs: number, maxMs: number): number | null {
     const starts = this.sortedStarts();
     if (starts.length === 0) return null;
-    return starts.length >= 2 ? starts[starts.length - 2] : starts[0];
+    const latestAllowed = starts.length >= 2 ? starts[starts.length - 2] : starts[0];
+    for (const start of starts) {
+      if (start >= latestAllowed || nowMs - start <= maxMs) return start;
+    }
+    return latestAllowed;
   }
 
   private get oldestBucketStart(): number | null {

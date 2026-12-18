@@ -1325,6 +1325,8 @@ html[data-theme='light'] .tab-bar-brand {
   flex: 1;
   min-height: 0;
   width: 100%;
+  container-type: inline-size;
+  container-name: chart-host;
 }
 
 /* High / low price tags on the price axis (positioned from ChartPane) */
@@ -1509,59 +1511,75 @@ html[data-theme='light'] .tab-bar-brand {
 
 .hud-ohlc {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  column-gap: 8px;
+  row-gap: 2px;
   font-family: var(--hud-font, var(--font-mono));
   font-size: var(--hud-size, var(--axis-font-size));
   color: var(--text-secondary);
 }
 
+/* Each reading wraps as a whole: never "开" over its number, or "3.90" over "亿". */
+.hud-top-row > *,
+.hud-ohlc > * {
+  white-space: nowrap;
+}
+
+/* Session of the bar: plain coloured text after the time, no chip. */
 .hud-session-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 5px;
-  height: 16px;
-  border-radius: 4px;
   font-size: var(--axis-font-size);
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: 0.01em;
+  font-weight: 500;
 }
 
 .hud-session-badge.pre {
-  background: rgba(245, 166, 35, 0.16);
   color: #f5b446;
-  border: 1px solid rgba(245, 166, 35, 0.32);
 }
 
 .hud-session-badge.post {
-  background: rgba(59, 130, 246, 0.16);
   color: #60a5fa;
-  border: 1px solid rgba(59, 130, 246, 0.32);
 }
 
 .hud-session-badge.overnight {
-  background: rgba(147, 112, 219, 0.16);
   color: #a78bfa;
-  border: 1px solid rgba(147, 112, 219, 0.32);
 }
 
 html[data-theme='light'] .hud-session-badge.pre {
-  background: rgba(217, 119, 6, 0.12);
   color: #b45309;
-  border-color: rgba(217, 119, 6, 0.28);
 }
 
 html[data-theme='light'] .hud-session-badge.post {
-  background: rgba(37, 99, 235, 0.11);
   color: #1d4ed8;
-  border-color: rgba(37, 99, 235, 0.28);
 }
 
 html[data-theme='light'] .hud-session-badge.overnight {
-  background: rgba(124, 58, 237, 0.1);
   color: #6d28d9;
-  border-color: rgba(124, 58, 237, 0.25);
+}
+
+/*
+ * The HUD drops readings as the pane narrows (split views). Below 1100px: the data goes
+ * on its own line, without the time (the crosshair label on the time axis has it),
+ * the session (the chart background shows it), turnover and the RTH hint. Below
+ * 640px: only the close and its change.
+ */
+@container chart-host (max-width: 1099px) {
+  .chart-hud .hud-rth-hint,
+  .chart-hud .hud-opt-time,
+  .chart-hud .hud-session-badge,
+  .chart-hud .hud-opt-turnover {
+    display: none;
+  }
+
+  .chart-hud .hud-ohlc {
+    flex-basis: 100%;
+  }
+}
+
+@container chart-host (max-width: 639px) {
+  .chart-hud .hud-opt-ohl,
+  .chart-hud .hud-opt-vol {
+    display: none;
+  }
 }
 
 .hud-rth-tag {
@@ -1738,11 +1756,20 @@ html[data-theme='light'] .area-vwap-btn.active {
   background: var(--bg-hud-hover);
 }
 
+.chart-hud > * {
+  flex-shrink: 0;
+}
+
 .hud-ind-list {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
+  flex-shrink: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
 }
 
 .hud-ind-row {
@@ -1761,6 +1788,28 @@ html[data-theme='light'] .area-vwap-btn.active {
 .hud-ind-row:hover {
   background: var(--bg-hud-hover);
   color: var(--text-primary);
+}
+
+/*
+ * Split views: indicator legends show only while the pointer is over the pane. The
+ * latest values stay readable on the price-axis tags meanwhile.
+ */
+.chart-pane.is-split .hud-ind-toggle,
+.chart-pane.is-split .hud-ind-list,
+.chart-pane.is-split .sub-pane-hud {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.chart-pane.is-split:hover .hud-ind-toggle,
+.chart-pane.is-split:hover .hud-ind-list,
+.chart-pane.is-split:hover .sub-pane-hud {
+  opacity: 1;
+}
+
+/* A collapsed sub-pane listed with the main pane's indicators (split views). */
+.hud-ind-row.folded-sub {
+  cursor: pointer;
 }
 
 .hud-ind-row.hidden-ind {

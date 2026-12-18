@@ -105,6 +105,19 @@ describe('Futu US intraday buckets', () => {
     );
   });
 
+  it('reconciles from the oldest kept bucket that one fetch still covers', () => {
+    const agg = new FutuMinuteBucketAggregator('1m', et('2026-12-08', '09:00'));
+    for (const hm of ['09:30', '09:31', '09:32', '09:33']) {
+      agg.ingest([bar(et('2026-12-08', hm), 1, 1, 1, 1, 1)]);
+    }
+    const now = et('2026-12-08', '09:33') + 20_000;
+    // A missed 09:31 push is still refetched while 09:30 is kept.
+    assert.equal(agg.reconcileStartWithin(now, 60 * 60_000), et('2026-12-08', '09:30'));
+    // A short window moves the start up, never past the bucket before the forming one.
+    assert.equal(agg.reconcileStartWithin(now, 90_000), et('2026-12-08', '09:32'));
+    assert.equal(agg.reconcileStartWithin(now, 1_000), et('2026-12-08', '09:32'));
+  });
+
   it('ignores minutes older than the buckets it keeps', () => {
     const agg = new FutuMinuteBucketAggregator('1m', et('2026-12-08', '09:00'));
     for (const hm of ['09:30', '09:31', '09:32', '09:33', '09:34']) {
