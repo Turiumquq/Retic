@@ -7,7 +7,7 @@ interface BentoCardProps {
   periodTag?: string;
   accentTone?: BentoAccentTone;
   hero?: boolean;
-  /** Hero glow and title marker colour (#rrggbb); defaults to market blue. */
+  /** Hero glow and title marker colour (#rrggbb); neutral grey when absent. */
   tint?: string;
   headerRight?: React.ReactNode;
   error?: string;
@@ -53,7 +53,9 @@ export const BentoCard: React.FC<BentoCardProps> = ({
       style={
         {
           '--stagger-delay': `${delayMs}ms`,
-          ...(tint ? { '--bento-tint': tint } : {}),
+          ...(tint
+            ? { '--bento-tint': tint, '--bento-tint-mix': 'var(--bento-tint-strength)' }
+            : {}),
         } as React.CSSProperties
       }
       onMouseMove={handleMouseMove}
