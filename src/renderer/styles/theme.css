@@ -5531,6 +5531,7 @@ html[data-theme='dark'] {
   --seg-7: #646568;
   --bento-spotlight: rgba(255, 255, 255, 0.055);
   --bento-tint-strength: 14%;
+  --heat-ink-strength: 60%;
 }
 
 html[data-theme='light'] {
@@ -5544,6 +5545,7 @@ html[data-theme='light'] {
   --seg-7: #555759;
   --bento-spotlight: rgba(23, 24, 26, 0.045);
   --bento-tint-strength: 11%;
+  --heat-ink-strength: 80%;
 }
 
 .wl-mode-tabs {
@@ -6720,7 +6722,7 @@ html[data-theme='light'] {
 
 .fund-heatmap-cells {
   display: grid;
-  gap: 4px;
+  gap: 3px;
 }
 
 .fund-heat-cell {
@@ -7114,25 +7116,24 @@ html[data-motion='reduced'] .fund-seg-thumb {
   margin-top: 0;
 }
 
-/* Heatmap: soft relative shading, numbers inside the cells. */
+/* Heatmap: light tint on a fixed scale, numbers inside the cells. */
 .fund-heat-cell {
   height: 26px;
   display: flex;
   align-items: center;
   justify-content: center;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 3px;
   overflow: hidden;
 }
 
 .fund-heat-cell.empty {
   background: transparent;
-  border: 1px dashed var(--border-subtle);
 }
 
 .fund-heat-val {
-  font-size: clamp(10px, 0.85vw, 11px);
-  font-weight: 600;
+  font-size: var(--ui-font-xs);
+  font-weight: 500;
   letter-spacing: -0.01em;
   white-space: nowrap;
   pointer-events: none;

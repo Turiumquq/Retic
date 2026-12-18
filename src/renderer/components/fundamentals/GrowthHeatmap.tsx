@@ -15,29 +15,40 @@ interface GrowthHeatmapProps {
   fastFade?: boolean;
 }
 
+/** Moves at or past these sizes get the deepest tint: growth in %, margin in pp. */
+const GROWTH_FULL_SCALE = 300;
+const MARGIN_FULL_SCALE = 5;
+
+/** Values that print as zero ("0.0", "0%") are drawn and signed as zero. */
+function isShownAsZero(val: number, isMarginDelta: boolean): boolean {
+  return Math.abs(val) < (isMarginDelta ? 0.05 : 0.5);
+}
+
 /**
- * Color intensity is relative to the row's largest move (sqrt-compressed), so a
- * hyper-growth stock (+500%) still shows contrast between its quarters instead
- * of every cell hitting the darkest shade.
+ * A tint on a fixed scale (mildly compressed), so the same shade means the
+ * same size of move on every stock and row. Text keeps one deep up/down colour
+ * instead of flipping to white on darker cells.
  */
-function heatCellStyle(val: number | undefined, rowMaxAbs: number): React.CSSProperties {
+function heatCellStyle(val: number | undefined, isMarginDelta: boolean): React.CSSProperties {
   if (typeof val !== 'number' || !Number.isFinite(val)) {
     return {};
   }
-  if (Math.abs(val) < 1e-6 || rowMaxAbs < 1e-9) {
-    return { backgroundColor: 'var(--bg-subtle)' };
+  if (isShownAsZero(val, isMarginDelta)) {
+    return { backgroundColor: 'var(--bg-subtle)', color: 'var(--text-muted)' };
   }
-  const t = Math.sqrt(Math.min(1, Math.abs(val) / rowMaxAbs));
-  const pct = Math.round(14 + t * 58); // 14% .. 72% of the up/down color
+  const full = isMarginDelta ? MARGIN_FULL_SCALE : GROWTH_FULL_SCALE;
+  const t = Math.pow(Math.min(1, Math.abs(val) / full), 0.7);
+  const pct = Math.round(8 + t * 44); // 8% .. 52% of the up/down color
   const baseColor = val > 0 ? 'var(--up-color)' : 'var(--down-color)';
   return {
     backgroundColor: `color-mix(in srgb, ${baseColor} ${pct}%, var(--bg-surface-2))`,
-    color: pct >= 46 ? '#fff' : 'var(--text-secondary)',
+    color: `color-mix(in srgb, ${baseColor} var(--heat-ink-strength), var(--text-primary))`,
   };
 }
 
 function shortValueText(val: number | undefined, isMarginDelta: boolean): string {
   if (typeof val !== 'number' || !Number.isFinite(val)) return '';
+  if (isShownAsZero(val, isMarginDelta)) return isMarginDelta ? '0.0' : '0%';
   const sign = val > 0 ? '+' : val < 0 ? '−' : '';
   const abs = Math.abs(val);
   if (isMarginDelta) return `${sign}${abs.toFixed(1)}`;
@@ -83,11 +94,13 @@ export const GrowthHeatmap: React.FC<GrowthHeatmapProps> = ({
                 color:
                   typeof hovered.value !== 'number'
                     ? 'var(--text-muted)'
-                    : hovered.value > 0
-                      ? 'var(--up-color)'
-                      : hovered.value < 0
-                        ? 'var(--down-color)'
-                        : 'var(--text-secondary)',
+                    : Math.abs(hovered.value) < 0.05
+                      ? 'var(--text-secondary)'
+                      : hovered.value > 0
+                        ? 'var(--up-color)'
+                        : hovered.value < 0
+                          ? 'var(--down-color)'
+                          : 'var(--text-secondary)',
               }}
             >
               {hovered.isMarginDelta
@@ -112,12 +125,6 @@ export const GrowthHeatmap: React.FC<GrowthHeatmapProps> = ({
           <div className="fund-heatmap-grid">
             {rows.map((row) => {
               const isMarginDelta = row.key === 'grossMarginDelta';
-              const rowMaxAbs = Math.max(
-                0,
-                ...row.cells.map((c) =>
-                  typeof c.value === 'number' && Number.isFinite(c.value) ? Math.abs(c.value) : 0,
-                ),
-              );
               return (
                 <div key={row.key} className="fund-heatmap-row">
                   <div className="fund-heatmap-row-label">{row.label}</div>
@@ -136,7 +143,7 @@ export const GrowthHeatmap: React.FC<GrowthHeatmapProps> = ({
                           key={cell.reportDate}
                           className={`fund-heat-cell ${typeof cell.value === 'number' ? '' : 'empty'} ${animateCells ? 'animate' : ''}`}
                           style={{
-                            ...heatCellStyle(cell.value, rowMaxAbs),
+                            ...heatCellStyle(cell.value, isMarginDelta),
                             ['--cell-delay' as string]: `${cIdx * 24}ms`,
                           }}
                           onMouseEnter={() =>
