@@ -3996,6 +3996,10 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
                   settings.volumeDisplayMode,
                 );
                 const { paramVals, dotStyles } = getIndicatorMetaView(ind, isOverlayVol);
+                const legends =
+                  !isOverlayVol && ind.visible && hudBar && chartRef.current
+                    ? getIndicatorLegendValues(chartRef.current, ind.instanceId, hudBar.dataIndex)
+                    : [];
 
                 return (
                   <div
@@ -4040,6 +4044,18 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
                           {paramVals.join(', ')}
                         </span>
                       )
+                    )}
+                    {legends.length > 0 && (
+                      <span className="sub-pane-legends mono">
+                        {legends.map((item, li) => (
+                          <span key={`${item.label}-${li}`} className="sub-pane-legend-item">
+                            <span style={{ color: 'var(--text-muted)' }}>{item.label}</span>
+                            <span style={{ color: item.color ?? 'var(--text-primary)' }}>
+                              {item.value}
+                            </span>
+                          </span>
+                        ))}
+                      </span>
                     )}
 
                     <div className="hud-ind-actions">
