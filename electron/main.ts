@@ -10,6 +10,7 @@ import {
   Notification,
   powerMonitor,
   screen,
+  session,
   shell,
   type WebContents,
 } from 'electron';
@@ -109,20 +110,45 @@ function ipv4FirstLookup(
 
 const connectOpts = { lookup: ipv4FirstLookup };
 
-setGlobalDispatcher(
-  hasProxyEnv
-    ? new EnvHttpProxyAgent({
-        keepAliveTimeout: 60_000,
-        keepAliveMaxTimeout: 120_000,
-        noProxy: mergedNoProxy,
-        connect: connectOpts,
-      })
-    : new Agent({
-        keepAliveTimeout: 60_000,
-        keepAliveMaxTimeout: 120_000,
-        connect: connectOpts,
-      }),
-);
+/** `proxyUrl`: route through this proxy (from the system settings) instead of the env vars. */
+function createDispatcher(proxyUrl?: string): Agent | EnvHttpProxyAgent {
+  const base = { keepAliveTimeout: 60_000, keepAliveMaxTimeout: 120_000, connect: connectOpts };
+  if (proxyUrl) {
+    return new EnvHttpProxyAgent({ ...base, httpProxy: proxyUrl, httpsProxy: proxyUrl, noProxy: mergedNoProxy });
+  }
+  return hasProxyEnv ? new EnvHttpProxyAgent({ ...base, noProxy: mergedNoProxy }) : new Agent(base);
+}
+
+setGlobalDispatcher(createDispatcher());
+
+/**
+ * Started from Explorer, the app has no HTTP(S)_PROXY even when Windows has a system
+ * proxy (Clash, v2rayN…), so Node's fetch went direct while every browser used the
+ * proxy: Binance timed out and crypto fell back to Gate. Follow the system proxy,
+ * re-checking it so switching the proxy off or on applies without a restart.
+ */
+let systemProxyUrl: string | null = null;
+
+/** First usable entry of a PAC-style answer: "PROXY 127.0.0.1:7897; DIRECT" → http://127.0.0.1:7897. */
+function parseSystemProxy(rule: string): string | null {
+  const first = rule.split(';')[0]?.trim() ?? '';
+  const match = /^(PROXY|HTTPS)\s+(\S+)$/i.exec(first);
+  if (!match) return null;
+  return `${match[1].toUpperCase() === 'HTTPS' ? 'https' : 'http'}://${match[2]}`;
+}
+
+async function syncSystemProxy(): Promise<void> {
+  if (hasProxyEnv) return;
+  let next: string | null = null;
+  try {
+    next = parseSystemProxy(await session.defaultSession.resolveProxy('https://api.binance.com'));
+  } catch {
+    return;
+  }
+  if (next === systemProxyUrl) return;
+  systemProxyUrl = next;
+  setGlobalDispatcher(createDispatcher(next ?? undefined));
+}
 
 // CRITICAL: Redirect ALL Electron userData / sessionData / cache paths off C: drive
 // into a portable `userdata/` folder alongside the project / executable, while
@@ -1305,6 +1331,8 @@ function registerIpcHandlers(): void {
 }
 
 void app.whenReady().then(() => {
+  void syncSystemProxy();
+  setInterval(() => void syncSystemProxy(), 30_000);
   store = new LocalStore(portableUserDataDir);
   logoCache = new LogoCache(portableUserDataDir);
   fundamentalsCache = new FundamentalsCache(portableUserDataDir);

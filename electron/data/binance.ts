@@ -59,7 +59,8 @@ const POPULAR_CRYPTO: Instrument[] = [
   { id: 'TONUSDT', symbol: 'TONUSDT', name: 'Toncoin / USDT', market: 'CRYPTO', source: 'binance', exchange: 'Binance', pricePrecision: 3, volumePrecision: 2 },
 ];
 
-let cachedPairs: { ts: number; items: Instrument[]; key: string } | null = null;
+/** `fallback`: the list came from the backup source, so the preferred one is retried sooner. */
+let cachedPairs: { ts: number; items: Instrument[]; key: string; fallback: boolean } | null = null;
 let inFlightPairsLoad: { key: string; promise: Promise<Instrument[]> } | null = null;
 const lastFailedAtByKey = new Map<string, number>();
 
@@ -293,9 +294,14 @@ async function fetchBinanceExchangePairs(
   timeoutMs = 3500,
 ): Promise<Instrument[]> {
   const base = restBaseUrl.replace(/\/$/, '');
-  const res = await fetch(`${base}/api/v3/exchangeInfo?permissions=SPOT`, {
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  // Only trading symbols, no permission sets: ~55 KB gzipped instead of ~340 KB, which
+  // decides whether the list arrives in time over a slow direct link (mainland China).
+  const res = await fetch(
+    `${base}/api/v3/exchangeInfo?permissions=SPOT&symbolStatus=TRADING&showPermissionSets=false`,
+    {
+      signal: AbortSignal.timeout(timeoutMs),
+    },
+  );
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const json = (await res.json()) as {
     symbols?: Array<{
@@ -348,7 +354,8 @@ export function warmupCryptoPairs(options?: CryptoSearchOptions): void {
   const gateRestUrl = (options?.gateRestUrl || 'https://api.gateio.ws').trim();
   const key = `${cryptoProvider}|${binanceRestUrl}|${gateRestUrl}`;
 
-  if (cachedPairs && cachedPairs.key === key && Date.now() - cachedPairs.ts < PAIR_CACHE_TTL_MS) {
+  const cacheTtl = cachedPairs?.fallback ? PAIR_FAIL_COOLDOWN_MS : PAIR_CACHE_TTL_MS;
+  if (cachedPairs && cachedPairs.key === key && Date.now() - cachedPairs.ts < cacheTtl) {
     return;
   }
   if (inFlightPairsLoad && inFlightPairsLoad.key === key) {
@@ -372,11 +379,11 @@ export function warmupCryptoPairs(options?: CryptoSearchOptions): void {
             () => fetchGateExchangePairs(gateRestUrl, 30_000),
           ];
 
-    for (const load of loaders) {
+    for (const [index, load] of loaders.entries()) {
       try {
         const items = await load();
         if (items.length > 0) {
-          cachedPairs = { ts: Date.now(), items, key };
+          cachedPairs = { ts: Date.now(), items, key, fallback: index > 0 };
           lastFailedAtByKey.delete(key);
           return items;
         }
