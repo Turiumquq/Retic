@@ -17,7 +17,7 @@ import {
   resolvePointDataIndex,
   type Point2D,
 } from './overlayMath.js';
-import { handlesActive, hoveredFigureKey } from './overlayInteraction.js';
+import { handlesActive, hoveredFigureKey, overlaySelected } from './overlayInteraction.js';
 
 /**
  * Placed with one click; the adapter then fills in the target, stop and right
@@ -232,6 +232,10 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
         styles: { style: 'solid', color: cfg.color || '#d4d4d8', size: cfg.lineWidth ?? 1.5 },
       });
 
+      const drawing = (overlay as { isDrawing?: () => boolean }).isDrawing?.() ?? false;
+      // Prices, P&L and the middle card only while the drawing is selected:
+      // a click shows them, a click elsewhere hides them.
+      const showInfo = !drawing && overlaySelected(chart, overlay.id);
       const midX = leftX + width / 2;
       const size = computePositionSize({
         account: cfg.posAccount ?? 0,
@@ -253,7 +257,7 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
 
       // Text is sized to the box: the middle card takes about three quarters
       // of the box's width, so zooming the bars in or out scales it with the
-      // box (11 to 14px). A box too narrow to hold it at 11px gets no card.
+      // box (11 to 14px).
       const family = chart.getStyles()?.overlay?.text?.family || 'sans-serif';
       const MIN_FONT = 11;
       const MAX_FONT = 14;
@@ -273,7 +277,7 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
         paddingBottom: Math.round(fontSize * 0.2),
       });
 
-      figures.push(
+      if (showInfo) figures.push(
         {
           type: 'text',
           ignoreEvent: true,
@@ -300,14 +304,14 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
         },
       );
 
-      // Two-line card centred on the entry line in the middle of the box.
+      // Two-line card centred on the entry line in the middle of the box. A
+      // box too small for it still gets it: it only shows while selected.
       const lineHeight = Math.round(fontSize * 1.35);
       const padX = Math.round(fontSize * 0.55);
       const padY = Math.round(fontSize * 0.3);
       const cardW = Math.ceil((textW12 * fontSize) / 12) + padX * 2;
       const cardH = infoLines.length * lineHeight + padY * 2;
-      const boxH = Math.abs(stopY - targetY);
-      if (cardW <= width - 4 && cardH <= boxH) {
+      if (showInfo) {
         const cardX = midX - cardW / 2;
         const cardY = entryY - cardH / 2;
         figures.push({
@@ -344,7 +348,6 @@ function registerPositionOverlay(name: 'longPosition' | 'shortPosition'): void {
         });
       }
 
-      const drawing = (overlay as { isDrawing?: () => boolean }).isDrawing?.() ?? false;
       if (!drawing && handlesActive(chart, overlay.id)) {
         const point = chart.getStyles().overlay.point;
         const topY = Math.min(targetY, stopY);
