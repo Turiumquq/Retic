@@ -1,7 +1,7 @@
 {
   "name": "retic",
   "productName": "Retic",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "license": "GPL-3.0",
   "description": "Personal no-VPN, zero-login, multi-market TradingView-like desktop terminal",

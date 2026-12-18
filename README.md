@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Turiumquq/Retic/releases"><img src="https://img.shields.io/badge/release-v1.0.0-57606a?style=flat-square&labelColor=24292f" alt="Release v1.0.0"></a>
+  <a href="https://github.com/Turiumquq/Retic/releases"><img src="https://img.shields.io/badge/release-v1.1.0-57606a?style=flat-square&labelColor=24292f" alt="Release v1.1.0"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-57606a?style=flat-square&labelColor=24292f" alt="Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-57606a?style=flat-square&labelColor=24292f" alt="GPL-3.0 License"></a>
 </p>
@@ -41,7 +41,7 @@ A 股、港股、美股、外汇、期货、加密货币，放在同一个窗口
 | 美股 | 东方财富、新浪、腾讯 | 富途 OpenD / MT5 | 支持盘前盘后报价；接富途可看连续盘前/盘后/夜盘分钟 K 线 |
 | 指数 / 期货 | 东方财富、新浪 | 富途 OpenD | 国内主流期货与全球主要指数；富途可提供部分指数报价 |
 | 外汇 / 贵金属 | 新浪、东方财富 | MT5 | 接 MT5 终端可走券商实时行情 |
-| 加密货币 | 币安、Gate | — | 现货与永续合约，含深度盘口与逐笔成交 |
+| 加密货币 | 币安、Gate | — | 现货、永续与交割合约，含深度盘口与逐笔成交 |
 | 本地 CSV | 本地文件 | — | 导入自定义历史 K 线，支持周期重采样与回放 |
 
 富途能拿到哪些行情，因你富途账户开通的行情权限而异。
@@ -56,11 +56,32 @@ A 股、港股、美股、外汇、期货、加密货币，放在同一个窗口
 
 ![搜索](docs/images/search.png)
 
-### 用 JavaScript 写自己的指标
+### 用 JavaScript 或 Pine Script 写指标
 
-`Ctrl + J` 打开脚本编辑器。写法参考了 TradingView 的 Pine Script，会一点 JS 就能上手。
+`Ctrl + J` 打开脚本编辑器。同时支持 **Pine Script（v4 / v5）** 和 **JavaScript**，语言会根据代码自动识别——TradingView 上的大部分 Pine 指标可以直接粘进来用。
 
-下面这个脚本给每个交易日的 K 线编号，从开盘第 1 根开始数，每隔几根在 K 线下方标一次，盘前盘后不计数：
+支持 `plot`、`fill`、`bgcolor`、`plotshape`、`label`/`line`/`box`/`table` 等绘图，以及 `request.security` 跨品种、跨周期取数；参数会按类型显示在指标设置里，报错会直接定位到脚本行号，`alertcondition` 和 `alert()` 也可以直接设成警报。
+
+```pine
+//@version=5
+indicator("双均线金叉", overlay=true)
+fastLen = input.int(10, "快线周期", minval=1)
+slowLen = input.int(30, "慢线周期", minval=1)
+
+fast = ta.ema(close, fastLen)
+slow = ta.ema(close, slowLen)
+bull = ta.crossover(fast, slow)
+
+plot(fast, "快线", color=#2962ff)
+plot(slow, "慢线", color=#ff9800)
+plotshape(bull, "金叉", shape.triangleup, location.belowbar, color=#26a69a, text="金叉")
+alertcondition(bull, "双均线金叉", "EMA 金叉信号")
+```
+
+<details>
+<summary>查看 JavaScript 脚本示例（交易日 K 线计数）</summary>
+
+JS 写法同样参考了 Pine Script，`input` 定义参数，`time`、`close`、`high`、`volume` 是现成的序列，`syminfo` 带着当前品种的市场信息，`sma`、`ema`、`rsi`、`macd`、`boll`、`atr`、`kdj` 等常用指标可直接调用，想要提醒时用 `alertCondition` 交给警报。
 
 ```js
 // 主图叠加：K线计数 —— 每个交易日从开盘第 1 根K线重新计数，每隔 N 根在K线下方标注一次
@@ -118,11 +139,15 @@ for (let i = 0; i < len; i++) {
 plotLabel(labels, { color, position: 'belowBar', fontSize });
 ```
 
-`input` 定义的参数会出现在指标设置里，可以随时调整；`time`、`close`、`high`、`volume` 是现成的序列，`syminfo` 带着当前品种的市场信息。`sma`、`ema`、`rsi`、`macd`、`boll`、`atr`、`kdj` 等常用指标直接调用，想要提醒时用 `alertCondition` 把条件交给警报。
+</details>
 
 ![脚本编辑器](docs/images/script.png)
 
 > 脚本跑在应用里面，没有做严格隔离。只运行自己写的，或者你看得懂的脚本。
+
+### 指标管理
+
+主图和副图指标都会显示当前 K 线的数值。点击指标行右侧的「⋯」或直接右键，可以调整前后顺序、移到主图或新副图、合并进另一个副图（各用各的 Y 轴）、复制、设置只在指定周期显示，或者直接添加警报。
 
 ### 警报
 
@@ -152,7 +177,13 @@ plotLabel(labels, { color, position: 'belowBar', fontSize });
 
 ### 多窗口与分屏
 
-标签页拖出来就是一个独立窗口，拖回任意一个标签栏就合并回去。一个标签页里也可以分成两格或四格，同时看几个品种，适合多屏用户。
+一个标签页支持单图、左右分屏、上下分屏和四格布局，可以同品种对照不同周期或图型（比如左 K 线、右分时），也可以同时看多个品种。分屏下指标图例默认折叠，副图高度按比例随窗口缩放，K 线区始终留出足够空间。
+
+![分屏](docs/images/split.png)
+
+标签页拖出来就是一个独立窗口，拖回任意一个标签栏就能合并回去，方便多屏用户把不同品种铺开来看。
+
+![多窗口](docs/images/multi-window.png)
 
 ## 下载与安装
 
@@ -269,6 +300,6 @@ npx electron-builder --win
 
 ## 致谢与协议
 
-图表渲染基于 [KLineChart](https://github.com/klinecharts/KLineChart)，桌面框架使用 Electron 与 React。
+图表渲染基于 [KLineChart](https://github.com/klinecharts/KLineChart)，Pine Script 运行时基于 [PineTS](https://github.com/LuxAlgo/PineTS)（AGPL-3.0），桌面框架使用 Electron 与 React。
 
 本项目采用 [GNU General Public License v3.0](LICENSE) 开源。
