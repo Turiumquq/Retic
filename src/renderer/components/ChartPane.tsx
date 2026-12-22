@@ -283,8 +283,6 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
   watchlistMetaRef.current = watchlistMeta;
 
   const drawingsMap = useAppStore((s) => s.drawings);
-  const drawingsRef = useRef(drawingsMap);
-  drawingsRef.current = drawingsMap;
 
   const scripts = useAppStore((s) => s.scripts);
   const scriptRevision = useAppStore((s) => s.scriptRevision);
@@ -652,10 +650,16 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
     syncYAxisAutoState();
   };
 
+  /**
+   * Symbol whose drawings are on the chart. After a symbol switch the old bars and drawings
+   * stay until the new series arrives; an edit made meanwhile belongs to the old symbol.
+   */
+  const shownDrawingKeyRef = useRef<string | null>(null);
+
   const persistCurrentDrawings = () => {
     const chart = chartRef.current;
     if (!chart) return;
-    const key = getDrawingKey(slotRef.current);
+    const key = shownDrawingKeyRef.current ?? getDrawingKey(slotRef.current);
     saveDrawingsForKey(key, exportChartDrawings(chart), slotRef.current.slotId);
   };
 
@@ -715,6 +719,18 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
     onDeselected: (id) => drawingCallbacksRef.current.onDeselected?.(id),
     onDoubleClick: (id) => drawingCallbacksRef.current.onDoubleClick?.(id),
     onDeleted: (id) => drawingCallbacksRef.current.onDeleted?.(id),
+  };
+
+  /** Puts the current symbol's saved drawings on the chart, replacing whatever is there. */
+  const restoreSlotDrawings = (chart: Chart) => {
+    const key = getDrawingKey(slotRef.current);
+    shownDrawingKeyRef.current = key;
+    restoreChartDrawings(
+      chart,
+      useAppStore.getState().drawings[key] ?? [],
+      stableDrawingCallbacks,
+      { lockAll: drawingsLockedRef.current, visible: drawingsVisibleRef.current },
+    );
   };
 
   const makeHudKey = (info: HudBarInfo): string =>
@@ -1188,12 +1204,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
           setEmptyDataNotice(null);
           syncLastBarHud(chart);
           setDataRev((n) => n + 1);
-          restoreChartDrawings(
-            chart,
-            drawingsRef.current[getDrawingKey(curSlot)] ?? [],
-            stableDrawingCallbacks,
-            { lockAll: drawingsLockedRef.current, visible: drawingsVisibleRef.current },
-          );
+          restoreSlotDrawings(chart);
           return;
         }
 
@@ -1394,12 +1405,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
               });
             }
 
-            const drawKey = getDrawingKey(curSlot);
-            const saved = drawingsRef.current[drawKey] ?? [];
-            restoreChartDrawings(chart, saved, stableDrawingCallbacks, {
-              lockAll: drawingsLockedRef.current,
-              visible: drawingsVisibleRef.current,
-            });
+            restoreSlotDrawings(chart);
             return;
           }
 
@@ -1494,12 +1500,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
               setLoading(false);
               syncLastBarHud(chart);
               setDataRev((n) => n + 1);
-              restoreChartDrawings(
-                chart,
-                drawingsRef.current[getDrawingKey(curSlot)] ?? [],
-                stableDrawingCallbacks,
-                { lockAll: drawingsLockedRef.current, visible: drawingsVisibleRef.current },
-              );
+              restoreSlotDrawings(chart);
               return;
             }
             showToast('该周期没有这一时刻之前的数据，已退出回放', 'info');
@@ -1569,12 +1570,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
             }
             syncLastBarHud(chart);
             setDataRev((n) => n + 1);
-            const drawKey = getDrawingKey(curSlot);
-            const saved = drawingsRef.current[drawKey] ?? [];
-            restoreChartDrawings(chart, saved, stableDrawingCallbacks, {
-              lockAll: drawingsLockedRef.current,
-              visible: drawingsVisibleRef.current,
-            });
+            restoreSlotDrawings(chart);
           } else {
             setDataRev((n) => n + 1);
           }
@@ -1616,6 +1612,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
             }
           }
           callback([], { forward: false, backward: false });
+          if (type === 'init') restoreSlotDrawings(chart);
         }
       },
       subscribeBar: ({ callback }) => {
@@ -2446,8 +2443,8 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
     lastDrawingSeqRef.current = drawingCommand.seq;
 
     if (drawingCommand.action === 'clear') {
-      chart.removeOverlay({ paneId: 'candle_pane' });
       saveDrawingsForKey(getDrawingKey(slotRef.current), [], slotRef.current.slotId);
+      restoreSlotDrawings(chart);
       setSelectedOverlayId(null);
       setEditingOverlayId(null);
     } else if (drawingCommand.action === 'cancelTool') {
@@ -2469,12 +2466,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
     if (drawingRestoreCommand.skipSlotId === slotRef.current.slotId) return;
     const key = getDrawingKey(slotRef.current);
     if (!drawingRestoreCommand.keys.includes(key)) return;
-    restoreChartDrawings(
-      chart,
-      useAppStore.getState().drawings[key] ?? [],
-      stableDrawingCallbacks,
-      { lockAll: drawingsLockedRef.current, visible: drawingsVisibleRef.current },
-    );
+    restoreSlotDrawings(chart);
     setSelectedOverlayId(null);
     setEditingOverlayId(null);
     setDrawingUiRev((n) => n + 1);
