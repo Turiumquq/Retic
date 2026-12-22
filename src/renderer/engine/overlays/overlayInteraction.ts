@@ -7,6 +7,11 @@ type OverlayInfo = {
 type InteractionStore = {
   getHoverOverlayInfo: () => OverlayInfo;
   getClickOverlayInfo: () => OverlayInfo;
+  setClickOverlayInfo: (
+    info: OverlayInfo & { paneId: string; figureIndex: number },
+    onSelected: () => void,
+    onDeselected: () => void,
+  ) => void;
 };
 
 function storeOf(chart: unknown): InteractionStore | null {
@@ -27,6 +32,22 @@ export function overlaySelected(chart: unknown, overlayId: string): boolean {
   if (!store) return true;
   const info = store.getClickOverlayInfo();
   return info.overlay?.id === overlayId && info.figureType !== 'none';
+}
+
+/**
+ * Makes klinecharts forget the clicked drawing. It remembers it by id, even after the
+ * drawing is removed and recreated (timeframe switch, undo), and then reports no selection
+ * when that drawing is clicked again.
+ */
+export function clearOverlaySelection(chart: unknown): void {
+  const store = storeOf(chart);
+  if (!store?.getClickOverlayInfo().overlay) return;
+  const noop = () => {};
+  store.setClickOverlayInfo(
+    { paneId: 'candle_pane', overlay: null, figureType: 'none', figureIndex: -1, figure: null },
+    noop,
+    noop,
+  );
 }
 
 /** Key of this overlay's figure under the pointer, if any. */

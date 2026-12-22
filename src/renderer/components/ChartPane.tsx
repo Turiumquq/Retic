@@ -175,6 +175,7 @@ import {
   hasInlineTextEditor,
   setDrawingTextEditing,
 } from '../engine/overlays/textEditing.js';
+import { clearOverlaySelection } from '../engine/overlays/overlayInteraction.js';
 
 interface ChartPaneProps {
   tabId: string;
@@ -2411,6 +2412,11 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
     }
     setDrawingUiRev((n) => n + 1);
   }, [drawingsLocked, drawingsVisible]);
+
+  // Whatever dropped the selection, the chart drops it too, or its next click is ignored.
+  useEffect(() => {
+    if (selectedOverlayId === null && chartRef.current) clearOverlaySelection(chartRef.current);
+  }, [selectedOverlayId]);
 
   useEffect(() => {
     const chart = chartRef.current;
