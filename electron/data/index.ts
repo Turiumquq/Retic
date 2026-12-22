@@ -41,7 +41,7 @@ import {
 } from '../../src/shared/sessionUtils.js';
 import { isMarketTradingAt } from '../../src/shared/marketHours.js';
 import { UsExchangeVolume } from './usExchangeVolume.js';
-import { US_TURNOVER_TIMEFRAMES, UsDailyTurnoverCache } from './usTurnover.js';
+import { US_TURNOVER_TIMEFRAMES, UsDailyTurnoverCache, usTurnoverPeriodKey } from './usTurnover.js';
 import type { LocalStore } from '../store.js';
 import {
   aggregateByBucket,
@@ -172,6 +172,26 @@ export function isBarStillActiveForSse(
   if (!tf || !Number.isFinite(barTimestamp)) return false;
   const spanMs = tf.approxMinutes * 60_000;
   return now >= barTimestamp && now < barTimestamp + spanMs;
+}
+
+/**
+ * Whether a daily / weekly / monthly stock bar is the one trading now. Until a poll brings
+ * the new day's bar (opening auction, first seconds of a session) the last one held is the
+ * previous day's, and live prices must not be painted onto it. Other markets roll their day
+ * at varying hours and are left to the poll.
+ */
+export function isStockPeriodBarCurrent(
+  barTimestamp: number,
+  timeframe: Timeframe,
+  market: MarketCategory,
+  now: number,
+): boolean {
+  if (timeframe !== '1d' && timeframe !== '1w' && timeframe !== '1M') return true;
+  if (market !== 'CN_A' && market !== 'HK' && market !== 'US') return true;
+  // Bars carry their trading date at 00:00 +08:00, whatever the market.
+  const today =
+    market === 'US' ? Date.parse(`${getUsEasternParts(now).dateKey}T00:00:00+08:00`) : now;
+  return usTurnoverPeriodKey(barTimestamp, timeframe) === usTurnoverPeriodKey(today, timeframe);
 }
 
 /**
@@ -2636,6 +2656,9 @@ export class MarketDataManager {
               lastStaleKickAt = now;
               void reconcileLatestBar();
             }
+            return;
+          }
+          if (!isStockPeriodBarCurrent(latestBar.timestamp, timeframe, sseInstrument.market, now)) {
             return;
           }
           if (now - lastPollOkAt > pollMs * 2) {

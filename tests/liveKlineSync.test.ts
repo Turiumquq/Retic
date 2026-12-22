@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { hasIntradayBarEnded, isBarStillActiveForSse, MarketDataManager } from '../electron/data/index.js';
+import {
+  hasIntradayBarEnded,
+  isBarStillActiveForSse,
+  isStockPeriodBarCurrent,
+  MarketDataManager,
+} from '../electron/data/index.js';
 import { DEFAULT_SETTINGS } from '../src/shared/defaults.js';
 import type { Candle, Instrument } from '../src/shared/types.js';
 import type { LocalStore } from '../electron/store.js';
@@ -148,6 +153,43 @@ describe('live kline sync', () => {
     assert.equal(hasIntradayBarEnded(bar5m, '5m', Date.parse('2026-12-09T10:05:03+08:00')), true);
     const dayOpen = Date.parse('2026-12-09T00:00:00+08:00');
     assert.equal(hasIntradayBarEnded(dayOpen, '1d', Date.parse('2026-12-11T00:00:00+08:00')), false);
+  });
+
+  it('knows when a stock daily / weekly bar is not the one trading now', () => {
+    const day = (d: string) => Date.parse(`${d}T00:00:00+08:00`);
+    const at = (t: string) => Date.parse(t);
+    // A-share opening auction on Tuesday, last bar still Monday's.
+    assert.equal(isStockPeriodBarCurrent(day('2026-12-21'), '1d', 'CN_A', at('2026-12-22T09:20:00+08:00')), false);
+    assert.equal(isStockPeriodBarCurrent(day('2026-12-22'), '1d', 'CN_A', at('2026-12-22T09:20:00+08:00')), true);
+    // US regular session runs past midnight in Shanghai: the date is New York's.
+    assert.equal(isStockPeriodBarCurrent(day('2026-12-21'), '1d', 'US', at('2026-12-22T02:00:00+08:00')), true);
+    assert.equal(isStockPeriodBarCurrent(day('2026-12-18'), '1d', 'US', at('2026-12-21T09:30:05-05:00')), false);
+    assert.equal(isStockPeriodBarCurrent(day('2026-12-21'), '1w', 'US', at('2026-12-23T10:00:00-05:00')), true);
+    assert.equal(isStockPeriodBarCurrent(day('2026-12-18'), '1w', 'US', at('2026-12-21T09:30:05-05:00')), false);
+    assert.equal(isStockPeriodBarCurrent(day('2026-12-18'), '5m', 'US', at('2026-12-21T09:30:05-05:00')), true);
+    assert.equal(isStockPeriodBarCurrent(day('2026-12-18'), '1d', 'FUTURES', at('2026-12-21T09:30:05-05:00')), true);
+  });
+
+  it("paints live prices onto today's daily bar, never onto the previous day's", async () => {
+    const frame = 'data: {"full":1,"data":{"f43":120,"f60":100}}\n\n';
+    globalThis.fetch = (async (url: string) => {
+      if (!String(url).includes('/sse')) throw new Error('offline');
+      return new Response(
+        new ReadableStream({ start: (c) => void setTimeout(() => c.enqueue(new TextEncoder().encode(frame)), 20) }),
+      );
+    }) as typeof fetch;
+    const CATL: Instrument = { ...NBIS, id: '0.300750', symbol: '300750', market: 'CN_A', source: 'eastmoney', secid: '0.300750' };
+    const today = Math.floor((Date.now() + 8 * 3600_000) / 86_400_000) * 86_400_000 - 8 * 3600_000;
+    const closes = async (timestamp: number) => {
+      internals.fetchKlinesResolved = async () => [{ ...bar(0, 100), timestamp }];
+      const got: Candle[] = [];
+      const stop = internals.startFallbackKlineSubscription(CATL, '1d', undefined, (c) => got.push(c), undefined, 'x');
+      await new Promise((r) => setTimeout(r, 80));
+      stop();
+      return got.map((c) => c.close);
+    };
+    assert.deepEqual(await closes(today), [100, 120]);
+    assert.deepEqual(await closes(today - 86_400_000), [100]);
   });
 
   it('polls right after the held bar ends instead of waiting for the next regular poll', async () => {
