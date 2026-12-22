@@ -338,7 +338,7 @@ export const FundamentalsDrawer: React.FC = () => {
                 regionReportName={data.segments.regionReportName}
                 byProduct={data.segments.byProduct}
                 byRegion={data.segments.byRegion}
-                currency={data.currency}
+                currency={data.segments.currency ?? data.currency}
                 unitMode={unitMode}
                 error={data.moduleErrors?.segments}
                 onRetry={handleRefresh}
@@ -369,7 +369,7 @@ export const FundamentalsDrawer: React.FC = () => {
               >
                 <WaffleChart
                   slices={waffleSlices}
-                  currency={data.currency}
+                  currency={data.segments.currency ?? data.currency}
                   unitMode={unitMode}
                   skipAnimation={fastFade}
                 />
@@ -401,7 +401,8 @@ export const FundamentalsDrawer: React.FC = () => {
           <footer className="fund-drawer-footer mono">
             <span>
               数据来源：东方财富
-              {data.forecast?.provider === 'nasdaq' ? ' / Nasdaq 一致预期' : ''} · 更新于{' '}
+              {activeInst.market === 'US' ? ' / Nasdaq' : ''}
+              {activeInst.market !== 'CN_A' && data.forecast?.outlook ? ' / StockAnalysis' : ''} · 更新于{' '}
               {fetchedTime}
             </span>
           </footer>

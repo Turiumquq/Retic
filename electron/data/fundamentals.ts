@@ -1,27 +1,35 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AnalystView,
   CompanyFundamentals,
   CompanyFundamentalsResult,
   DividendRecord,
   EarningsForecast,
   EarningsForecastPeriod,
+  EarningsOutlook,
   FinancialPeriod,
   FundamentalsModuleKey,
   Instrument,
+  OutlookPeriod,
   SegmentSlice,
 } from '../../src/shared/types.js';
 import {
   computeSingleQuarterPeriods,
+  computeYoY,
+  fiscalQuarterLabel,
   normalizeCurrency,
   parseDividendExplain,
+  periodEndingNear,
+  yearAgoPeriod,
 } from '../../src/shared/fundamentalsUtils.js';
 import { fetchEmJsonWithRetry, toFiniteNumber } from './eastmoney.js';
 
 const DATACENTER_BASE = 'https://datacenter.eastmoney.com/securities/api/data/v1/get';
 const DATACENTER_WEB_BASE = 'https://datacenter-web.eastmoney.com/api/data/v1/get';
 export const FUNDAMENTALS_TTL_MS = 12 * 60 * 60 * 1000;
-export const FUNDAMENTALS_SCHEMA_VERSION = 4;
+const PARTIAL_TTL_MS = 30 * 60 * 1000;
+export const FUNDAMENTALS_SCHEMA_VERSION = 6;
 
 interface EastmoneyDatacenterResponse {
   success?: boolean;
@@ -255,14 +263,12 @@ export function parseHkFinancialRows(rows: Array<Record<string, unknown>>): {
   annualPeriods: FinancialPeriod[];
   snapshot: CompanyFundamentals['snapshot'];
 } {
-  let currency = 'HKD';
   const allCum: FinancialPeriod[] = [];
   const annual: FinancialPeriod[] = [];
 
   for (const row of rows) {
     const reportDate = toIsoDate(row.REPORT_DATE);
     if (!reportDate) continue;
-    currency = normalizeCurrency(row.CURRENCY, currency);
 
     const code = cleanString(row.DATE_TYPE_CODE) ?? '';
     const reportType = cleanString(row.REPORT_TYPE) ?? '';
@@ -317,7 +323,8 @@ export function parseHkFinancialRows(rows: Array<Record<string, unknown>>): {
     : { marketCapCurrency: 'HKD' };
 
   return {
-    currency,
+    // Every company's figures come converted to yuan, whatever the CURRENCY column says.
+    currency: 'CNY',
     periods: computeSingleQuarterPeriods(allCum, Infinity),
     cumulativePeriods: allCum,
     annualPeriods: annual,
@@ -331,7 +338,9 @@ export function parseUsFinancialRows(rows: Array<Record<string, unknown>>): {
   cumulativePeriods: FinancialPeriod[];
   annualPeriods: FinancialPeriod[];
 } {
-  let currency = 'USD';
+  // Newest first; a company may have reported in another currency years ago (Nebius: rubles).
+  const latest = rows.find((row) => toIsoDate(row.REPORT_DATE));
+  const currency = normalizeCurrency(latest?.CURRENCY_ABBR ?? latest?.CURRENCY, 'USD');
   const singleMap = new Map<string, FinancialPeriod>();
   const cumMap = new Map<string, FinancialPeriod>();
   const annualMap = new Map<string, FinancialPeriod>();
@@ -339,7 +348,6 @@ export function parseUsFinancialRows(rows: Array<Record<string, unknown>>): {
   for (const row of rows) {
     const reportDate = toIsoDate(row.REPORT_DATE);
     if (!reportDate) continue;
-    currency = normalizeCurrency(row.CURRENCY, currency);
 
     const dateType = cleanString(row.DATE_TYPE) ?? '';
     const reportDataType = cleanString(row.REPORT_DATA_TYPE) ?? cleanString(row.REPORT_TYPE) ?? reportDate;
@@ -753,7 +761,7 @@ export class FundamentalsCache {
     this.ensureLoaded();
     const entry = this.memory.get(secucode);
     if (!entry) return null;
-    if (nowMs - entry.fetchedAt > ttlMs) return null;
+    if (nowMs - entry.fetchedAt > (entry.partial ? Math.min(ttlMs, PARTIAL_TTL_MS) : ttlMs)) return null;
     return entry;
   }
 
@@ -1167,6 +1175,302 @@ export function parseNasdaqEarningsForecast(
   };
 }
 
+/** Resolve one value of a SvelteKit `__data.json` node, whose objects hold indexes into `flat`. */
+function unflatten(flat: unknown[], index: unknown, depth = 0): unknown {
+  if (typeof index !== 'number' || index < 0 || depth > 8) return undefined;
+  const value = flat[index];
+  if (Array.isArray(value)) return value.map((i) => unflatten(flat, i, depth + 1));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, i]) => [k, unflatten(flat, i, depth + 1)]));
+  }
+  return value;
+}
+
+type Dict = Record<string, unknown>;
+
+/** The `key` object of whichever page node carries it. */
+function stockAnalysisNode(json: Dict | null | undefined, key: string): Dict | undefined {
+  for (const node of Array.isArray(json?.nodes) ? (json.nodes as Array<Dict | null>) : []) {
+    const flat = node?.data;
+    if (!Array.isArray(flat)) continue;
+    const index = (flat[0] as Dict | null)?.[key];
+    const value = index === undefined ? undefined : unflatten(flat, index);
+    if (value && typeof value === 'object') return value as Dict;
+  }
+  return undefined;
+}
+
+const OUTLOOK_REPORTED = 5;
+
+/**
+ * S&P consensus from a StockAnalysis forecast page: the last five reported quarters and the
+ * next two. Figures the page keeps for subscribers arrive as "[PRO]" and are left out.
+ */
+export function parseStockAnalysisOutlook(
+  json: Dict | null | undefined,
+  latestActualDate?: string,
+): EarningsOutlook | undefined {
+  const estimates = stockAnalysisNode(json, 'estimates');
+  const table = (estimates?.table as Dict | undefined)?.quarterly as Record<string, unknown[]> | undefined;
+  const currency = (stockAnalysisNode(json, 'info')?.curr as Dict | undefined)?.financial;
+  if (!table || !Array.isArray(table.dates) || typeof currency !== 'string') return undefined;
+
+  const lastReported = optionalFinite(table.lastDate) ?? -1;
+  const figure = (key: string, i: number) => optionalFinite(table[key]?.[i]);
+  const periods: OutlookPeriod[] = [];
+  table.dates.forEach((raw, i) => {
+    const reportDate = toIsoDate(raw);
+    if (!reportDate || i <= lastReported - OUTLOOK_REPORTED) return;
+    const forecast = i > lastReported;
+    // Already reported, only not yet picked up by this provider.
+    if (forecast && latestActualDate && reportDate.slice(0, 7) <= latestActualDate.slice(0, 7)) return;
+    const period: OutlookPeriod = {
+      label: `${String(table.fiscalYear?.[i] ?? '').slice(-2)}${table.fiscalQuarter?.[i] ?? ''}`,
+      reportDate,
+      forecast,
+      revenue: figure('revenue', i),
+      netProfit: figure('netIncome', i),
+      eps: figure('adjustedEps', i),
+    };
+    if ((period.revenue ?? period.netProfit ?? period.eps) !== undefined) periods.push(period);
+  });
+
+  // The table can stop short of the year-ago quarters (banks) or leave their EPS blank; the
+  // summary has the figures for both.
+  const stats = (estimates?.stats as Dict | undefined)?.quarterly as Record<string, Dict> | undefined;
+  for (const [i, which] of ['This', 'Next'].entries()) {
+    const at = lastReported + 1 + i;
+    const reportDate = toIsoDate(table.dates[at]);
+    const revenue = optionalFinite(stats?.[`revenue${which}`]?.last);
+    const eps = optionalFinite(stats?.[`eps${which}`]?.last);
+    if (!reportDate || (revenue ?? eps) === undefined) continue;
+    const yearAgo = yearAgoPeriod(periods, { reportDate });
+    if (yearAgo) {
+      yearAgo.revenue ??= revenue;
+      yearAgo.eps ??= eps;
+    } else {
+      periods.push({
+        label: `${String(Number(table.fiscalYear?.[at]) - 1).slice(-2)}${table.fiscalQuarter?.[at] ?? ''}`,
+        reportDate: `${Number(reportDate.slice(0, 4)) - 1}${reportDate.slice(4)}`,
+        forecast: false,
+        revenue,
+        eps,
+      });
+    }
+  }
+  periods.sort((a, b) => a.reportDate.localeCompare(b.reportDate));
+
+  return periods.some((p) => p.forecast)
+    ? { currency: normalizeCurrency(currency, currency), adjustedEps: true, periods }
+    : undefined;
+}
+
+/** Nasdaq's EPS forecasts alone, for when the fuller source is out of reach. */
+export function buildEpsOutlook(
+  forecast: EarningsForecast | undefined,
+  periods: FinancialPeriod[],
+): EarningsOutlook | undefined {
+  const expected = (forecast?.quarterly ?? []).flatMap((q): OutlookPeriod[] =>
+    q.fiscalEnd
+      ? [
+          {
+            label: fiscalQuarterLabel(q.fiscalEnd, periods),
+            reportDate: q.fiscalEnd,
+            forecast: true,
+            eps: q.eps,
+          },
+        ]
+      : [],
+  );
+  return expected.length > 0
+    ? { currency: 'USD', adjustedEps: true, periods: expected }
+    : undefined;
+}
+
+/** A 股: net profit and revenue by year, the horizon its analysts forecast. */
+export function buildCnOutlook(
+  annualPeriods: FinancialPeriod[],
+  annualForecasts: EarningsForecastPeriod[],
+): EarningsOutlook | undefined {
+  const expected = annualForecasts.flatMap((a): OutlookPeriod[] =>
+    a.fiscalEnd && (a.revenue ?? a.netProfit) !== undefined
+      ? [
+          {
+            label: a.fiscalEnd.slice(0, 4),
+            reportDate: a.fiscalEnd,
+            forecast: true,
+            guidance: a.predictType,
+            revenue: a.revenue,
+            netProfit: a.netProfit,
+            eps: a.eps,
+          },
+        ]
+      : [],
+  );
+  if (expected.length === 0) return undefined;
+  const reported = annualPeriods.slice(-4).map(
+    ({ reportDate, revenue, netProfit, eps }): OutlookPeriod => ({
+      label: reportDate.slice(0, 4),
+      reportDate,
+      forecast: false,
+      revenue,
+      netProfit,
+      eps,
+    }),
+  );
+  return { currency: 'CNY', adjustedEps: false, periods: [...reported, ...expected] };
+}
+
+/**
+ * Attach the outlook, and put its revenue and profit forecasts on the quarterly rows the trend
+ * charts read, but only where the last reported quarter shows both sources mean the same figure.
+ */
+export function withOutlook(
+  forecast: EarningsForecast | undefined,
+  outlook: EarningsOutlook | undefined,
+  periods: FinancialPeriod[],
+): EarningsForecast | undefined {
+  if (!outlook) return forecast;
+  const quarterly = (forecast?.quarterly ?? []).map((q) => ({ ...q }));
+  const reported = outlook.periods.filter((p) => !p.forecast);
+  const theirs = reported[reported.length - 1];
+  const ours = theirs && periodEndingNear(periods, theirs.reportDate);
+  const comparable = (key: 'revenue' | 'netProfit') => {
+    const a = ours?.[key];
+    const b = theirs?.[key];
+    return a !== undefined && b !== undefined && Math.abs(a - b) <= Math.abs(a) * 0.03;
+  };
+  const useRevenue = comparable('revenue');
+  const useProfit = comparable('netProfit');
+
+  for (const p of outlook.periods) {
+    const revenue = useRevenue ? p.revenue : undefined;
+    const netProfit = useProfit ? p.netProfit : undefined;
+    if (!p.forecast || (revenue ?? netProfit) === undefined) continue;
+    let row = quarterly.find((q) => q.fiscalEnd?.slice(0, 7) === p.reportDate.slice(0, 7));
+    if (!row) {
+      row = { label: `${p.label}E`, fiscalEnd: p.reportDate, granularity: 'Q', sourceTag: '一致预期' };
+      quarterly.push(row);
+    }
+    const prev = yearAgoPeriod(outlook.periods, p);
+    Object.assign(row, {
+      revenue,
+      netProfit,
+      revenueYoY: computeYoY(revenue, prev?.revenue),
+      netProfitYoY: computeYoY(netProfit, prev?.netProfit),
+    });
+  }
+  quarterly.sort((a, b) => (a.fiscalEnd ?? '').localeCompare(b.fiscalEnd ?? ''));
+  return {
+    isApproaching: false,
+    annual: [],
+    provider: 'stockanalysis',
+    ...forecast,
+    quarterly,
+    outlook,
+  };
+}
+
+/**
+ * Null when the site cannot be reached or turns the app away; it is not asked again then.
+ * Second listings carry no estimates of their own but name the primary one (汇丰: London).
+ */
+async function fetchStockAnalysisForecast(listing: string): Promise<Dict | null> {
+  const load = async (path: string): Promise<Dict | null> => {
+    try {
+      const res = await fetch(`https://stockanalysis.com/${path}/forecast/__data.json`, {
+        signal: AbortSignal.timeout(6500),
+      });
+      if (res.status === 404) return {};
+      return res.ok ? ((await res.json()) as Dict) : null;
+    } catch {
+      return null;
+    }
+  };
+  const page = await load(listing);
+  if (!page || stockAnalysisNode(page, 'estimates')) return page;
+  const primary = stockAnalysisNode(page, 'info')?.primaryPath;
+  const path = typeof primary === 'string' && /^\/((?:stocks|quote\/[a-z]+)\/[\w.-]+)\/$/.exec(primary)?.[1];
+  return path ? load(path) : page;
+}
+
+/** Undefined when nobody rates the stock. */
+function toAnalystView(view: AnalystView): AnalystView | undefined {
+  return view.buy + view.hold + view.sell > 0 ? view : undefined;
+}
+
+export function parseNasdaqAnalysts(
+  json: Record<string, unknown> | null | undefined,
+): AnalystView | undefined {
+  const o = (json?.data as Record<string, unknown> | undefined)?.consensusOverview as
+    | Record<string, unknown>
+    | null
+    | undefined;
+  if (!o) return undefined;
+  const mean = optionalFinite(o.priceTarget);
+  return toAnalystView({
+    buy: optionalFinite(o.buy) ?? 0,
+    hold: optionalFinite(o.hold) ?? 0,
+    sell: optionalFinite(o.sell) ?? 0,
+    ...(mean !== undefined && mean > 0 ? { targetMean: mean } : {}),
+  });
+}
+
+/** Rating counts of the last month, the window `ratingText` describes. */
+export function parseCnAnalysts(
+  payload: Record<string, unknown> | null | undefined,
+): AnalystView | undefined {
+  const row = Array.isArray(payload?.pjtj)
+    ? (payload.pjtj[0] as Record<string, unknown> | undefined)
+    : undefined;
+  if (!row) return undefined;
+  const count = (key: string) => optionalFinite(row[key]) ?? 0;
+  return toAnalystView({
+    buy: count('RATING_BUY_NUM') + count('RATING_ADD_NUM'),
+    hold: count('RATING_NEUTRAL_NUM'),
+    sell: count('RATING_REDUCE_NUM') + count('RATING_SALE_NUM'),
+  });
+}
+
+const HK_RATING_WINDOW_MS = 183 * 86_400_000;
+
+function classifyHkRating(name: string): 'buy' | 'hold' | 'sell' | undefined {
+  if (/卖|沽|减持|跑输|弱于|sell|reduce|underperform|underweight/i.test(name)) return 'sell';
+  if (/中性|持有|观望|hold|neutral/i.test(name)) return 'hold';
+  if (/买|增持|推荐|跑赢|优于|buy|add|outperform|overweight/i.test(name)) return 'buy';
+  return undefined;
+}
+
+/** Each institution's latest rating of the past half year. */
+export function parseHkAnalysts(
+  rows: Array<Record<string, unknown>>,
+  nowMs = Date.now(),
+): AnalystView | undefined {
+  const latest = new Map<string, { date: string; rating: 'buy' | 'hold' | 'sell'; target?: number }>();
+  for (const row of rows) {
+    const date = toIsoDate(row.PUBLISH_DATE);
+    const org = cleanString(row.ORG_CODE) ?? cleanString(row.ORG_NAME);
+    const rating = classifyHkRating(cleanString(row.RATING_NAME) ?? '');
+    if (!date || !org || !rating) continue;
+    if (nowMs - Date.parse(`${date}T00:00:00+08:00`) > HK_RATING_WINDOW_MS) continue;
+    const known = latest.get(org);
+    if (known && known.date >= date) continue;
+    const target = optionalFinite(row.TARGET_PRICE);
+    latest.set(org, { date, rating, target: target !== undefined && target > 0 ? target : undefined });
+  }
+  const list = [...latest.values()];
+  const targets = list.flatMap((r) => (r.target === undefined ? [] : [r.target]));
+  const count = (rating: 'buy' | 'hold' | 'sell') => list.filter((r) => r.rating === rating).length;
+  return toAnalystView({
+    buy: count('buy'),
+    hold: count('hold'),
+    sell: count('sell'),
+    ...(targets.length > 0
+      ? { targetMean: targets.reduce((sum, t) => sum + t, 0) / targets.length }
+      : {}),
+  });
+}
+
 async function fetchDatacenterWebRows(
   reportName: string,
   secucode: string,
@@ -1431,6 +1735,9 @@ export async function fetchCompanyFundamentals(
       latestActualDate,
       nowMs: now,
     });
+    const outlook = buildCnOutlook(fin.annualPeriods, forecast?.annual ?? []);
+    if (forecast && outlook) forecast.outlook = outlook;
+    const analysts = parseCnAnalysts(profitFcRes.status === 'fulfilled' ? profitFcRes.value : null);
 
     result = {
       secucode,
@@ -1443,17 +1750,20 @@ export async function fetchCompanyFundamentals(
       segments,
       dividends,
       ...(forecast ? { forecast } : {}),
+      ...(analysts ? { analysts } : {}),
       schemaVersion: FUNDAMENTALS_SCHEMA_VERSION,
       fetchedAt: now,
       ...(Object.keys(moduleErrors).length > 0 ? { moduleErrors } : {}),
     };
   } else if (instrument.market === 'HK') {
-    const [finRes, prodRes, regRes, divRes, profRes] = await Promise.allSettled([
+    const [finRes, prodRes, regRes, divRes, profRes, ratingRes, outlookRes] = await Promise.allSettled([
       fetchDatacenterRows('RPT_HKF10_FN_MAININDICATOR', secucode, 'REPORT_DATE', 120),
       fetchDatacenterRows('RPT_HKF10_INFO_PRODUCTSTRUCTURE', secucode, 'REPORT_DATE', 30),
       fetchDatacenterRows('RPT_HKF10_INFO_REGIONSTRUCTURE', secucode, 'REPORT_DATE', 30),
       fetchDatacenterRows('RPT_HKF10_INFO_DIVIDEND', secucode, 'EX_DIVIDEND_DATE', 25),
       fetchDatacenterRows('RPT_HKF10_INFO_ORGPROFILE', secucode, 'SECUCODE', 1),
+      fetchDatacenterRows('RPT_HKPCF10_INFO_ORGRATING', secucode, 'PUBLISH_DATE', 80),
+      fetchStockAnalysisForecast(`quote/hkg/${secucode.split('.')[0].replace(/^0/, '')}`),
     ]);
 
     const fin =
@@ -1487,16 +1797,31 @@ export async function fetchCompanyFundamentals(
         : ((moduleErrors.profile = '公司简介获取失败'),
           { name: instrument.name, exchange: instrument.exchange });
 
+    const analysts =
+      ratingRes.status === 'fulfilled' ? parseHkAnalysts(ratingRes.value, now) : undefined;
+    const outlookPage = outlookRes.status === 'fulfilled' ? outlookRes.value : null;
+    const forecast = withOutlook(
+      undefined,
+      parseStockAnalysisOutlook(
+        outlookPage,
+        fin.periods[fin.periods.length - 1]?.reportDate,
+      ),
+      fin.periods,
+    );
+
     result = {
       secucode,
-      currency: parsedSeg.currency || fin.currency,
+      currency: fin.currency,
       profile,
       snapshot: fin.snapshot,
       periods: fin.periods,
       cumulativePeriods: fin.cumulativePeriods,
       annualPeriods: fin.annualPeriods,
-      segments: parsedSeg.segments,
+      segments: { ...parsedSeg.segments, currency: parsedSeg.currency },
       dividends,
+      ...(forecast ? { forecast } : {}),
+      ...(analysts ? { analysts } : {}),
+      ...(outlookPage ? {} : { partial: true }),
       schemaVersion: FUNDAMENTALS_SCHEMA_VERSION,
       fetchedAt: now,
       ...(Object.keys(moduleErrors).length > 0 ? { moduleErrors } : {}),
@@ -1509,21 +1834,34 @@ export async function fetchCompanyFundamentals(
       instrument.secid && /^10[567]\./.test(instrument.secid)
         ? instrument.secid
         : `${usSuffix === 'N' ? '106' : usSuffix === 'A' ? '107' : '105'}.${usCode.toUpperCase()}`;
-    const [finRes, prodRes, regRes, divRes, valRes, profRes, nqFcRes, nqDateRes, usSectorRes] =
-      await Promise.allSettled([
-        fetchDatacenterRows('RPT_USF10_FN_GMAININDICATOR', secucode, 'REPORT_DATE', 200),
-        fetchDatacenterRows('RPT_USF10_INFO_PRODUCTSTRUCTURE', secucode, 'REPORT_DATE', 30),
-        fetchDatacenterRows('RPT_USF10_INFO_REGIONSTRUCTURE', secucode, 'REPORT_DATE', 30),
-        fetchDatacenterRows('RPT_USF10_INFO_DIVIDEND', secucode, 'EX_DIVIDEND_DATE', 30),
-        fetchDatacenterRows('RPT_USF10_DATA_MAININDICATOR', secucode, 'SECUCODE', 1),
-        fetchDatacenterRows('RPT_USF10_INFO_ORGPROFILE', secucode, 'SECUCODE', 1),
-        fetchNasdaqJson(`https://api.nasdaq.com/api/analyst/${usTicker}/earnings-forecast`),
-        fetchNasdaqJson(`https://api.nasdaq.com/api/analyst/${usTicker}/earnings-date`),
-        fetchEmJsonWithRetry<{ data?: { f127?: string } }>(
-          `https://push2.eastmoney.com/api/qt/stock/get?secid=${encodeURIComponent(usSecid)}&fields=f127`,
-          4000,
-        ),
-      ]);
+    const [
+      finRes,
+      prodRes,
+      regRes,
+      divRes,
+      valRes,
+      profRes,
+      nqFcRes,
+      nqDateRes,
+      outlookRes,
+      nqTargetRes,
+      usSectorRes,
+    ] = await Promise.allSettled([
+      fetchDatacenterRows('RPT_USF10_FN_GMAININDICATOR', secucode, 'REPORT_DATE', 200),
+      fetchDatacenterRows('RPT_USF10_INFO_PRODUCTSTRUCTURE', secucode, 'REPORT_DATE', 30),
+      fetchDatacenterRows('RPT_USF10_INFO_REGIONSTRUCTURE', secucode, 'REPORT_DATE', 30),
+      fetchDatacenterRows('RPT_USF10_INFO_DIVIDEND', secucode, 'EX_DIVIDEND_DATE', 30),
+      fetchDatacenterRows('RPT_USF10_DATA_MAININDICATOR', secucode, 'SECUCODE', 1),
+      fetchDatacenterRows('RPT_USF10_INFO_ORGPROFILE', secucode, 'SECUCODE', 1),
+      fetchNasdaqJson(`https://api.nasdaq.com/api/analyst/${usTicker}/earnings-forecast`),
+      fetchNasdaqJson(`https://api.nasdaq.com/api/analyst/${usTicker}/earnings-date`),
+      fetchStockAnalysisForecast(`stocks/${usTicker.toLowerCase()}`),
+      fetchNasdaqJson(`https://api.nasdaq.com/api/analyst/${usTicker}/targetprice`),
+      fetchEmJsonWithRetry<{ data?: { f127?: string } }>(
+        `https://push2.eastmoney.com/api/qt/stock/get?secid=${encodeURIComponent(usSecid)}&fields=f127`,
+        4000,
+      ),
+    ]);
 
     const fin =
       finRes.status === 'fulfilled'
@@ -1562,11 +1900,26 @@ export async function fetchCompanyFundamentals(
           });
 
     const latestActualDate = fin.periods[fin.periods.length - 1]?.reportDate;
-    const forecast = parseNasdaqEarningsForecast(
+    const outlookPage = outlookRes.status === 'fulfilled' ? outlookRes.value : null;
+    const nasdaqForecast = parseNasdaqEarningsForecast(
       nqFcRes.status === 'fulfilled' ? nqFcRes.value : null,
       nqDateRes.status === 'fulfilled' ? nqDateRes.value : null,
       latestActualDate,
       now,
+    );
+    const forecast = withOutlook(
+      // Nasdaq's EPS is in dollars; it cannot sit beside statements in another currency (台积电).
+      nasdaqForecast && fin.currency !== 'USD'
+        ? { ...nasdaqForecast, quarterly: [], annual: [] }
+        : nasdaqForecast,
+      parseStockAnalysisOutlook(
+        outlookPage,
+        latestActualDate,
+      ) ?? buildEpsOutlook(nasdaqForecast, fin.periods),
+      fin.periods,
+    );
+    const analysts = parseNasdaqAnalysts(
+      nqTargetRes.status === 'fulfilled' ? nqTargetRes.value : null,
     );
 
     result = {
@@ -1580,6 +1933,8 @@ export async function fetchCompanyFundamentals(
       segments,
       dividends,
       ...(forecast ? { forecast } : {}),
+      ...(analysts ? { analysts } : {}),
+      ...(outlookPage ? {} : { partial: true }),
       schemaVersion: FUNDAMENTALS_SCHEMA_VERSION,
       fetchedAt: now,
       ...(Object.keys(moduleErrors).length > 0 ? { moduleErrors } : {}),

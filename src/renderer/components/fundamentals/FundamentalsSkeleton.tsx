@@ -8,15 +8,10 @@ export const FundamentalsSkeleton: React.FC<FundamentalsSkeletonProps> = ({ vari
   if (variant === 'compact') {
     return (
       <div className="fund-compact-root" aria-busy="true" aria-label="正在加载公司基本面">
-        <div className="fund-skel-block" style={{ height: 74 }} />
-        <div className="fund-compact-kpi-grid">
-          <div className="fund-skel-block" style={{ height: 86 }} />
-          <div className="fund-skel-block" style={{ height: 86 }} />
-          <div className="fund-skel-block" style={{ height: 86 }} />
-          <div className="fund-skel-block" style={{ height: 86 }} />
-        </div>
-        <div className="fund-skel-block" style={{ height: 220 }} />
-        <div className="fund-skel-block" style={{ height: 68 }} />
+        <div className="fund-skel-block" style={{ height: 112 }} />
+        <div className="fund-skel-block" style={{ height: 218 }} />
+        <div className="fund-skel-block" style={{ height: 188 }} />
+        <div className="fund-skel-block" style={{ height: 118 }} />
       </div>
     );
   }

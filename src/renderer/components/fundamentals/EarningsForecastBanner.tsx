@@ -2,15 +2,12 @@ import React from 'react';
 import { CalendarClock } from 'lucide-react';
 import type { EarningsForecast } from '../../../shared/types.js';
 import { formatMoney, formatSignedPercent } from '../../../shared/fundamentalsUtils.js';
-import { BentoCard } from './BentoCard.js';
 import type { KpiMetricKey } from './MetricTrendModal.js';
 
 interface EarningsForecastBannerProps {
   forecast: EarningsForecast;
   currency: string;
   unitMode: 'cn' | 'intl';
-  compact?: boolean;
-  staggerIndex?: number;
   fastFade?: boolean;
   onOpenTrend: (metric: KpiMetricKey) => void;
 }
@@ -19,8 +16,6 @@ export const EarningsForecastBanner: React.FC<EarningsForecastBannerProps> = ({
   forecast,
   currency,
   unitMode,
-  compact = false,
-  staggerIndex = 0,
   fastFade = false,
   onOpenTrend,
 }) => {
@@ -48,56 +43,6 @@ export const EarningsForecastBanner: React.FC<EarningsForecastBannerProps> = ({
         ? '今日发布'
         : `${forecast.daysUntilReport} 天后`
       : undefined;
-
-  if (compact) {
-    return (
-      <BentoCard
-        title={forecast.isApproaching ? '临近财报预测' : '财报预期'}
-        periodTag={countdownText ?? primary?.label}
-        accentTone={forecast.isApproaching ? 'amber' : 'blue'}
-        staggerIndex={staggerIndex}
-        fastFade={fastFade}
-        clickable={Boolean(primary)}
-        onClick={primary ? () => onOpenTrend(trendTarget) : undefined}
-        className={forecast.isApproaching ? 'fund-forecast-compact approaching' : 'fund-forecast-compact'}
-      >
-        <div className="fund-forecast-compact-body">
-          {forecast.nextReportDate && (
-            <div className="fund-forecast-compact-date mono">
-              <CalendarClock size={12} />
-              <span>
-                {forecast.nextReportDate}
-                {forecast.nextReportName ? ` · ${forecast.nextReportName}` : ''}
-              </span>
-            </div>
-          )}
-
-          {primary && (
-            <div className="fund-forecast-compact-vals mono">
-              <span className="fund-forecast-chip">
-                {primary.label} · {primary.predictType || primary.sourceTag}
-              </span>
-              {typeof primary.eps === 'number' && (
-                <span>
-                  EPS <strong>{primary.eps.toFixed(2)}</strong> {currency}
-                </span>
-              )}
-              {typeof primary.revenue === 'number' && (
-                <span>
-                  营收 <strong>{formatMoney(primary.revenue, currency, unitMode)}</strong>
-                </span>
-              )}
-              {typeof primary.netProfit === 'number' && (
-                <span>
-                  净利 <strong>{formatMoney(primary.netProfit, currency, unitMode)}</strong>
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-      </BentoCard>
-    );
-  }
 
   return (
     <div

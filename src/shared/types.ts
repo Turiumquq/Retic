@@ -829,6 +829,35 @@ export interface EarningsForecastPeriod {
   predictType?: string;
 }
 
+export interface OutlookPeriod {
+  label: string;
+  reportDate: string;
+  forecast: boolean;
+  /** Kind of the company's own guidance, e.g. 「预增」. */
+  guidance?: string;
+  revenue?: number;
+  netProfit?: number;
+  eps?: number;
+}
+
+/**
+ * Reported and forecast periods of one provider, oldest first. Providers define revenue
+ * differently (banks, insurers), so these are not mixed with the statement figures.
+ */
+export interface EarningsOutlook {
+  currency: string;
+  adjustedEps: boolean;
+  periods: OutlookPeriod[];
+}
+
+/** Analyst ratings, with the mean price target in the listing currency where the feed has one. */
+export interface AnalystView {
+  buy: number;
+  hold: number;
+  sell: number;
+  targetMean?: number;
+}
+
 export interface EarningsForecast {
   nextReportDate?: string;
   nextReportName?: string;
@@ -838,7 +867,8 @@ export interface EarningsForecast {
   ratingCount?: number;
   quarterly: EarningsForecastPeriod[];
   annual: EarningsForecastPeriod[];
-  provider: 'eastmoney' | 'nasdaq';
+  outlook?: EarningsOutlook;
+  provider: 'eastmoney' | 'nasdaq' | 'stockanalysis';
 }
 
 export interface CompanyFundamentals {
@@ -869,13 +899,18 @@ export interface CompanyFundamentals {
   segments: {
     reportName: string;
     regionReportName?: string;
+    /** Currency of the slices where it differs from the statements (港股). */
+    currency?: string;
     byProduct: SegmentSlice[];
     byRegion: SegmentSlice[];
   };
   dividends: DividendRecord[]; // 最近 5 年
   forecast?: EarningsForecast;
+  analysts?: AnalystView;
   schemaVersion?: number;
   fetchedAt: number;
+  /** The forecast source could not be reached, so ask again sooner. */
+  partial?: boolean;
   moduleErrors?: Partial<Record<FundamentalsModuleKey, string>>;
 }
 

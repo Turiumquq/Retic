@@ -1,9 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  aggregateDividendsByYear,
-  formatCompactPeriodLabel,
   formatMoney,
   withRecentPeriods,
 } from '../../../shared/fundamentalsUtils.js';
@@ -12,14 +10,15 @@ import { useAppStore } from '../../store/useAppStore.js';
 import { SymbolIcon } from '../SymbolIcon.js';
 import { useStockLogo } from '../../utils/stockLogos.js';
 import { BentoCard } from './BentoCard.js';
-import { EarningsForecastBanner } from './EarningsForecastBanner.js';
+import { ForecastCard } from './ForecastCard.js';
 import { FundamentalsSkeleton } from './FundamentalsSkeleton.js';
-import { MetricTile, type MetricForecastPoint } from './MetricTile.js';
 import { MetricTrendModal, type KpiMetricKey } from './MetricTrendModal.js';
+import { QuarterCard } from './QuarterCard.js';
 import { SegmentedControl } from './SegmentedControl.js';
+import { SegmentMix } from './SegmentMix.js';
+import { SideFacts } from './SideFacts.js';
 import { UnsupportedEmptyState } from './UnsupportedEmptyState.js';
 import { useSessionFastFade } from './useSessionFastFade.js';
-import { WaffleChart } from './WaffleChart.js';
 
 export const CompanySidebarPanel: React.FC = () => {
   const {
@@ -64,14 +63,6 @@ export const CompanySidebarPanel: React.FC = () => {
       setSegMode('product');
     }
   }, [data?.secucode]);
-
-  const latestPeriod = data?.periods[data.periods.length - 1];
-  const periodTag = latestPeriod ? formatCompactPeriodLabel(latestPeriod) : undefined;
-
-  const divSummary = useMemo(
-    () => (data ? aggregateDividendsByYear(data.dividends) : null),
-    [data],
-  );
 
   const handleRefresh = () => {
     setRefreshEpoch((e) => e + 1);
@@ -120,236 +111,123 @@ export const CompanySidebarPanel: React.FC = () => {
       ? data.segments.byRegion
       : data.segments.byProduct;
 
-  const latestDiv = data.dividends[0];
-  const nextQForecast = data.forecast?.quarterly[0];
-  const revForecastPt: MetricForecastPoint | undefined =
-    nextQForecast && typeof nextQForecast.revenue === 'number'
-      ? {
-          value: nextQForecast.revenue,
-          displayValue: formatMoney(nextQForecast.revenue, data.currency, unitMode),
-          label: nextQForecast.label,
-          tag: nextQForecast.sourceTag,
-        }
-      : undefined;
-  const netForecastPt: MetricForecastPoint | undefined =
-    nextQForecast && typeof nextQForecast.netProfit === 'number'
-      ? {
-          value: nextQForecast.netProfit,
-          displayValue: formatMoney(nextQForecast.netProfit, data.currency, unitMode),
-          label: nextQForecast.label,
-          tag: nextQForecast.sourceTag,
-        }
-      : undefined;
   const fetchedTime = new Date(data.fetchedAt).toLocaleTimeString('zh-CN', {
     hour12: false,
     hour: '2-digit',
     minute: '2-digit',
   });
 
+  const { snapshot, segments } = data;
+  const sources = [
+    '东方财富',
+    ...(activeInst.market === 'US' ? ['Nasdaq'] : []),
+    ...(activeInst.market !== 'CN_A' && data.forecast?.outlook ? ['StockAnalysis'] : []),
+  ];
+  const segmentPeriod =
+    segMode === 'region' ? segments.regionReportName || segments.reportName : segments.reportName;
+  const subtitle = [activeInst.symbol, ...formatProfileCategories(data.profile)].join(' · ');
+  const valuation = [
+    [
+      '市值',
+      snapshot.marketCap &&
+        formatMoney(snapshot.marketCap, snapshot.marketCapCurrency ?? data.currency, unitMode),
+    ],
+    ['PE', snapshot.pe?.toFixed(1).replace('-', '−')],
+    ['PB', snapshot.pb?.toFixed(2).replace('-', '−')],
+    ['股息率', snapshot.dividendYield !== undefined && `${snapshot.dividendYield.toFixed(2)}%`],
+  ];
+
   return (
     <div className="fund-compact-shell">
       <div className="fund-compact-scroll">
         <div className="fund-compact-root">
-          {/* Compact Company Header */}
-          <BentoCard
-            hero
-            tint={brandColor}
-            accentTone="blue"
-            staggerIndex={0}
-            fastFade={fastFade}
-          >
-            <div className="fund-compact-company">
-              <div className="fund-compact-company-top">
-                <SymbolIcon instrument={activeInst} size={32} />
-                <div className="fund-compact-company-meta">
-                  <div
-                    className="fund-compact-name"
-                    data-tip={activeInst.name || data.profile.name}
-                    data-tip-overflow
-                  >
-                    {activeInst.name || data.profile.name}
-                  </div>
-                  <div className="fund-compact-sub mono">
-                    <span>{activeInst.symbol}</span>
-                    {data.profile.exchange && <span>· {data.profile.exchange}</span>}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="wl-icon-btn"
-                  onClick={handleRefresh}
-                  disabled={entry?.loading}
+          <BentoCard hero tint={brandColor} staggerIndex={0} fastFade={fastFade}>
+            <div className="fund-compact-company-top">
+              <SymbolIcon instrument={activeInst} size={32} />
+              <div className="fund-compact-company-meta">
+                <div
+                  className="fund-compact-name"
+                  data-tip={activeInst.name || data.profile.name}
+                  data-tip-overflow
                 >
-                  <RefreshCw size={12.5} className={entry?.loading ? 'spin' : ''} />
-                </button>
+                  {activeInst.name || data.profile.name}
+                </div>
+                <div className="fund-compact-sub" data-tip={subtitle} data-tip-overflow>
+                  {subtitle}
+                </div>
               </div>
-              {(() => {
-                const cats = formatProfileCategories(data.profile).join(' · ');
-                return cats ? <div className="fund-compact-industry">{cats}</div> : null;
-              })()}
+              <button
+                type="button"
+                className="wl-icon-btn"
+                aria-label="刷新"
+                onClick={handleRefresh}
+                disabled={entry?.loading}
+              >
+                <RefreshCw size={12.5} className={entry?.loading ? 'spin' : ''} />
+              </button>
+            </div>
+            <div className="fund-side-valuation">
+              {valuation.map(([label, value]) => (
+                <div key={label as string}>
+                  <span>{label}</span>
+                  <b className="mono">{value || '—'}</b>
+                </div>
+              ))}
             </div>
           </BentoCard>
 
-          {/* 2x2 Core KPI Grid */}
-          <div className="fund-compact-kpi-grid">
-            <MetricTile
-              title="单季营收"
-              value={latestPeriod?.revenue}
-              formatValue={(n) => formatMoney(n, data.currency, unitMode)}
-              yoy={latestPeriod?.revenueYoY}
-              sparkValues={data.periods.map((p) => p.revenue ?? 0)}
-              forecastPoint={revForecastPt}
-              periodTag={periodTag}
-              accentTone="blue"
-              compact
-              staggerIndex={1}
-              fastFade={fastFade}
-              refreshEpoch={refreshEpoch}
-              onClick={() => setTrendMetric('revenue')}
-            />
-            <MetricTile
-              title="单季净利"
-              value={latestPeriod?.netProfit}
-              formatValue={(n) => formatMoney(n, data.currency, unitMode)}
-              yoy={latestPeriod?.netProfitYoY}
-              sparkValues={data.periods.map((p) => p.netProfit ?? 0)}
-              forecastPoint={netForecastPt}
-              periodTag={periodTag}
-              accentTone="up"
-              compact
-              staggerIndex={2}
-              fastFade={fastFade}
-              refreshEpoch={refreshEpoch}
-              onClick={() => setTrendMetric('netProfit')}
-            />
-            <MetricTile
-              title="毛利率"
-              value={latestPeriod?.grossMargin}
-              formatValue={(n) => `${n.toFixed(1)}%`}
-              sparkValues={data.periods.map((p) => p.grossMargin ?? 0)}
-              periodTag={periodTag}
-              accentTone="amber"
-              compact
-              staggerIndex={3}
-              fastFade={fastFade}
-              refreshEpoch={refreshEpoch}
-              onClick={() => setTrendMetric('grossMargin')}
-            />
-            <MetricTile
-              title="净利率"
-              value={latestPeriod?.netMargin}
-              formatValue={(n) => `${n.toFixed(1)}%`}
-              sparkValues={data.periods.map((p) => p.netMargin ?? 0)}
-              periodTag={periodTag}
-              accentTone="neutral"
-              compact
-              staggerIndex={4}
-              fastFade={fastFade}
-              refreshEpoch={refreshEpoch}
-              onClick={() => setTrendMetric('netMargin')}
-            />
-          </div>
+          <QuarterCard
+            data={data}
+            unitMode={unitMode}
+            staggerIndex={1}
+            fastFade={fastFade}
+            refreshEpoch={refreshEpoch}
+            onRetry={handleRefresh}
+            onOpenTrend={setTrendMetric}
+          />
 
-          {data.forecast && (
-            <EarningsForecastBanner
-              forecast={data.forecast}
-              currency={data.currency}
-              unitMode={unitMode}
-              compact
-              staggerIndex={5}
-              fastFade={fastFade}
-              onOpenTrend={(m) => setTrendMetric(m)}
-            />
-          )}
+          <ForecastCard data={data} unitMode={unitMode} staggerIndex={2} fastFade={fastFade} />
 
-          {/* Waffle 10x10 Business Mix */}
           <BentoCard
-            title="业务占比"
-            periodTag={
-              segMode === 'region'
-                ? data.segments.regionReportName || data.segments.reportName
-                : data.segments.reportName
-            }
-            accentTone="blue"
-            staggerIndex={5}
+            title="业务构成"
+            staggerIndex={3}
             fastFade={fastFade}
             error={data.moduleErrors?.segments}
             onRetry={handleRefresh}
             headerRight={
-              data.segments.byProduct.length > 0 && data.segments.byRegion.length > 0 ? (
-                <SegmentedControl
-                  value={segMode}
-                  onChange={setSegMode}
-                  options={[
-                    { value: 'product', label: '产品' },
-                    { value: 'region', label: '地区' },
-                  ]}
-                />
-              ) : undefined
+              <>
+                {segmentPeriod && <span className="fund-side-note fund-side-wide">{segmentPeriod}</span>}
+                {segments.byProduct.length > 0 && segments.byRegion.length > 0 && (
+                  <SegmentedControl
+                    value={segMode}
+                    onChange={setSegMode}
+                    options={[
+                      { value: 'product', label: '产品' },
+                      { value: 'region', label: '地区' },
+                    ]}
+                  />
+                )}
+              </>
             }
           >
-            <WaffleChart
-              slices={activeSlices}
-              currency={data.currency}
-              unitMode={unitMode}
-              compact
-              skipAnimation={fastFade}
-            />
+            <SegmentMix slices={activeSlices} />
           </BentoCard>
 
-          {/* Latest Dividend */}
-          <BentoCard
-            title="最近分红"
-            accentTone="amber"
-            staggerIndex={6}
-            fastFade={fastFade}
-            error={data.moduleErrors?.dividends}
-            onRetry={handleRefresh}
-          >
-            {latestDiv ? (
-              <div className="fund-compact-div">
-                <div className="fund-compact-div-top">
-                  <span className="fund-compact-div-main mono">
-                    {typeof latestDiv.perShare === 'number'
-                      ? `${latestDiv.currency} ${latestDiv.perShare.toFixed(latestDiv.perShare >= 1 ? 2 : 3)} / 股`
-                      : latestDiv.text}
-                  </span>
-                  {typeof data.snapshot.dividendYield === 'number' && (
-                    <span className="fund-compact-div-yield mono">
-                      股息率 {data.snapshot.dividendYield.toFixed(2)}%
-                    </span>
-                  )}
-                </div>
-                <div className="fund-compact-div-sub">
-                  <span>除息日 {latestDiv.exDate}</span>
-                  {divSummary?.nextExDate?.within30Days && (
-                    <span className="fund-ex-soon">
-                      <span className="fund-breathe-dot" aria-hidden="true" />
-                      <span>{divSummary.nextExDate.daysUntil}天后除息</span>
-                    </span>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className="fund-card-empty">该公司近年未分红</div>
-            )}
-          </BentoCard>
+          <SideFacts data={data} instrument={activeInst} staggerIndex={4} fastFade={fastFade} />
         </div>
       </div>
 
-      {/* Bottom Sticky CTA + Source */}
       <div className="fund-compact-footer">
+        <span className="fund-side-note">
+          {sources.join(' / ')} · <span className="mono">{fetchedTime}</span>
+        </span>
         <button
           type="button"
           className="fund-expand-btn"
           onClick={() => setFundamentalsDrawerOpen(true)}
         >
-          <span>展开完整视图</span>
+          完整视图
         </button>
-        <div className="fund-source-caption mono">
-          数据来源：东方财富
-          {data.forecast?.provider === 'nasdaq' ? ' / Nasdaq' : ''} · 更新于 {fetchedTime}
-        </div>
       </div>
 
       <MetricTrendModal

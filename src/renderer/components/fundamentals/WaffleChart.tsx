@@ -7,7 +7,6 @@ interface WaffleChartProps {
   slices: SegmentSlice[];
   currency: string;
   unitMode: 'cn' | 'intl';
-  compact?: boolean;
   skipAnimation?: boolean;
 }
 
@@ -15,7 +14,6 @@ export const WaffleChart: React.FC<WaffleChartProps> = ({
   slices,
   currency,
   unitMode,
-  compact = false,
   skipAnimation = false,
 }) => {
   const reduced = useReducedMotion();
@@ -40,7 +38,7 @@ export const WaffleChart: React.FC<WaffleChartProps> = ({
 
   return (
     <div
-      className={`fund-waffle-wrap ${compact ? 'compact' : 'full'}`}
+      className="fund-waffle-wrap"
       onMouseLeave={() => {
         setHoveredIdx(null);
         setTipSlice(null);
@@ -91,7 +89,7 @@ export const WaffleChart: React.FC<WaffleChartProps> = ({
       </div>
 
       <div className="fund-waffle-legend">
-        {slices.slice(0, compact ? 4 : 6).map((slice, idx) => {
+        {slices.slice(0, 6).map((slice, idx) => {
           const isDimmed = hoveredIdx !== null && hoveredIdx !== idx;
           return (
             <div

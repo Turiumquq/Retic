@@ -127,10 +127,12 @@ export function currencySymbol(currency: string): string {
     case 'GBP':
       return '£';
     case 'JPY':
-      return '¥';
     case 'CNY':
-    default:
       return '¥';
+    case 'TWD':
+      return 'NT$';
+    default:
+      return `${currency.toUpperCase()} `;
   }
 }
 
@@ -220,7 +222,7 @@ function diffDefined(curr?: number, prev?: number): number | undefined {
   return curr - prev;
 }
 
-function computeYoY(curr?: number, prev?: number): number | undefined {
+export function computeYoY(curr?: number, prev?: number): number | undefined {
   if (
     typeof curr !== 'number' ||
     typeof prev !== 'number' ||
@@ -589,6 +591,71 @@ export function formatCompactPeriodLabel(period: FinancialPeriod): string {
   if (/H2/i.test(period.label)) return `${yr}H2`;
   if (/年报|FY/i.test(period.label) || period.periodType === 'FY') return `${yr}FY`;
   return `${yr}${period.periodType}`;
+}
+
+const DAY_MS = 86_400_000;
+const isoDays = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / DAY_MS;
+
+function shiftYears(iso: string, years: number): string {
+  // Feb 29 has no counterpart in most years; the callers all allow a few days of slack.
+  return `${Number(iso.slice(0, 4)) + years}${iso.slice(4).replace('02-29', '02-28')}`;
+}
+
+/** The period ending within 20 days of `iso` (US fiscal quarters drift by a few days). */
+export function periodEndingNear<T extends { reportDate: string }>(
+  periods: T[],
+  iso: string,
+): T | undefined {
+  return periods.find((p) => Math.abs(isoDays(p.reportDate) - isoDays(iso)) <= 20);
+}
+
+export function yearAgoPeriod<T extends { reportDate: string }>(
+  periods: T[],
+  period: { reportDate: string },
+): T | undefined {
+  return periodEndingNear(periods, shiftYears(period.reportDate, -1));
+}
+
+/** 「27Q4」 for a quarter end, named like the company's own reports, reported or not. */
+export function fiscalQuarterLabel(fiscalEnd: string, periods: FinancialPeriod[]): string {
+  for (let back = 0; back <= 4; back++) {
+    const match = periodEndingNear(periods, shiftYears(fiscalEnd, -back));
+    const parts = match && formatCompactPeriodLabel(match).match(/^(\d{2})(\D.*)$/);
+    if (parts) return `${String((Number(parts[1]) + back) % 100).padStart(2, '0')}${parts[2]}`;
+  }
+  return `${fiscalEnd.slice(2, 4)}/${fiscalEnd.slice(5, 7)}`;
+}
+
+/** 「约 2 月下旬」: a year after the same report came out last time; undefined if already past. */
+export function estimateNextReport(
+  periods: FinancialPeriod[],
+  nowMs = Date.now(),
+): string | undefined {
+  const latest = periods[periods.length - 1];
+  const lastYear = latest && yearAgoPeriod(periods, latest);
+  const next = lastYear && periods[periods.indexOf(lastYear) + 1];
+  if (!next?.noticeDate || next === latest) return undefined;
+  const date = shiftYears(next.noticeDate, 1);
+  if (isoDays(date) < nowMs / DAY_MS) return undefined;
+  const day = Number(date.slice(8, 10));
+  return `约 ${Number(date.slice(5, 7))} 月${day <= 10 ? '上旬' : day <= 20 ? '中旬' : '下旬'}`;
+}
+
+/** Year-on-year change in words: a percentage says nothing once either side is a loss. */
+export function describeYoY(
+  value: number | undefined,
+  prev: number | undefined,
+  yoy = computeYoY(value, prev),
+): { text: string; up: boolean } | undefined {
+  if (value === undefined) return undefined;
+  if (prev !== undefined && prev < 0 !== value < 0) {
+    return value < 0 ? { text: '转亏', up: false } : { text: '扭亏', up: true };
+  }
+  if (yoy === undefined || !Number.isFinite(yoy)) return undefined;
+  if (value < 0) {
+    return { text: `亏损${yoy >= 0 ? '收窄' : '扩大'} ${Math.abs(yoy).toFixed(1)}%`, up: yoy >= 0 };
+  }
+  return { text: formatSignedPercent(yoy).replace('-', '−'), up: yoy >= 0 };
 }
 
 export function aggregateDividendsByYear(

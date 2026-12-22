@@ -241,6 +241,7 @@ describe('Company Fundamentals Data Layer & Utilities', () => {
     assert.equal(parsed.periods[1].revenue, 401243000000 - 196458000000);
     assert.equal(parsed.snapshot.pe, 12.39);
     assert.equal(parsed.snapshot.marketCapCurrency, 'HKD');
+    assert.equal(parsed.currency, 'CNY', 'statements come converted to yuan');
   });
 
   it('filters US DATE_TYPE cleanly between 单季报, 累计季报, and 年报', () => {
@@ -431,6 +432,11 @@ describe('Company Fundamentals Data Layer & Utilities', () => {
       const cache2 = new FundamentalsCache(tmpDir);
       assert.equal(cache2.getFresh('600519.SH', 12 * 3600 * 1000, now + 3600 * 1000)?.profile.name, '贵州茅台');
       assert.equal(cache2.getFresh('600519.SH', 12 * 3600 * 1000, now + 13 * 3600 * 1000), null);
+
+      const whole = cache2.getFresh('600519.SH', Infinity, now)!;
+      cache2.set({ ...whole, partial: true });
+      assert.ok(cache2.getFresh('600519.SH', 12 * 3600 * 1000, now + 20 * 60 * 1000));
+      assert.equal(cache2.getFresh('600519.SH', 12 * 3600 * 1000, now + 40 * 60 * 1000), null);
       assert.equal(cache2.getStale('600519.SH')?.profile.name, '贵州茅台');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

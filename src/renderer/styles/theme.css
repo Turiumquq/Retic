@@ -5953,10 +5953,6 @@ html[data-theme='light'] {
   text-overflow: ellipsis;
 }
 
-.fund-metric-value.compact {
-  font-size: var(--fund-num-size, 20px);
-}
-
 .fund-metric-yoy {
   display: inline-flex;
   align-items: center;
@@ -5970,10 +5966,6 @@ html[data-theme='light'] {
   width: 100%;
   height: 28px;
   margin-top: 2px;
-}
-
-.fund-spark-line-wrap.compact {
-  height: 24px;
 }
 
 .fund-spark-svg {
@@ -6014,18 +6006,13 @@ html[data-theme='light'] {
   min-height: 0;
   overflow-y: auto;
   padding: 8px;
+  container-type: inline-size;
 }
 
 .fund-compact-root {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.fund-compact-company {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
 }
 
 .fund-compact-company-top {
@@ -6051,91 +6038,47 @@ html[data-theme='light'] {
 .fund-compact-sub {
   font-size: var(--fund-chip-size, var(--ui-font-xs));
   color: var(--text-muted);
-  display: flex;
-  gap: 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.fund-compact-industry {
-  font-size: var(--ui-font-xs);
-  color: var(--text-secondary);
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-subtle);
-  width: fit-content;
-  max-width: 100%;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.fund-expand-btn:hover {
+  background: var(--accent-hover);
 }
 
-.fund-compact-kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.fund-metric-compact {
-  padding: 9px 10px;
-}
-
-.fund-compact-div {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.fund-compact-div-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.fund-compact-div-main {
-  font-size: var(--ui-font-title);
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.fund-compact-div-yield {
-  font-size: var(--ui-font-xs);
-  color: var(--amber);
-  font-weight: 600;
-}
-
-.fund-compact-div-sub {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: var(--ui-font-xs);
-  color: var(--text-muted);
+.fund-expand-btn:active {
+  transform: scale(0.98);
 }
 
 .fund-compact-footer {
-  padding: 8px 10px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 42px;
+  padding: 0 8px 0 14px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-surface);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   flex-shrink: 0;
 }
 
+.fund-compact-footer .fund-side-note {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .fund-expand-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 32px;
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 12px;
   border-radius: var(--radius-control);
   background: var(--accent);
   color: var(--accent-fg);
   font-size: var(--ui-font-sm);
   font-weight: 600;
+  white-space: nowrap;
   transition: background-color var(--motion-fast) ease, transform var(--motion-fast) var(--ease-out);
 }
 
@@ -6147,10 +6090,277 @@ html[data-theme='light'] {
   transform: scale(0.98);
 }
 
-.fund-source-caption {
-  text-align: center;
+/* Sidebar cards: one title size, one body size, one note size. */
+.fund-compact-shell .up {
+  color: var(--up-color);
+}
+
+.fund-compact-shell .down {
+  color: var(--down-color);
+}
+
+.fund-compact-shell b,
+.fund-compact-shell strong {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.fund-side-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   font-size: var(--ui-font-xs);
   color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.fund-side-note.soon {
+  color: var(--amber);
+}
+
+.fund-side-valuation {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1fr 1fr;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.fund-side-valuation span {
+  display: block;
+  font-size: var(--ui-font-xs);
+  color: var(--text-muted);
+}
+
+.fund-side-valuation b {
+  font-size: var(--ui-font-lg);
+  white-space: nowrap;
+}
+
+.fund-side-rows {
+  margin: 0 -6px -6px;
+}
+
+.fund-side-row {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) minmax(92px, auto);
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 38px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fund-side-row:hover {
+  background: var(--bg-hover);
+}
+
+.fund-side-label {
+  font-size: var(--ui-font-size);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.fund-side-spark .fund-spark-line-wrap {
+  height: 24px;
+  margin: 0;
+}
+
+.fund-side-figure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.fund-side-value {
+  font-size: var(--ui-font-title);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.fund-side-change {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  font-size: var(--ui-font-xs);
+}
+
+/* Next period's figures over revenue and profit bars; forecasts are hollow. */
+.fund-fc-figures {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fund-fc-figures > div {
+  display: flex;
+  flex-direction: column;
+  white-space: nowrap;
+}
+
+.fund-fc-figures > div > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--ui-font-xs);
+  color: var(--text-muted);
+}
+
+.fund-fc-figures > div > span:first-child i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.fund-fc-figures b {
+  font-size: var(--ui-font-title);
+  line-height: 1.45;
+}
+
+.fund-fc-figures .fund-side-change {
+  min-height: 16px;
+}
+
+.fund-fc-bars {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  margin-top: 6px;
+}
+
+.fund-fc-col {
+  padding-top: 4px;
+  font-size: var(--ui-font-xs);
+  color: var(--text-muted);
+  text-align: center;
+  white-space: nowrap;
+  transition: opacity var(--motion-fast) ease;
+}
+
+.fund-fc-col.active {
+  color: var(--text-primary);
+}
+
+.fund-fc-bars:hover .fund-fc-col:not(.active) {
+  opacity: 0.45;
+}
+
+.fund-fc-lane {
+  --lane: 44px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 2px;
+  height: var(--lane);
+  margin-bottom: 4px;
+}
+
+.fund-fc-lane i {
+  width: 10px;
+  min-height: 2px;
+  border-radius: 3px 3px 0 0;
+  background: currentColor;
+}
+
+.fund-fc-lane i.loss {
+  border-radius: 0 0 3px 3px;
+}
+
+.fund-fc-col.forecast .fund-fc-lane i {
+  border: 1.5px solid currentColor;
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.fund-mix-bar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  margin: 2px 0 10px;
+}
+
+.fund-mix-bar i {
+  flex-basis: 0;
+  min-width: 3px;
+  border-radius: 2px;
+  transition: opacity var(--motion-fast) ease;
+}
+
+.fund-mix-bar i.dimmed {
+  opacity: 0.35;
+}
+
+.fund-compact-shell .fund-waffle-leg-row {
+  font-size: var(--ui-font-sm);
+}
+
+.fund-side-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fund-side-facts > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--ui-font-size);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.fund-side-facts .fund-breathe-dot {
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+
+.fund-side-facts small {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--ui-font-xs);
+  color: var(--text-muted);
+}
+
+/* Narrow sidebar */
+@container (max-width: 298px) {
+  .fund-side-wide {
+    display: none;
+  }
+}
+
+@container (max-width: 264px) {
+  .fund-side-valuation {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .fund-side-row {
+    grid-template-columns: 42px minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  .fund-fc-figures {
+    grid-template-columns: repeat(2, auto);
+  }
+
+  .fund-fc-figures svg,
+  .fund-fc-countdown {
+    display: none;
+  }
+
+  .fund-fc-col:nth-last-child(even) > span {
+    visibility: hidden;
+  }
+
+  .fund-fc-lane i {
+    width: 8px;
+  }
 }
 
 /* Waffle 10x10 Grid */
@@ -6169,10 +6379,6 @@ html[data-theme='light'] {
   max-width: 152px;
   aspect-ratio: 1;
   margin: 0 auto;
-}
-
-.fund-waffle-wrap.compact .fund-waffle-grid {
-  max-width: 172px;
 }
 
 .fund-waffle-cell {
@@ -6906,14 +7112,6 @@ html[data-theme='light'] {
   color: var(--text-secondary);
 }
 
-.fund-ex-soon {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--amber);
-  font-weight: 600;
-}
-
 @keyframes breatheExDot {
   0%,
   100% {
@@ -7143,6 +7341,16 @@ html[data-motion='reduced'] .fund-seg-thumb {
 
 .bento-card {
   padding: 13px 14px;
+}
+
+.fund-compact-shell .bento-title {
+  font-size: var(--fund-title-size, var(--ui-font-title));
+  letter-spacing: 0;
+  color: var(--text-primary);
+}
+
+.fund-compact-shell .bento-marker {
+  display: none;
 }
 
 /* Big numbers: tighter tracking, true minus sign hugging the digits. */
@@ -7439,46 +7647,6 @@ html[data-motion='reduced'] .fund-seg-thumb {
 
 .fund-forecast-cta:hover {
   filter: brightness(1.08);
-}
-
-/* Compact Sidebar Forecast Card */
-.fund-forecast-compact.approaching {
-  border-color: color-mix(in srgb, var(--amber) 42%, var(--border-subtle));
-}
-
-.fund-forecast-compact-body {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.fund-forecast-compact-date {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: var(--ui-font-xs);
-  color: var(--amber);
-}
-
-.fund-forecast-compact-vals {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  font-size: var(--ui-font-sm);
-  color: var(--text-secondary);
-}
-
-.fund-forecast-compact-vals strong {
-  color: var(--text-primary);
-}
-
-.fund-forecast-chip {
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-size: var(--ui-font-xs);
-  color: var(--amber);
-  background: color-mix(in srgb, var(--amber) 13%, transparent);
 }
 
 /* Multi-Quarter Metric Trend Modal (Bento Polish + Smooth Draw Motion) */
