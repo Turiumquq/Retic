@@ -36,22 +36,35 @@ describe('Symbol Search Performance & Caching', () => {
   it('returns POPULAR_CRYPTO matches non-blockingly even when exchange endpoint is unreachable', async () => {
     resetCryptoPairsCacheForTest();
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = (async () => {
-      await new Promise((r) => setTimeout(r, 15));
+    // The endpoint answers only after the search returned, so a blocking search never ends.
+    let answer = () => {};
+    const answered = new Promise<void>((r) => (answer = r));
+    let contractProbes = 0;
+    globalThis.fetch = (async (url: string) => {
+      if (String(url).includes('/futures/usdt/contracts/')) contractProbes += 1;
+      await answered;
       throw new Error('network unreachable');
     }) as typeof fetch;
+    let blocked = false;
+    const giveUp = setTimeout(() => {
+      blocked = true;
+      answer();
+    }, 3000);
 
     try {
-      const t0 = performance.now();
       const res = await searchBinance('BTC', 'http://127.0.0.1:1', {
         gateRestUrl: 'http://127.0.0.1:1',
       });
-      const elapsed = performance.now() - t0;
       assert.ok(res.some((item) => item.symbol === 'BTCUSDT'));
-      assert.ok(elapsed < 50, `expected non-blocking search, got ${elapsed}ms`);
+      assert.equal(blocked, false, 'the search waited for the exchange');
+      answer();
       // Let background warmup settle before restoring globalThis.fetch.
       await new Promise((r) => setTimeout(r, 50));
+      // The exchange just failed: the next searches do not wait for it again.
+      await searchBinance('ETH', 'http://127.0.0.1:1', { gateRestUrl: 'http://127.0.0.1:1' });
+      assert.equal(contractProbes, 1);
     } finally {
+      clearTimeout(giveUp);
       globalThis.fetch = originalFetch;
       resetCryptoPairsCacheForTest();
     }

@@ -83,6 +83,8 @@ export function resetCryptoPairsCacheForTest(): void {
   contractsFailedAt = 0;
   utc0OpenBySymbol.clear();
   probedContracts.clear();
+  probesInFlight.clear();
+  probeFailedAt = -Infinity;
   binanceFuturesBlockedAt = 0;
 }
 
@@ -214,18 +216,38 @@ export function contractProbeBase(query: string): string | null {
   return /^[A-Z0-9]{2,15}$/.test(base) ? base : null;
 }
 
+/** Searching for a stock waits for this probe too, so an unreachable Gate must not hold it up. */
+const PROBE_WAIT_MS = 800;
+const PROBE_RETRY_AFTER_FAILURE_MS = 60_000;
+const probesInFlight = new Map<string, Promise<Instrument | null>>();
+let probeFailedAt = -Infinity;
+
 async function probeContract(query: string, gateRestUrl: string): Promise<Instrument | null> {
   const base = contractProbeBase(query);
   if (!base) return null;
   const hit = probedContracts.get(base);
   if (hit && Date.now() - hit.ts < PAIR_CACHE_TTL_MS) return hit.item;
-  try {
-    const item = await fetchGateFuturesContract(`${base}_USDT`, gateRestUrl, 3000);
-    probedContracts.set(base, { ts: Date.now(), item });
-    return item;
-  } catch {
-    return null;
+  let probe = probesInFlight.get(base);
+  if (!probe) {
+    if (Date.now() - probeFailedAt < PROBE_RETRY_AFTER_FAILURE_MS) return null;
+    probe = fetchGateFuturesContract(`${base}_USDT`, gateRestUrl, 3000)
+      .then((item) => {
+        probedContracts.set(base, { ts: Date.now(), item });
+        return item;
+      })
+      .catch(() => {
+        probeFailedAt = Date.now();
+        return null;
+      })
+      .finally(() => probesInFlight.delete(base));
+    probesInFlight.set(base, probe);
   }
+  // A slower answer is still cached for the next keystroke.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const giveUp = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), PROBE_WAIT_MS);
+  });
+  return await Promise.race([probe, giveUp]).finally(() => clearTimeout(timer));
 }
 
 export function parseGateCurrencyPairs(rows: unknown): Instrument[] {
