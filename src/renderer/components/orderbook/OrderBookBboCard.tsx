@@ -2,7 +2,9 @@ import React from 'react';
 import {
   computeBookMetrics,
   formatBookPrice,
+  formatBookSpread,
   formatBookVolume,
+  formatSpreadBps,
 } from '../../../shared/orderBookUtils.js';
 import type {
   Instrument,
@@ -46,10 +48,8 @@ export const OrderBookBboCard: React.FC<OrderBookBboCardProps> = ({
 
   const spreadText =
     metrics.spread !== null
-      ? `${formatBookPrice(metrics.spread, precision)}${
-          metrics.spreadBps !== null
-            ? ` · ${metrics.spreadBps < 10 ? metrics.spreadBps.toFixed(1) : Math.round(metrics.spreadBps)} bps`
-            : ''
+      ? `${formatBookSpread(metrics.spread, precision)}${
+          metrics.spreadBps !== null ? ` · ${formatSpreadBps(metrics.spreadBps)} bps` : ''
         }`
       : '--';
 

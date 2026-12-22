@@ -80,6 +80,7 @@ export function aggregateOrderBookLevels(
   step: number,
   side: 'bid' | 'ask',
   maxLevels = 20,
+  dropPartial = true,
 ): OrderBookLevel[] {
   if (!Array.isArray(levels) || levels.length === 0) return [];
   const safeStep = Number.isFinite(step) && step > 0 ? step : 0.01;
@@ -127,7 +128,7 @@ export function aggregateOrderBookLevels(
   const limit = Math.max(1, maxLevels);
   // The fetched depth usually ends inside the farthest bucket, so that bucket only holds
   // part of its price range. Drop it unless a further bucket proves it is complete.
-  if (out.length <= limit && out.length > 1 && out.length < validCount) {
+  if (dropPartial && out.length <= limit && out.length > 1 && out.length < validCount) {
     out.pop();
   }
   return out.slice(0, limit);
@@ -253,17 +254,44 @@ export function fitOrderBookLevels(
   return Math.min(limits.max, Math.max(limits.min, fit));
 }
 
-/** Height the fitted ladder leaves unused, handed to the section below it. */
+/** Height the ladder leaves unused below its `rows`, handed to the section below it. */
 export function orderBookSpareHeight(
   availableHeight: number,
   rowHeight: number,
   stripHeight: number,
-  mode: 'both' | 'single',
-  levels: number,
+  rows: number,
 ): number {
   if (!(availableHeight > 0) || !(rowHeight > 0)) return 0;
-  const used = levels * rowHeight * (mode === 'both' ? 2 : 1) + Math.max(0, stripHeight);
+  const used = rows * rowHeight + Math.max(0, stripHeight);
   return Math.max(0, Math.floor(availableHeight - used));
+}
+
+/** Recent level counts, largest first; `key` names the book they belong to. */
+export interface LevelCountHold {
+  key: string;
+  peaks: Array<{ count: number; at: number }>;
+}
+
+/**
+ * Largest level count of the last `holdMs`. Thin books gain and lose a level on every
+ * push; sizing them by this keeps the rows from jumping.
+ */
+export function holdLevelCount(
+  hold: LevelCountHold,
+  key: string,
+  count: number,
+  now: number,
+  holdMs = 8000,
+): number {
+  if (hold.key !== key) {
+    hold.key = key;
+    hold.peaks = [];
+  }
+  const { peaks } = hold;
+  while (peaks.length > 0 && peaks[peaks.length - 1].count <= count) peaks.pop();
+  peaks.push({ count, at: now });
+  while (now - peaks[0].at > holdMs) peaks.shift();
+  return peaks[0].count;
 }
 
 export function formatBookVolume(
@@ -288,6 +316,16 @@ export function formatBookVolume(
   }
   const dp = typeof volumePrecision === 'number' ? Math.min(5, Math.max(2, volumePrecision)) : 4;
   return vol.toFixed(dp);
+}
+
+/** Best bid / ask gap: 0 is a real value (locked market), unlike a price of 0. */
+export function formatBookSpread(spread: number, precision: number): string {
+  return spread.toFixed(Math.max(0, Math.min(8, Math.trunc(precision))));
+}
+
+export function formatSpreadBps(bps: number): string {
+  if (bps >= 10) return String(Math.round(bps));
+  return bps > 0 && bps < 0.1 ? bps.toFixed(2) : bps.toFixed(1);
 }
 
 export function formatBookPrice(price: number, precision: number): string {

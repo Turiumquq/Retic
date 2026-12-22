@@ -6,6 +6,10 @@ import {
   computeBookMetrics,
   computeCumulativeLevels,
   fitOrderBookLevels,
+  formatBookSpread,
+  formatSpreadBps,
+  holdLevelCount,
+  type LevelCountHold,
   orderBookSpareHeight,
   computeTickSteps,
   filterUsableTickSteps,
@@ -385,12 +389,51 @@ describe('fitOrderBookLevels', () => {
 describe('orderBookSpareHeight', () => {
   it('returns what is left below whole rows', () => {
     // 455px, 32px strip, 9 rows a side at 22px: 455 - 428 = 27
-    assert.equal(orderBookSpareHeight(455, 22, 32, 'both', 9), 27);
-    assert.equal(orderBookSpareHeight(300, 22, 32, 'single', 12), 4);
+    assert.equal(orderBookSpareHeight(455, 22, 32, 18), 27);
+    assert.equal(orderBookSpareHeight(300, 22, 32, 12), 4);
+    // A thin book (2 asks, 3 bids) hands over all the rows it does not use.
+    assert.equal(orderBookSpareHeight(455, 22, 32, 5), 313);
   });
 
   it('is never negative', () => {
-    assert.equal(orderBookSpareHeight(100, 22, 32, 'both', 3), 0);
-    assert.equal(orderBookSpareHeight(0, 22, 32, 'both', 8), 0);
+    assert.equal(orderBookSpareHeight(100, 22, 32, 6), 0);
+    assert.equal(orderBookSpareHeight(0, 22, 32, 16), 0);
+  });
+});
+
+describe('thin books', () => {
+  it('keeps every level when nothing can be grouped', () => {
+    // Futu lists one price once per venue; merging must not cost the farthest price.
+    const bids = [
+      { price: 141.42, volume: 100 },
+      { price: 141.42, volume: 200 },
+      { price: 141.35, volume: 50 },
+    ];
+    assert.deepEqual(aggregateOrderBookLevels(bids, 0.01, 'bid', 10, false), [
+      { price: 141.42, volume: 300 },
+      { price: 141.35, volume: 50 },
+    ]);
+  });
+
+  it('holds the largest recent level count, then lets it shrink', () => {
+    const hold: LevelCountHold = { key: '', peaks: [] };
+    const at = (count: number, now: number, key = 'A') => holdLevelCount(hold, key, count, now, 8000);
+    assert.equal(at(2, 0), 2);
+    assert.equal(at(3, 1000), 3);
+    assert.equal(at(1, 2000), 3);
+    assert.equal(at(2, 5000), 3);
+    assert.equal(at(1, 9000), 3);
+    assert.equal(at(1, 9001), 2, 'falls to the next largest, not to the latest');
+    assert.equal(at(1, 13001), 1);
+    assert.equal(at(5, 13002), 5, 'grows at once');
+    assert.equal(at(1, 13003, 'B'), 1, 'another book starts over');
+  });
+
+  it('shows a locked market as 0, not as missing', () => {
+    assert.equal(formatBookSpread(0, 3), '0.000');
+    assert.equal(formatSpreadBps(0), '0.0');
+    assert.equal(formatSpreadBps(0.0096), '0.01');
+    assert.equal(formatSpreadBps(2.83), '2.8');
+    assert.equal(formatSpreadBps(12.4), '12');
   });
 });

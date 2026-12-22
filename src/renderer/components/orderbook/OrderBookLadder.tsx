@@ -4,10 +4,14 @@ import {
   computeBookMetrics,
   computeCumulativeLevels,
   fitOrderBookLevels,
+  holdLevelCount,
   orderBookSpareHeight,
   formatBookPrice,
+  formatBookSpread,
   formatBookVolume,
+  formatSpreadBps,
   type CumulativeBookLevel,
+  type LevelCountHold,
 } from '../../../shared/orderBookUtils.js';
 import type {
   Instrument,
@@ -26,12 +30,17 @@ interface OrderBookLadderProps {
   layoutMode: OrderBookLayoutMode;
   barMode: OrderBookBarMode;
   tickStep: number;
+  /** Too few levels to group: every price stays its own row. */
+  thin: boolean;
   /** Receives the height left below the last row, so the section below can take it. */
   onSpareHeight?: (px: number) => void;
 }
 
 /** Rows kept per side when scrolling; local crypto books can hold thousands of levels. */
 const MAX_SCROLL_LEVELS = 200;
+
+/** Room for the "no orders" line, in rows. */
+const EMPTY_SIDE_ROWS = 2;
 
 function getDecimalsFromStep(step: number, fallbackPrecision: number): number {
   if (!Number.isFinite(step) || step <= 0) return fallbackPrecision;
@@ -49,13 +58,14 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
   layoutMode,
   barMode,
   tickStep,
+  thin,
   onSpareHeight,
 }) => {
   const isFiveLevel = snapshot.depthKind === 'l1_5';
   const fitMode = layoutMode === 'both' ? 'both' : 'single';
 
-  // L2 books show as many levels as fit the panel; whatever is left under the
-  // last row goes to the trades section below, so there is no gap and no scrollbar.
+  // Up to as many levels as fit the panel; whatever is left under the last row goes
+  // to the trades section below, so there is no gap and no scrollbar.
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [fittedLevels, setFittedLevels] = useState(() => fitOrderBookLevels(0, 0, 0, fitMode));
   const [rowHeight, setRowHeight] = useState(22);
@@ -63,56 +73,27 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
   const onSpareRef = useRef(onSpareHeight);
   onSpareRef.current = onSpareHeight;
   const givesSpare = Boolean(onSpareHeight);
-  useLayoutEffect(() => {
-    const body = bodyRef.current;
-    if (!body) return;
-    if (!givesSpare) spareRef.current = 0;
-    const measure = () => {
-      const row = body.querySelector<HTMLElement>('.ob-row');
-      const strip = body.querySelector<HTMLElement>('.ob-center-strip');
-      const rowHeight = row?.offsetHeight || 22;
-      const stripHeight = strip?.offsetHeight ?? 32;
-      // Count the height already handed below, so giving it away doesn't change the fit.
-      const available = body.clientHeight + spareRef.current;
-      const levels = isFiveLevel
-        ? 5
-        : fitOrderBookLevels(available, rowHeight, stripHeight, fitMode);
-      setFittedLevels(levels);
-      setRowHeight(rowHeight);
-      if (!onSpareRef.current) return;
-      const spare = orderBookSpareHeight(available, rowHeight, stripHeight, fitMode, levels);
-      if (spare !== spareRef.current) {
-        spareRef.current = spare;
-        onSpareRef.current(spare);
-      }
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(body);
-    return () => ro.disconnect();
-  }, [layoutMode, fitMode, isFiveLevel, givesSpare]);
   const maxLevels = isFiveLevel ? 5 : fittedLevels;
 
-  const displayPrecision =
-    snapshot.depthKind === 'l2'
-      ? Math.max(0, Math.min(precision, getDecimalsFromStep(tickStep, precision)))
-      : precision;
+  const displayPrecision = isFiveLevel
+    ? precision
+    : Math.max(0, Math.min(precision, getDecimalsFromStep(tickStep, precision)));
 
   // L2 books keep every level: the fitted count is what shows without scrolling,
   // and each side scrolls outward from the spread to reach the rest.
-  const isScrollable = snapshot.depthKind === 'l2';
+  const isScrollable = !isFiveLevel;
   const { bids, asks } = useMemo(() => {
-    if (snapshot.depthKind === 'l2') {
+    if (!isFiveLevel) {
       return {
-        bids: aggregateOrderBookLevels(snapshot.bids, tickStep, 'bid', MAX_SCROLL_LEVELS),
-        asks: aggregateOrderBookLevels(snapshot.asks, tickStep, 'ask', MAX_SCROLL_LEVELS),
+        bids: aggregateOrderBookLevels(snapshot.bids, tickStep, 'bid', MAX_SCROLL_LEVELS, !thin),
+        asks: aggregateOrderBookLevels(snapshot.asks, tickStep, 'ask', MAX_SCROLL_LEVELS, !thin),
       };
     }
     return {
       bids: snapshot.bids.slice(0, maxLevels),
       asks: snapshot.asks.slice(0, maxLevels),
     };
-  }, [snapshot.bids, snapshot.asks, snapshot.depthKind, tickStep, maxLevels]);
+  }, [snapshot.bids, snapshot.asks, isFiveLevel, tickStep, thin, maxLevels]);
 
   const bidCum = useMemo(() => computeCumulativeLevels(bids, bids.length), [bids]);
   const askCum = useMemo(() => computeCumulativeLevels(asks, asks.length), [asks]);
@@ -147,8 +128,53 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
     el.onscroll = update;
     update();
   };
-  const listStyle = isScrollable ? { height: maxLevels * rowHeight } : undefined;
   const listKey = `${instrument.id}|${tickStep}`;
+
+  // Each side is as tall as the levels it has, up to what fits.
+  const askHold = useRef<LevelCountHold>({ key: '', peaks: [] });
+  const bidHold = useRef<LevelCountHold>({ key: '', peaks: [] });
+  const now = Date.now();
+  const askNeeds = Math.max(
+    holdLevelCount(askHold.current, listKey, asks.length, now),
+    asks.length === 0 ? EMPTY_SIDE_ROWS : 0,
+  );
+  const bidNeeds = Math.max(
+    holdLevelCount(bidHold.current, listKey, bids.length, now),
+    bids.length === 0 ? EMPTY_SIDE_ROWS : 0,
+  );
+  const listHeight = (needs: number) => ({ height: Math.min(needs, maxLevels) * rowHeight });
+
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    if (!givesSpare) spareRef.current = 0;
+    const measure = () => {
+      const row = body.querySelector<HTMLElement>('.ob-row');
+      const strip = body.querySelector<HTMLElement>('.ob-center-strip');
+      const rowHeight = row?.offsetHeight || 22;
+      const stripHeight = strip?.offsetHeight ?? 32;
+      // Count the height already handed below, so giving it away doesn't change the fit.
+      const available = body.clientHeight + spareRef.current;
+      const levels = isFiveLevel
+        ? 5
+        : fitOrderBookLevels(available, rowHeight, stripHeight, fitMode);
+      setFittedLevels(levels);
+      setRowHeight(rowHeight);
+      if (!onSpareRef.current) return;
+      const rows =
+        (layoutMode === 'bids' ? 0 : Math.min(askNeeds, levels)) +
+        (layoutMode === 'asks' ? 0 : Math.min(bidNeeds, levels));
+      const spare = orderBookSpareHeight(available, rowHeight, stripHeight, rows);
+      if (spare !== spareRef.current) {
+        spareRef.current = spare;
+        onSpareRef.current(spare);
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(body);
+    return () => ro.disconnect();
+  }, [layoutMode, fitMode, isFiveLevel, givesSpare, askNeeds, bidNeeds]);
 
   const midPrice =
     metrics.bestBid !== null && metrics.bestAsk !== null
@@ -313,7 +339,7 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
             key={`ask|${listKey}`}
             ref={isScrollable ? trackMore('ask') : undefined}
             className={`ob-side-list asks ${isScrollable ? 'scroll' : ''} ${isScrollable && moreBeyond.ask ? 'more' : ''}`}
-            style={listStyle}
+            style={listHeight(askNeeds)}
           >
             {askCum.rows.length === 0 ? (
               <div className="ob-empty-side">暂无卖盘挂单</div>
@@ -347,10 +373,10 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
             {metrics.spread !== null ? (
               <>
                 <span className="ob-spread-label">点差</span>
-                <span>{formatBookPrice(metrics.spread, displayPrecision)}</span>
+                <span>{formatBookSpread(metrics.spread, displayPrecision)}</span>
                 {metrics.spreadBps !== null && (
                   <span className="ob-spread-bps">
-                    ({metrics.spreadBps < 10 ? metrics.spreadBps.toFixed(1) : Math.round(metrics.spreadBps)}bp)
+                    ({formatSpreadBps(metrics.spreadBps)}bp)
                   </span>
                 )}
               </>
@@ -365,7 +391,7 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
             key={`bid|${listKey}`}
             ref={isScrollable ? trackMore('bid') : undefined}
             className={`ob-side-list bids ${isScrollable ? 'scroll' : ''} ${isScrollable && moreBeyond.bid ? 'more' : ''}`}
-            style={listStyle}
+            style={listHeight(bidNeeds)}
           >
             {bidCum.rows.length === 0 ? (
               <div className="ob-empty-side">暂无买盘挂单</div>

@@ -1,6 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { computeTickSteps, filterUsableTickSteps } from '../../../shared/orderBookUtils.js';
+import {
+  aggregateOrderBookLevels,
+  computeTickSteps,
+  filterUsableTickSteps,
+  holdLevelCount,
+  type LevelCountHold,
+} from '../../../shared/orderBookUtils.js';
 import type { OrderBookSnapshot } from '../../../shared/types.js';
 import { useAppStore } from '../../store/useAppStore.js';
 import { getEffectivePrecision } from '../../utils/watchlistUtils.js';
@@ -128,6 +134,8 @@ export const OrderBookSidebarPanel: React.FC = () => {
     setSnapshot(null);
     setUnsupportedInfo(null);
     setErrorMsg(null);
+    // The next book measures from scratch.
+    setTradesExtra(0);
 
     const api = window.tradingAPI;
     if (!api?.subscribeOrderBook || !api?.onOrderBookUpdate) {
@@ -160,9 +168,34 @@ export const OrderBookSidebarPanel: React.FC = () => {
     };
   }, [activeInst, retryEpoch]);
 
-  const effectiveStep = tickSteps.includes(selectedTickStep)
-    ? selectedTickStep
-    : tickSteps[0];
+  // Rows a side at the native tick, counted only as far as needed to tell a thin book:
+  // one that merging prices would leave with fewer than MIN_GROUPED_LEVELS.
+  const depthHold = useRef<LevelCountHold>({ key: '', peaks: [] });
+  const depth = useMemo(() => {
+    if (!snapshot) return 0;
+    const count = (side: 'bid' | 'ask') =>
+      aggregateOrderBookLevels(
+        side === 'bid' ? snapshot.bids : snapshot.asks,
+        tickSteps[0],
+        side,
+        MIN_GROUPED_LEVELS + 1,
+        false,
+      ).length;
+    return holdLevelCount(
+      depthHold.current,
+      activeInst.id,
+      Math.max(count('bid'), count('ask')),
+      Date.now(),
+    );
+  }, [snapshot, tickSteps, activeInst.id]);
+  const thin = depth <= MIN_GROUPED_LEVELS;
+  const oneLevel = depth <= 1;
+
+  const effectiveStep =
+    !thin && tickSteps.includes(selectedTickStep) ? selectedTickStep : tickSteps[0];
+  // One-level feeds with trades keep the ladder, so losing the second level changes nothing else.
+  const showLadder =
+    snapshot !== null && (snapshot.depthKind !== 'bbo' || Boolean(snapshot.supportsTrades));
 
   // Hide grouping steps the available depth cannot fill (they collapse into 1–2 rows).
   const tickOptions = useMemo(() => {
@@ -228,7 +261,7 @@ export const OrderBookSidebarPanel: React.FC = () => {
         </div>
       )}
 
-      {snapshot && snapshot.depthKind === 'bbo' && (
+      {snapshot && !showLadder && (
         <div className="ob-scroll-area">
           <OrderBookBboCard
             instrument={activeInst}
@@ -240,76 +273,79 @@ export const OrderBookSidebarPanel: React.FC = () => {
         </div>
       )}
 
-      {snapshot && snapshot.depthKind !== 'bbo' && (
+      {snapshot && showLadder && (
         <>
-          <div className="ob-controls-bar">
-            <div className="ob-layout-switch" role="group" aria-label="盘口方向视图">
-              {(['both', 'bids', 'asks'] as OrderBookLayoutMode[]).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  className={`ob-ctrl-icon-btn ${layoutMode === mode ? 'active' : ''}`}
-                  onClick={() => setLayoutMode(mode)}
-                  data-tip={
-                    mode === 'both'
-                      ? '双边'
-                      : mode === 'bids'
-                        ? '仅看买盘'
-                        : '仅看卖盘'
-                  }
-                >
-                  <LayoutGlyph mode={mode} />
-                </button>
-              ))}
-            </div>
-
-            <div className="ob-controls-right">
-              <div className="ob-bar-mode-switch" role="group" aria-label="深度条基准">
-                <button
-                  type="button"
-                  className={`ob-mini-tab ${barMode === 'cumulative' ? 'active' : ''}`}
-                  onClick={() => setBarMode('cumulative')}
-                >
-                  累计
-                </button>
-                <button
-                  type="button"
-                  className={`ob-mini-tab ${barMode === 'single' ? 'active' : ''}`}
-                  onClick={() => setBarMode('single')}
-                >
-                  单档
-                </button>
+          {!oneLevel && (
+            <div className="ob-controls-bar">
+              <div className="ob-layout-switch" role="group" aria-label="盘口方向视图">
+                {(['both', 'bids', 'asks'] as OrderBookLayoutMode[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`ob-ctrl-icon-btn ${layoutMode === mode ? 'active' : ''}`}
+                    onClick={() => setLayoutMode(mode)}
+                    data-tip={
+                      mode === 'both'
+                        ? '双边'
+                        : mode === 'bids'
+                          ? '仅看买盘'
+                          : '仅看卖盘'
+                    }
+                  >
+                    <LayoutGlyph mode={mode} />
+                  </button>
+                ))}
               </div>
 
-              {snapshot.depthKind === 'l2' && (
-                <select
-                  className="ob-tick-select mono"
-                  value={effectiveStep}
-                  onChange={(e) => {
-                    const step = Number(e.target.value);
-                    setSelectedTickStep(step);
-                    rememberTickStep(activeInst.id, step);
-                  }}
-                  aria-label="价格聚合精度"
-                >
-                  {tickOptions.map((step) => (
-                    <option key={step} value={step}>
-                      {formatTickOption(step)}
-                    </option>
-                  ))}
-                </select>
-              )}
+              <div className="ob-controls-right">
+                <div className="ob-bar-mode-switch" role="group" aria-label="深度条基准">
+                  <button
+                    type="button"
+                    className={`ob-mini-tab ${barMode === 'cumulative' ? 'active' : ''}`}
+                    onClick={() => setBarMode('cumulative')}
+                  >
+                    累计
+                  </button>
+                  <button
+                    type="button"
+                    className={`ob-mini-tab ${barMode === 'single' ? 'active' : ''}`}
+                    onClick={() => setBarMode('single')}
+                  >
+                    单档
+                  </button>
+                </div>
+
+                {snapshot.depthKind !== 'l1_5' && !thin && (
+                  <select
+                    className="ob-tick-select mono"
+                    value={effectiveStep}
+                    onChange={(e) => {
+                      const step = Number(e.target.value);
+                      setSelectedTickStep(step);
+                      rememberTickStep(activeInst.id, step);
+                    }}
+                    aria-label="价格聚合精度"
+                  >
+                    {tickOptions.map((step) => (
+                      <option key={step} value={step}>
+                        {formatTickOption(step)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           <OrderBookLadder
             instrument={activeInst}
             snapshot={snapshot}
             precision={precision}
             activeQuote={activeQuote}
-            layoutMode={layoutMode}
-            barMode={barMode}
+            layoutMode={oneLevel ? 'both' : layoutMode}
+            barMode={oneLevel ? 'single' : barMode}
             tickStep={effectiveStep}
+            thin={thin}
             onSpareHeight={
               snapshot.supportsTrades && !tradesCollapsed ? setTradesExtra : undefined
             }
