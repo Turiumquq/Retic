@@ -47,6 +47,7 @@ import {
   aggregateByBucket,
   aggregateByConsecutiveCount,
   dedupAndSortCandles,
+  dropPlaceholderCandles,
   getBucketKeyForBar,
   isAtBucketStart,
   isBinanceNativeTimeframe,
@@ -1268,7 +1269,7 @@ export class MarketDataManager {
     const pinned = this.getPinnedKlineSource(instrument, timeframe);
     const pinnedCandidate = pinned ? candidates.find((c) => c.id === pinned) : undefined;
     if (pinnedCandidate && !allowRepin) {
-      return await pinnedCandidate.run();
+      return dropPlaceholderCandles(await pinnedCandidate.run());
     }
 
     let lastError: unknown = null;
@@ -1276,7 +1277,7 @@ export class MarketDataManager {
     let futuMissed = false;
     for (const candidate of candidates) {
       try {
-        const bars = await candidate.run();
+        const bars = dropPlaceholderCandles(await candidate.run());
         if (candidate.authoritativeEmpty) fallbackSucceeded = true;
         if (bars.length > 0) {
           this.pinKlineSource(instrument, timeframe, candidate.id);

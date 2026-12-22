@@ -187,6 +187,21 @@ export function dedupAndSortCandles(bars: Candle[]): Candle[] {
   return Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
 }
 
+/**
+ * Before a session opens, quote providers may already list the day's bar with the previous
+ * close as open / close and 0 for high and low. Nothing has traded, so it is not a bar yet;
+ * drawn, it is a column from the price down to 0. A real bar at 0 (adjusted prices of old
+ * bars can round to it) has every price at 0 and some volume.
+ */
+export function isPlaceholderCandle(bar: Candle): boolean {
+  if (bar.high !== 0 || bar.low !== 0) return false;
+  return bar.open !== 0 || bar.close !== 0 || !(bar.volume > 0);
+}
+
+export function dropPlaceholderCandles(bars: Candle[]): Candle[] {
+  return bars.some(isPlaceholderCandle) ? bars.filter((b) => !isPlaceholderCandle(b)) : bars;
+}
+
 export function mergeCandleGroup(group: Candle[]): Candle {
   const first = group[0];
   const last = group[group.length - 1];
