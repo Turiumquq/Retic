@@ -33,6 +33,7 @@ import {
   splitTopLevelArgs,
   type PineDeclarationMeta,
 } from './detect.js';
+import { trackFormingBar } from './liveRollback.js';
 import { ReticPineProvider, type SecurityKlinesFetcher } from './provider.js';
 import { upgradePineV4ToV5, upgradePineV4ToV5WithLineMap } from './v4Upgrade.js';
 
@@ -1096,6 +1097,8 @@ interface PineSession {
   key: string;
   pineTS: PineTS;
   ctx: any;
+  /** Undoes what the last bar's run changed, before that bar is redone. */
+  rollBack: (addsBars: boolean) => void;
   /** The provider's own candle array, updated in place. */
   candles: Candle[];
 }
@@ -1144,9 +1147,9 @@ function tailAppendCount(prev: Candle[], next: Candle[]): number {
 }
 
 /**
- * Recomputes the last bar and any new ones. PineTS rolls back variables and drawings but not
- * plot points, so those of the bar being redone are dropped first. Fired alerts are kept: like
- * TradingView in real time, an alert that fired on a tick stays fired for that bar.
+ * Recomputes the last bar and any new ones. PineTS rolls back most variables and new drawings,
+ * `rollBack` the rest; the plot points of the bar being redone are dropped here. Fired alerts are
+ * kept: like TradingView in real time, an alert that fired on a tick stays fired for that bar.
  */
 async function updatePineSession(session: PineSession, candles: Candle[]): Promise<boolean> {
   const own = session.candles;
@@ -1164,6 +1167,7 @@ async function updatePineSession(session: PineSession, candles: Candle[]): Promi
     if (!Array.isArray(pts)) continue;
     while (pts.length > 0 && !(Number(pts[pts.length - 1]?.time) < redoFrom)) pts.pop();
   }
+  session.rollBack(candles.length > n);
   const changed = await session.pineTS.updateTail(ctx);
   return changed && (session.pineTS as any).data?.length === candles.length;
 }
@@ -1246,10 +1250,11 @@ export async function executePineScript(
       );
       const pineTS = new PineTS(provider, provider.getTickerId(), provider.getPineTimeframe());
       pineTS.setAlertMode('all');
+      const rollBack = sessionKey ? trackFormingBar(pineTS) : undefined;
       ctx = await pineTS.run(ind);
       missingSymbols = provider.missingSymbols;
-      if (sessionKey) {
-        setBoundedCache(PINE_SESSIONS, sessionKey, { key: runKey, pineTS, ctx, candles: own }, MAX_PINE_SESSIONS);
+      if (sessionKey && rollBack) {
+        setBoundedCache(PINE_SESSIONS, sessionKey, { key: runKey, pineTS, ctx, rollBack, candles: own }, MAX_PINE_SESSIONS);
       }
     }
 

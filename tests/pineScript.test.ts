@@ -774,6 +774,122 @@ plot(ticks)`;
     disposePineSession(vk);
   });
 
+  // The script runs again on every tick of the forming bar; nothing from the discarded run may stay.
+  const LIVE_STATE_SCRIPTS: Record<string, string> = {
+    'history of a call result': `
+plot(ta.highest(high, 10)[1])
+plot(ta.sma(volume, 8)[1])
+plot((close - open)[1])
+plot(ta.change(ta.ema(close, 5)[2]))`,
+    'history of a call result inside a function': `
+f(n) =>
+    var float acc = 0.0
+    acc += (high - low)[1] > 0 ? ta.highest(close, n)[1] : 0
+    acc
+plot(f(5))
+plot(f(9))`,
+    'calls and variables first reached on the forming bar': `
+if bar_index >= 60 and close > open
+    var int n = 0
+    n += 1
+    plot(n)
+x = bar_index >= 60 and close > open ? ta.highest(high, 3)[1] : 0
+plot(x)`,
+    'calls reached only on some ticks': `
+float e = na
+float r = na
+float h = na
+if close > open
+    e := ta.ema(close, 5)
+    r := ta.rsi(close, 4)
+    h := ta.highest(high, 4)
+plot(e)
+plot(r)
+plot(h)
+plot(ta.valuewhen(close > open, high, 1))
+plot(ta.barssince(close > open))
+plot(ta.cum(volume))
+plot(ta.vwap(hlc3))
+plot(ta.pivothigh(high, 3, 2))`,
+    'arrays': `
+var a = array.new_float()
+array.push(a, close)
+if array.size(a) > 7
+    array.shift(a)
+plot(array.avg(a))
+plot(array.size(a))`,
+    'maps and matrices': `
+var m = map.new<int, float>()
+if close > open
+    map.put(m, bar_index, close)
+var x = matrix.new<float>(2, 2, 0.0)
+matrix.set(x, 0, 1, matrix.get(x, 0, 1) + volume)
+if close > open
+    matrix.add_row(x)
+plot(map.size(m))
+plot(matrix.get(x, 0, 1))
+plot(matrix.rows(x))`,
+    'objects inside arrays': `
+type Zone
+    float top
+    int hits = 0
+var zones = array.new<Zone>()
+if bar_index % 10 == 0
+    zones.push(Zone.new(high))
+for z in zones
+    if close > open
+        z.hits += 1
+        z.top := math.max(z.top, close)
+last = zones.last()
+plot(last.hits)
+plot(last.top)`,
+    'older drawings moved or deleted': `
+var ln = line.new(0, low, 1, low)
+var lb = label.new(0, high, "a")
+var bx = box.new(0, high, 1, low)
+if close > open
+    line.set_y2(ln, close)
+    label.set_text(lb, str.tostring(close))
+    box.set_right(bx, bar_index)
+if close > open and bar_index >= 60
+    label.delete(lb)`,
+    'table cells': `
+var t = table.new(position.top_right, 2, 2)
+if close > open
+    table.cell(t, 0, 0, str.tostring(close))
+table.cell(t, 1, 1, "x")`,
+  };
+  for (const [name, body] of Object.entries(LIVE_STATE_SCRIPTS)) {
+    it(`matches a full run on every tick: ${name}`, async () => {
+      const code = `//@version=5\nindicator("Live state", overlay=true)${body}`;
+      const symbol = { ticker: 'TEST', timeframe: '15m' as const };
+      const key = `test-chart::live-state::${name}`;
+      const series = makeIntradayCandles(3, 24);
+      const live = series.slice(0, 60);
+      const step = async (label: string) => {
+        const [tick, full] = [
+          await executePineScript(code, live.slice(), {}, symbol, { sessionKey: key }),
+          await executePineScript(code, live.slice(), {}, symbol),
+        ];
+        assert.ok(tick.ok && full.ok, `${label}: ${(!tick.ok && tick.error) || (!full.ok && full.error)}`);
+        assert.deepEqual(tick.result, full.result, label);
+      };
+      await step('first run');
+      for (let bar = 60; bar < 66; bar++) {
+        const done = series[bar];
+        live.push(done);
+        for (const move of [40, -40, 70, -10]) {
+          const close = done.open + move;
+          live[bar] = { ...done, close, high: Math.max(done.open, close) + 5, low: Math.min(done.open, close) - 5, volume: 500 };
+          await step(`bar ${bar}, ${move}`);
+        }
+        live[bar] = done;
+        await step(`bar ${bar} closed`);
+      }
+      disposePineSession(key);
+    });
+  }
+
   it('reruns scripts that call request.* in full', async () => {
     assert.equal(pineNeedsFullRecalc('//@version=5\nindicator("x")\nplot(request.security(syminfo.tickerid, "60", close))'), true);
     assert.equal(pineNeedsFullRecalc('//@version=5\nindicator("x")\nplot(close)'), false);
