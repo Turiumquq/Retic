@@ -99,6 +99,7 @@ import {
   clearChartIndicatorResults,
   relayoutAfterQuickIndicators,
   restoreChartDrawings,
+  setChartDrawingLock,
   setChartIndicatorWarmupBars,
   overlayRightClickedRecently,
   startInteractiveDrawing,
@@ -1190,7 +1191,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
             chart,
             drawingsRef.current[getDrawingKey(curSlot)] ?? [],
             stableDrawingCallbacks,
-            { lock: drawingsLockedRef.current, visible: drawingsVisibleRef.current },
+            { lockAll: drawingsLockedRef.current, visible: drawingsVisibleRef.current },
           );
           return;
         }
@@ -1395,7 +1396,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
             const drawKey = getDrawingKey(curSlot);
             const saved = drawingsRef.current[drawKey] ?? [];
             restoreChartDrawings(chart, saved, stableDrawingCallbacks, {
-              lock: drawingsLockedRef.current,
+              lockAll: drawingsLockedRef.current,
               visible: drawingsVisibleRef.current,
             });
             return;
@@ -1496,7 +1497,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
                 chart,
                 drawingsRef.current[getDrawingKey(curSlot)] ?? [],
                 stableDrawingCallbacks,
-                { lock: drawingsLockedRef.current, visible: drawingsVisibleRef.current },
+                { lockAll: drawingsLockedRef.current, visible: drawingsVisibleRef.current },
               );
               return;
             }
@@ -1570,7 +1571,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
             const drawKey = getDrawingKey(curSlot);
             const saved = drawingsRef.current[drawKey] ?? [];
             restoreChartDrawings(chart, saved, stableDrawingCallbacks, {
-              lock: drawingsLockedRef.current,
+              lockAll: drawingsLockedRef.current,
               visible: drawingsVisibleRef.current,
             });
           } else {
@@ -2466,7 +2467,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
       chart,
       useAppStore.getState().drawings[key] ?? [],
       stableDrawingCallbacks,
-      { lock: drawingsLockedRef.current, visible: drawingsVisibleRef.current },
+      { lockAll: drawingsLockedRef.current, visible: drawingsVisibleRef.current },
     );
     setSelectedOverlayId(null);
     setEditingOverlayId(null);
@@ -2813,9 +2814,13 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
   const handleToggleOverlayLock = () => {
     const chart = chartRef.current;
     if (!chart || !selectedSnapshot) return;
-    updateChartDrawing(chart, selectedSnapshot.id, {
-      lock: !selectedSnapshot.lock,
-    });
+    setChartDrawingLock(
+      chart,
+      selectedSnapshot.id,
+      !selectedSnapshot.lock,
+      drawingsLockedRef.current,
+    );
+    persistCurrentDrawings();
     setDrawingUiRev((n) => n + 1);
   };
 
@@ -3565,6 +3570,7 @@ export const ChartPane: React.FC<ChartPaneProps> = React.memo(({
         {selectedSnapshot && !editingSnapshot && (
           <DrawingFloatingBar
             snapshot={selectedSnapshot}
+            allLocked={drawingsLocked}
             onPatchConfig={handlePatchFloatingConfig}
             onToggleLock={handleToggleOverlayLock}
             onOpenSettings={() => openDrawingSettings(selectedSnapshot.id)}

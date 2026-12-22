@@ -3958,7 +3958,6 @@ export function updateChartDrawing(
     points?: Array<Partial<Point>>;
     extendData?: DrawingConfig;
     styles?: DeepPartial<OverlayStyle>;
-    lock?: boolean;
   },
 ): void {
   const existing = chart.getOverlays({ paneId: 'candle_pane', id })[0];
@@ -3977,21 +3976,47 @@ export function updateChartDrawing(
   if (patch.points !== undefined) overridePayload.points = patch.points;
   if (patch.extendData !== undefined) overridePayload.extendData = patch.extendData;
   if (patch.styles !== undefined) overridePayload.styles = patch.styles;
-  if (patch.lock !== undefined) overridePayload.lock = patch.lock;
 
   chart.overrideOverlay(overridePayload as Parameters<Chart['overrideOverlay']>[0]);
 }
 
+/**
+ * Drawings the user locked one by one. An overlay's own `lock` is what klinecharts
+ * enforces, which is also true while "lock all drawings" is on, so it cannot tell the two
+ * apart when saving or when "lock all" is switched off again.
+ */
+const selfLockedOverlays = new WeakSet<object>();
+
+/** Locks or unlocks one drawing; it stays locked regardless while `lockAll` is on. */
+export function setChartDrawingLock(
+  chart: Chart,
+  id: string,
+  lock: boolean,
+  lockAll: boolean,
+): void {
+  const overlay = chart.getOverlays({ paneId: 'candle_pane', id })[0];
+  if (!overlay) return;
+  if (lock) selfLockedOverlays.add(overlay);
+  else selfLockedOverlays.delete(overlay);
+  chart.overrideOverlay({ id, paneId: 'candle_pane', lock: lock || lockAll });
+}
+
 export function applyDrawingsOverlayState(
   chart: Chart,
-  lock: boolean,
+  lockAll: boolean,
   visible: boolean,
 ): void {
   chart.overrideOverlay({
     paneId: 'candle_pane',
-    lock,
+    lock: lockAll,
     visible,
   });
+  if (lockAll) return;
+  for (const ov of chart.getOverlays({ paneId: 'candle_pane' })) {
+    if (selfLockedOverlays.has(ov)) {
+      chart.overrideOverlay({ id: ov.id, paneId: 'candle_pane', lock: true });
+    }
+  }
 }
 
 export function removeInProgressDrawings(chart: Chart): void {
@@ -4051,6 +4076,7 @@ export function exportChartDrawings(chart: Chart): SavedDrawing[] {
           ? (JSON.parse(JSON.stringify(ov.styles)) as Record<string, unknown>)
           : undefined,
       extendData: typeof ov.extendData === 'function' ? undefined : ov.extendData,
+      ...(selfLockedOverlays.has(ov) ? { lock: true } : {}),
     });
   }
   return saved;
@@ -4068,7 +4094,7 @@ export function restoreChartDrawings(
   chart: Chart,
   drawings: SavedDrawing[],
   callbacks: DrawingEventCallbacks,
-  options?: { lock?: boolean; visible?: boolean },
+  options?: { lockAll?: boolean; visible?: boolean },
 ): void {
   ensureCustomOverlaysRegistered();
   suppressOnRemoved = true;
@@ -4080,7 +4106,7 @@ export function restoreChartDrawings(
   drawings = (drawings ?? []).filter((d) => !TRANSIENT_DRAWING_NAMES.has(d.name));
   if (drawings.length === 0) return;
 
-  const lock = options?.lock ?? false;
+  const lockAll = options?.lockAll ?? false;
   const visible = options?.visible ?? true;
   const onRightClick = makeOverlayRightClickHandler(chart, callbacks);
 
@@ -4089,7 +4115,7 @@ export function restoreChartDrawings(
       id: d.id,
       name: d.name,
       paneId: 'candle_pane',
-      lock,
+      lock: lockAll || d.lock === true,
       visible,
       points: alignPositionCorners(d.name, d.points),
       styles: d.styles as DeepPartial<OverlayStyle> | undefined,
@@ -4112,6 +4138,11 @@ export function restoreChartDrawings(
       onRightClick,
     })),
   );
+  for (const d of drawings) {
+    if (d.lock !== true) continue;
+    const overlay = chart.getOverlays({ paneId: 'candle_pane', id: d.id })[0];
+    if (overlay) selfLockedOverlays.add(overlay);
+  }
 }
 
 /**

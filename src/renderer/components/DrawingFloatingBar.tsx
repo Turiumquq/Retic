@@ -17,6 +17,8 @@ import {
 
 interface DrawingFloatingBarProps {
   snapshot: SelectedDrawingSnapshot;
+  /** "Lock all drawings" is on: one drawing cannot be unlocked from here. */
+  allLocked: boolean;
   onPatchConfig: (patch: Partial<DrawingConfig>) => void;
   onToggleLock: () => void;
   onOpenSettings: () => void;
@@ -60,6 +62,7 @@ function clampPos(pos: { x: number; y: number }, bar: HTMLElement): { x: number;
 
 export const DrawingFloatingBar: React.FC<DrawingFloatingBarProps> = ({
   snapshot,
+  allLocked,
   onPatchConfig,
   onToggleLock,
   onOpenSettings,
@@ -343,6 +346,7 @@ export const DrawingFloatingBar: React.FC<DrawingFloatingBarProps> = ({
         type="button"
         className={`dfb-btn dfb-icon ${snapshot.lock ? 'active' : ''}`}
         onClick={onToggleLock}
+        disabled={allLocked && snapshot.lock}
         aria-label={snapshot.lock ? '解锁' : '锁定'}
         aria-pressed={snapshot.lock}
       >

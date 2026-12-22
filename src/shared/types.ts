@@ -183,6 +183,8 @@ export interface SavedDrawing {
   points: Array<{ timestamp?: number; value?: number }>;
   styles?: Record<string, unknown>;
   extendData?: unknown;
+  /** Locked on its own; "lock all drawings" is separate and never saved here. */
+  lock?: boolean;
 }
 
 export type YAxisScaleMode = 'normal' | 'logarithm' | 'percentage';
