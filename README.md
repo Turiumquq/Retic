@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Turiumquq/Retic/releases"><img src="https://img.shields.io/badge/release-v1.2.0-57606a?style=flat-square&labelColor=24292f" alt="Release v1.2.0"></a>
+  <a href="https://github.com/Turiumquq/Retic/releases"><img src="https://img.shields.io/badge/release-v1.2.1-57606a?style=flat-square&labelColor=24292f" alt="Release v1.2.1"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-57606a?style=flat-square&labelColor=24292f" alt="Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-57606a?style=flat-square&labelColor=24292f" alt="GPL-3.0 License"></a>
 </p>
