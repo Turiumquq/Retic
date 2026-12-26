@@ -47,5 +47,13 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
+  },
+  "overrides": {
+    "futu-api": {
+      "protobufjs": "^7.6.6"
+    },
+    "tar": "^8.0.2",
+    "minimatch@9 || 10": "^11.0.8",
+    "semver@~7.7.3": "^7.8.6"
   }
 }
