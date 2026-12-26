@@ -3,30 +3,28 @@ import assert from 'node:assert/strict';
 import {
   buildCnEarningsForecast,
   buildCnOutlook,
-  buildEpsOutlook,
+  buildForecast,
   parseCnAnalysts,
   parseCnAppointRows,
   parseCnPredictRows,
   parseCnProfitForecast,
   parseHkAnalysts,
-  parseNasdaqAnalysts,
-  parseNasdaqEarningsForecast,
+  parseStockAnalysisAnalysts,
   parseStockAnalysisOutlook,
+  parseStockAnalysisReportDate,
+  parseStockAnalysisYears,
   parseUsFinancialRows,
-  withOutlook,
 } from '../electron/data/fundamentals.js';
 import {
-  buildSmoothLinePath,
   currencySymbol,
   describeYoY,
   estimateNextReport,
   fiscalQuarterLabel,
   yearAgoPeriod,
-  niceTightAxis,
 } from '../src/shared/fundamentalsUtils.js';
 import type { FinancialPeriod } from '../src/shared/types.js';
 
-describe('Earnings Forecast Parsers & Tight Axis', () => {
+describe('Earnings Forecast Parsers', () => {
   it('parses Eastmoney CN institutional consensus & derives Q4E from Q3 YTD', () => {
     const cumulative: FinancialPeriod[] = [
       {
@@ -168,113 +166,10 @@ describe('Earnings Forecast Parsers & Tight Axis', () => {
     assert.ok(combined);
     assert.equal(combined.isApproaching, true);
   });
-
-  it('parses Nasdaq US consensus EPS forecasts and upcoming earnings announcement dates', () => {
-    const nowMs = Date.parse('2026-11-26T08:00:00Z');
-    const parsed = parseNasdaqEarningsForecast(
-      {
-        data: {
-          quarterlyForecast: {
-            rows: [
-              {
-                fiscalEnd: 'Oct 2026',
-                consensusEPSForecast: 2.47,
-                highEPSForecast: 2.6,
-                lowEPSForecast: 2.3,
-                noOfEstimates: 12,
-                up: 5,
-                down: 1,
-              },
-              {
-                fiscalEnd: 'Jan 2027',
-                consensusEPSForecast: 2.87,
-                highEPSForecast: 3.11,
-                lowEPSForecast: 2.59,
-                noOfEstimates: 15,
-                up: 9,
-                down: 3,
-              },
-            ],
-          },
-          yearlyForecast: {
-            rows: [
-              {
-                fiscalEnd: 'Jan 2027',
-                consensusEPSForecast: 9.45,
-                highEPSForecast: 10.5,
-                lowEPSForecast: 8.34,
-                noOfEstimates: 13,
-                up: 3,
-                down: 2,
-              },
-            ],
-          },
-        },
-      },
-      {
-        data: {
-          announcement: 'Earnings announcement* for CRM: Dec 02, 2026',
-        },
-      },
-      '2026-10-25',
-      nowMs,
-    );
-
-    assert.ok(parsed);
-    assert.equal(parsed.provider, 'nasdaq');
-    assert.equal(parsed.nextReportDate, '2026-12-02');
-    assert.equal(parsed.daysUntilReport, 6);
-    assert.equal(parsed.isApproaching, true);
-    assert.equal(parsed.quarterly.length, 1);
-    assert.equal(parsed.quarterly[0].label, '27/01E');
-    assert.equal(parsed.quarterly[0].eps, 2.87);
-    assert.equal(parsed.quarterly[0].epsLow, 2.59);
-    assert.equal(parsed.quarterly[0].epsHigh, 3.11);
-    assert.equal(parsed.quarterly[0].analystCount, 15);
-    assert.equal(parsed.annual.length, 1);
-    assert.equal(parsed.annual[0].label, 'FY27/01E');
-  });
-
-  it('computes tight data-hugging bounds for high-baseline percentages', () => {
-    const tight = niceTightAxis(72.4, 75.8, 4);
-    assert.ok(tight.lo >= 68 && tight.lo <= 72.4);
-    assert.ok(tight.hi >= 75.8 && tight.hi <= 78);
-    assert.ok(tight.ticks.length >= 2);
-  });
-
-  it('builds monotone cubic spline SVG paths without NaN or overshoot', () => {
-    assert.equal(buildSmoothLinePath([]), '');
-    assert.equal(buildSmoothLinePath([{ x: 10, y: 20 }]), 'M 10.0 20.0');
-    assert.equal(
-      buildSmoothLinePath([
-        { x: 0, y: 100 },
-        { x: 50, y: 40 },
-      ]),
-      'M 0.0 100.0 L 50.0 40.0',
-    );
-
-    const curve = buildSmoothLinePath([
-      { x: 0, y: 100 },
-      { x: 40, y: 20 },
-      { x: 80, y: 20 },
-      { x: 120, y: 60 },
-    ]);
-    assert.ok(curve.startsWith('M 0.0 100.0 C '));
-    assert.ok(!curve.includes('NaN'));
-    // Flat plateau between (40,20) and (80,20) must remain flat at y=20 (no overshoot <20)
-    const segs = curve.split(' C ').slice(1);
-    assert.equal(segs.length, 3);
-    assert.match(segs[1], /^[\d.]+ 20\.0, [\d.]+ 20\.0, 80\.0 20\.0$/);
-  });
 });
 
 describe('Analysts and period helpers', () => {
-  it('reads price targets and ratings from Nasdaq and Eastmoney', () => {
-    const overview = { lowPriceTarget: 130, highPriceTarget: 350, priceTarget: 217.36, buy: 34, sell: 1, hold: 9 };
-    assert.deepEqual(parseNasdaqAnalysts({ data: { consensusOverview: overview } }), {
-      buy: 34, hold: 9, sell: 1, targetMean: 217.36,
-    });
-    assert.equal(parseNasdaqAnalysts({ data: { consensusOverview: null } }), undefined);
+  it('counts the A-share ratings of the last month', () => {
     assert.deepEqual(
       parseCnAnalysts({ pjtj: [{ RATING_BUY_NUM: 4, RATING_ADD_NUM: 2, RATING_NEUTRAL_NUM: 1, RATING_SALE_NUM: null }] }),
       { buy: 6, hold: 1, sell: 0 },
@@ -437,46 +332,84 @@ describe('Earnings outlook', () => {
     assert.equal(parseStockAnalysisOutlook({ nodes: [{ data: [{ estimates: 1 }, { table: 1 }] }] }), undefined);
   });
 
-  it('adds revenue and profit to the quarterly forecasts when both sources agree', () => {
-    const nasdaq = {
-      isApproaching: false,
-      annual: [],
-      provider: 'nasdaq' as const,
-      quarterly: [{ label: '27/01E', fiscalEnd: '2027-01-31', granularity: 'Q' as const, sourceTag: '一致预期', eps: 2.9 }],
-    };
+  it('charts the forecast revenue and profit when both sources agree on the last quarter', () => {
     const outlook = parseStockAnalysisOutlook(page('USD', table, stats));
-    const merged = withOutlook(nasdaq, outlook, actual(115, 65));
-    assert.deepEqual(merged?.quarterly.map((q) => [q.label, q.revenue, q.netProfit, q.eps]), [
-      ['27/01E', 130, 68, 2.9],
-      ['28Q1E', 147, 79, undefined],
+    const years = [
+      { label: '2026', reportDate: '2026-01-25', forecast: false, revenue: 216, netProfit: 120, eps: 4.77 },
+      { label: '2027', reportDate: '2027-01-31', forecast: true, revenue: 423, netProfit: 250, eps: 9.65 },
+    ];
+    const agreed = buildForecast({ outlook, years }, actual(115, 65));
+    assert.deepEqual(agreed?.quarterly.map((q) => [q.label, q.revenue, q.netProfit, q.eps]), [
+      ['27Q4E', 130, 68, 2.87],
+      ['28Q1E', 147, 79, 3.3],
     ]);
-    assert.equal(merged?.quarterly[0].revenueYoY?.toFixed(1), '91.2');
-    assert.equal(merged?.provider, 'nasdaq');
-    assert.equal(nasdaq.quarterly.length, 1, 'input untouched');
+    assert.deepEqual(agreed?.annual.map((q) => [q.label, q.revenue, q.eps]), [['2027E', 423, 9.65]]);
+
+    const differing = buildForecast({ outlook, years }, actual(700, 65));
+    assert.deepEqual(differing?.quarterly.map((q) => [q.revenue, q.netProfit]), [[undefined, 68], [undefined, 79]]);
+    assert.equal(differing?.outlook, outlook);
+    assert.equal(buildForecast({ years: [] }, []), undefined);
   });
 
-  it('leaves out figures the two sources define differently, but keeps the outlook', () => {
-    const outlook = parseStockAnalysisOutlook(page('USD', table, stats));
-    const merged = withOutlook(undefined, outlook, actual(700, 65));
-    assert.deepEqual(merged?.quarterly.map((q) => [q.revenue, q.netProfit]), [[undefined, 68], [undefined, 79]]);
-    assert.equal(merged?.outlook, outlook);
-    assert.deepEqual(withOutlook(undefined, outlook, [])?.quarterly, []);
-    assert.equal(withOutlook(undefined, undefined, []), undefined);
+  it('keeps the next report date without an outlook, and flags it from 45 days before', () => {
+    const now = Date.parse('2026-12-22T08:00:00Z');
+    const at = (date: string) =>
+      buildForecast({ years: [], nextReport: { date, estimated: true } }, [], now);
+    assert.equal(at('2027-01-28')?.isApproaching, true);
+    assert.equal(at('2027-03-17')?.isApproaching, false);
+    assert.deepEqual(at('2027-03-17')?.quarterly, []);
+    assert.equal(at('2027-03-17')?.nextReportEstimated, true);
   });
 
-  it('falls back to Nasdaq EPS, and builds the A-share outlook by year', () => {
-    const eps = buildEpsOutlook(
-      {
-        isApproaching: false,
-        annual: [],
-        provider: 'nasdaq',
-        quarterly: [{ label: '27/01E', fiscalEnd: '2027-01-31', granularity: 'Q', sourceTag: '', eps: 2.87 }],
-      },
-      [],
-    );
-    assert.deepEqual(eps?.periods, [{ label: '27/01', reportDate: '2027-01-31', forecast: true, eps: 2.87 }]);
-    assert.equal(buildEpsOutlook(undefined, []), undefined);
+  it('reads the yearly table up to the figures kept for subscribers', () => {
+    const annual = {
+      dates: ['2025-01-26', '2026-01-25', '2027-01-31', '2028-01-31'],
+      fiscalYear: ['2025', '2026', '2027', '2028'],
+      lastDate: 1,
+      revenue: [130, 216, 423, '[PRO]'],
+      netIncome: [73, 120, 250, '[PRO]'],
+      adjustedEps: [null, 4.77, 9.65, '[PRO]'],
+    };
+    const years = parseStockAnalysisYears({ nodes: [{ data: flatten({ estimates: { table: { annual } } }) }] });
+    assert.deepEqual(years.map((y) => [y.label, y.forecast, y.revenue]), [['2026', false, 216], ['2027', true, 423]]);
+    assert.deepEqual(parseStockAnalysisYears(null), []);
+  });
 
+  it('reads targets in the currency the share trades in, and the ratings', () => {
+    const json = {
+      nodes: [
+        {
+          data: flatten({
+            priceTargets: { currency: 'USD', avg: 231.21, low: 135, high: 350 },
+            currentRatings: { strongBuy: 40, buy: 11, hold: 12, sell: 0, strongSell: 2 },
+          }),
+        },
+      ],
+    };
+    const ratings = { buy: 51, hold: 12, sell: 2 };
+    assert.deepEqual(parseStockAnalysisAnalysts(json, 'USD'), {
+      ...ratings, targetMean: 231.21, targetLow: 135, targetHigh: 350,
+    });
+    assert.deepEqual(parseStockAnalysisAnalysts(json, 'HKD'), ratings);
+    assert.equal(parseStockAnalysisAnalysts(null, 'USD'), undefined);
+  });
+
+  it('takes the next report date only while it lies ahead', () => {
+    const now = Date.parse('2026-12-22T08:00:00Z');
+    const overview = (earningsDate: string, earningsDateLabel: string) => ({
+      nodes: [null, { data: flatten({ earningsDate, earningsDateLabel }) }],
+    });
+    assert.deepEqual(parseStockAnalysisReportDate(overview('Jan 28, 2027', 'Est. Earnings'), now), {
+      date: '2027-01-28', estimated: true,
+    });
+    assert.deepEqual(parseStockAnalysisReportDate(overview('Mar 17, 2027', 'Earnings Date'), now), {
+      date: '2027-03-17', estimated: false,
+    });
+    assert.equal(parseStockAnalysisReportDate(overview('Nov 17, 2026', 'Earnings Date'), now), undefined);
+    assert.equal(parseStockAnalysisReportDate({ nodes: [] }, now), undefined);
+  });
+
+  it('builds the A-share outlook by year', () => {
     const cn = buildCnOutlook(
       [{ reportDate: '2025-12-31', label: '2025年报', periodType: 'FY', revenue: 172, netProfit: 82, eps: 65.7 }],
       [{ label: '2026E', fiscalEnd: '2026-12-31', granularity: 'FY', sourceTag: '', predictType: '预增', revenue: 176, netProfit: 84, eps: 66.9 }],
@@ -496,5 +429,27 @@ describe('Earnings outlook', () => {
     assert.equal(parsed.currency, 'TWD');
     assert.equal(currencySymbol('TWD'), 'NT$');
     assert.equal(currencySymbol('KRW'), 'KRW ');
+  });
+
+  it('drops statements in a former currency and the growth measured against them', () => {
+    const row = (date: string, currency: string, revenue: number, yoy: number) => ({
+      REPORT_DATE: `${date} 00:00:00`,
+      DATE_TYPE: '单季报',
+      CURRENCY_ABBR: currency,
+      OPERATE_INCOME: revenue,
+      OPERATE_INCOME_YOY: yoy,
+    });
+    const parsed = parseUsFinancialRows([
+      row('2024-06-30', 'USD', 14_500_000, 208.5),
+      row('2023-06-30', 'USD', 4_700_000, -99.99),
+      row('2022-06-30', 'RUB', 117_748_000_000, 44.65),
+    ]);
+    assert.deepEqual(
+      parsed.periods.map((p) => [p.reportDate, p.revenueYoY]),
+      [
+        ['2023-06-30', undefined],
+        ['2024-06-30', 208.5],
+      ],
+    );
   });
 });

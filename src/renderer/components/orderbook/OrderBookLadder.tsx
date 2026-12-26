@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   aggregateOrderBookLevels,
   computeBookMetrics,
@@ -117,17 +117,6 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
     return Math.max(bidMax, askMax, 1e-9);
   }, [layoutMode, barMode, bidCum, askCum, maxLevels]);
 
-  // Each scrollable side fades its outer edge while more levels lie beyond it.
-  const [moreBeyond, setMoreBeyond] = useState({ bid: false, ask: false });
-  const trackMore = (side: 'bid' | 'ask') => (el: HTMLDivElement | null) => {
-    if (!el) return;
-    const update = () => {
-      const more = el.scrollHeight - el.clientHeight - Math.abs(el.scrollTop) > 1;
-      setMoreBeyond((prev) => (prev[side] === more ? prev : { ...prev, [side]: more }));
-    };
-    el.onscroll = update;
-    update();
-  };
   const listKey = `${instrument.id}|${tickStep}`;
 
   // Each side is as tall as the levels it has, up to what fits.
@@ -143,6 +132,31 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
     bids.length === 0 ? EMPTY_SIDE_ROWS : 0,
   );
   const listHeight = (needs: number) => ({ height: Math.min(needs, maxLevels) * rowHeight });
+
+  // Each scrollable side fades its outer edge while more levels lie beyond it. Worked out from
+  // the row count: reading scrollHeight here would lay out the whole book on every push.
+  const scrolled = useRef({ key: listKey, bid: 0, ask: 0 });
+  if (scrolled.current.key !== listKey) scrolled.current = { key: listKey, bid: 0, ask: 0 };
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const moreBeyond = (side: 'bid' | 'ask') => {
+    const [count, needs] = side === 'ask' ? [asks.length, askNeeds] : [bids.length, bidNeeds];
+    const beyond = (count - Math.min(needs, maxLevels)) * rowHeight;
+    return isScrollable && beyond - scrolled.current[side] > 1;
+  };
+  const onSideScroll = (side: 'bid' | 'ask') => (e: React.UIEvent<HTMLDivElement>) => {
+    const before = moreBeyond(side);
+    scrolled.current[side] = Math.abs(e.currentTarget.scrollTop);
+    if (moreBeyond(side) !== before) redraw();
+  };
+  // A side hidden by the layout switch comes back unscrolled.
+  const forgetScroll = useRef({
+    bid: (el: HTMLDivElement | null) => {
+      if (!el) scrolled.current.bid = 0;
+    },
+    ask: (el: HTMLDivElement | null) => {
+      if (!el) scrolled.current.ask = 0;
+    },
+  }).current;
 
   useLayoutEffect(() => {
     const body = bodyRef.current;
@@ -337,8 +351,9 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
         {layoutMode !== 'bids' && (
           <div
             key={`ask|${listKey}`}
-            ref={isScrollable ? trackMore('ask') : undefined}
-            className={`ob-side-list asks ${isScrollable ? 'scroll' : ''} ${isScrollable && moreBeyond.ask ? 'more' : ''}`}
+            ref={forgetScroll.ask}
+            onScroll={isScrollable ? onSideScroll('ask') : undefined}
+            className={`ob-side-list asks ${isScrollable ? 'scroll' : ''} ${moreBeyond('ask') ? 'more' : ''}`}
             style={listHeight(askNeeds)}
           >
             {askCum.rows.length === 0 ? (
@@ -389,8 +404,9 @@ export const OrderBookLadder: React.FC<OrderBookLadderProps> = ({
         {layoutMode !== 'asks' && (
           <div
             key={`bid|${listKey}`}
-            ref={isScrollable ? trackMore('bid') : undefined}
-            className={`ob-side-list bids ${isScrollable ? 'scroll' : ''} ${isScrollable && moreBeyond.bid ? 'more' : ''}`}
+            ref={forgetScroll.bid}
+            onScroll={isScrollable ? onSideScroll('bid') : undefined}
+            className={`ob-side-list bids ${isScrollable ? 'scroll' : ''} ${moreBeyond('bid') ? 'more' : ''}`}
             style={listHeight(bidNeeds)}
           >
             {bidCum.rows.length === 0 ? (

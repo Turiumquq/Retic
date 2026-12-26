@@ -231,11 +231,11 @@ const COMPANY_ACCENT_ITEMS: CssTokenDef[] = [
 
 const COMPANY_SEG_ITEMS: CssTokenDef[] = [
   { key: '--seg-0', label: '营收 / 业务 1' },
-  { key: '--seg-1', label: '业务 2' },
+  { key: '--seg-1', label: '毛利率 / 业务 2' },
   { key: '--seg-2', label: '业务 3' },
   { key: '--seg-3', label: '净利 / 业务 4' },
-  { key: '--seg-4', label: '业务 5' },
-  { key: '--seg-5', label: '业务 6' },
+  { key: '--seg-4', label: '净利率 / 业务 5' },
+  { key: '--seg-5', label: '每股分红 / 业务 6' },
   { key: '--seg-6', label: '业务 7' },
   { key: '--seg-7', label: '其他业务' },
 ];

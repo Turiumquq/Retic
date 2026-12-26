@@ -2,7 +2,6 @@ import type {
   CompanyFundamentals,
   DividendRecord,
   FinancialPeriod,
-  SegmentSlice,
 } from './types.js';
 
 /** 面板/抽屉只展示最近的若干期；图表指标用完整历史。 */
@@ -30,32 +29,6 @@ export function withRecentPeriods(
   return trimmed;
 }
 
-export interface TreemapItem {
-  id: string;
-  name: string;
-  value: number;
-  ratio: number;
-}
-
-export interface TreemapRect {
-  id: string;
-  name: string;
-  value: number;
-  ratio: number;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-export interface WaffleCell {
-  index: number;
-  sliceIndex: number;
-  name: string;
-  value: number;
-  ratio: number;
-}
-
 export interface AnnualDividendBar {
   year: string;
   totalPerShare: number;
@@ -71,17 +44,6 @@ export interface UpcomingExDividend {
   text: string;
   perShare?: number;
   currency: string;
-}
-
-export interface GrowthHeatmapRow {
-  key: 'revenueYoY' | 'netProfitYoY' | 'grossMarginDelta';
-  label: string;
-  unit: '%';
-  cells: Array<{
-    reportDate: string;
-    label: string;
-    value?: number;
-  }>;
 }
 
 const CURRENCY_MAP: Record<string, string> = {
@@ -384,172 +346,6 @@ export function computeSingleQuarterPeriods(
   return result.length > maxPeriods ? result.slice(result.length - maxPeriods) : result;
 }
 
-/**
- * Bruls–Huizing–van Wijk squarified treemap layout.
- * Produces non-overlapping rectangles filling `[0, width] x [0, height]`.
- */
-export function squarify(
-  items: TreemapItem[],
-  width: number,
-  height: number,
-): TreemapRect[] {
-  if (width <= 0 || height <= 0) return [];
-  const valid = items
-    .filter((i) => Number.isFinite(i.value) && i.value > 0)
-    .sort((a, b) => b.value - a.value);
-  if (valid.length === 0) return [];
-
-  const totalValue = valid.reduce((sum, item) => sum + item.value, 0);
-  if (totalValue <= 0) return [];
-
-  const totalArea = width * height;
-  const scaled = valid.map((item) => ({
-    ...item,
-    area: (item.value / totalValue) * totalArea,
-  }));
-
-  const rects: TreemapRect[] = [];
-
-  const worstAspectRatio = (areas: number[], side: number): number => {
-    if (areas.length === 0 || side <= 0) return Infinity;
-    const sum = areas.reduce((a, b) => a + b, 0);
-    if (sum <= 0) return Infinity;
-    let maxA = -Infinity;
-    let minA = Infinity;
-    for (const a of areas) {
-      if (a > maxA) maxA = a;
-      if (a < minA) minA = a;
-    }
-    const s2 = side * side;
-    const sum2 = sum * sum;
-    return Math.max((s2 * maxA) / sum2, sum2 / (s2 * minA));
-  };
-
-  const layoutRow = (
-    row: typeof scaled,
-    rx: number,
-    ry: number,
-    rw: number,
-    rh: number,
-  ): { x: number; y: number; w: number; h: number } => {
-    const rowArea = row.reduce((s, r) => s + r.area, 0);
-    if (rw >= rh) {
-      const colW = rh > 0 ? rowArea / rh : 0;
-      let cy = ry;
-      for (let i = 0; i < row.length; i++) {
-        const item = row[i];
-        const ih = i === row.length - 1 ? Math.max(0, ry + rh - cy) : colW > 0 ? item.area / colW : 0;
-        rects.push({
-          id: item.id,
-          name: item.name,
-          value: item.value,
-          ratio: item.ratio,
-          x: rx,
-          y: cy,
-          w: colW,
-          h: ih,
-        });
-        cy += ih;
-      }
-      return { x: rx + colW, y: ry, w: Math.max(0, rw - colW), h: rh };
-    } else {
-      const rowH = rw > 0 ? rowArea / rw : 0;
-      let cx = rx;
-      for (let i = 0; i < row.length; i++) {
-        const item = row[i];
-        const iw = i === row.length - 1 ? Math.max(0, rx + rw - cx) : rowH > 0 ? item.area / rowH : 0;
-        rects.push({
-          id: item.id,
-          name: item.name,
-          value: item.value,
-          ratio: item.ratio,
-          x: cx,
-          y: ry,
-          w: iw,
-          h: rowH,
-        });
-        cx += iw;
-      }
-      return { x: rx, y: ry + rowH, w: rw, h: Math.max(0, rh - rowH) };
-    }
-  };
-
-  let box = { x: 0, y: 0, w: width, h: height };
-  let row: typeof scaled = [];
-
-  for (const item of scaled) {
-    const side = Math.min(box.w, box.h);
-    const currentAreas = row.map((r) => r.area);
-    const nextAreas = [...currentAreas, item.area];
-    if (
-      row.length === 0 ||
-      worstAspectRatio(nextAreas, side) <= worstAspectRatio(currentAreas, side)
-    ) {
-      row.push(item);
-    } else {
-      box = layoutRow(row, box.x, box.y, box.w, box.h);
-      row = [item];
-    }
-  }
-  if (row.length > 0) {
-    layoutRow(row, box.x, box.y, box.w, box.h);
-  }
-
-  return rects;
-}
-
-/**
- * Allocate exactly `totalCells` (default 100) waffle cells across slices
- * using largest-remainder rounding so every non-trivial slice is represented.
- */
-export function allocateWaffleCells(
-  slices: SegmentSlice[],
-  totalCells = 100,
-): WaffleCell[] {
-  const valid = slices
-    .map((s, idx) => ({ slice: s, sliceIndex: idx }))
-    .filter((x) => Number.isFinite(x.slice.ratio) && x.slice.ratio > 0);
-  if (valid.length === 0) return [];
-
-  const ratioSum = valid.reduce((sum, x) => sum + x.slice.ratio, 0);
-  if (ratioSum <= 0) return [];
-
-  const rawCounts = valid.map((x) => {
-    const exact = (x.slice.ratio / ratioSum) * totalCells;
-    const floor = Math.floor(exact);
-    return {
-      ...x,
-      floor,
-      rem: exact - floor,
-    };
-  });
-
-  let allocated = rawCounts.reduce((s, x) => s + x.floor, 0);
-  const byRem = [...rawCounts].sort((a, b) => b.rem - a.rem);
-  let i = 0;
-  while (allocated < totalCells && byRem.length > 0) {
-    byRem[i % byRem.length].floor += 1;
-    allocated += 1;
-    i += 1;
-  }
-
-  const cells: WaffleCell[] = [];
-  let index = 0;
-  for (const item of rawCounts) {
-    for (let c = 0; c < item.floor && index < totalCells; c++) {
-      cells.push({
-        index,
-        sliceIndex: item.sliceIndex,
-        name: item.slice.name,
-        value: item.slice.value,
-        ratio: item.slice.ratio,
-      });
-      index += 1;
-    }
-  }
-  return cells;
-}
-
 export function formatMoney(
   value: number | undefined,
   currency: string,
@@ -594,7 +390,7 @@ export function formatCompactPeriodLabel(period: FinancialPeriod): string {
 }
 
 const DAY_MS = 86_400_000;
-const isoDays = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / DAY_MS;
+export const isoDays = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / DAY_MS;
 
 function shiftYears(iso: string, years: number): string {
   // Feb 29 has no counterpart in most years; the callers all allow a few days of slack.
@@ -639,6 +435,43 @@ export function estimateNextReport(
   if (isoDays(date) < nowMs / DAY_MS) return undefined;
   const day = Number(date.slice(8, 10));
   return `约 ${Number(date.slice(5, 7))} 月${day <= 10 ? '上旬' : day <= 20 ? '中旬' : '下旬'}`;
+}
+
+/** A curve through the points that never swings past them (monotone cubic). */
+export function smoothPath(points: Array<{ x: number; y: number }>): string {
+  if (points.length === 0) return '';
+  const slopes = points.slice(1).map((p, i) => (p.y - points[i].y) / (p.x - points[i].x));
+  const tangents = points.map((_, i) => {
+    const before = slopes[i - 1];
+    const after = slopes[i];
+    if (before === undefined || after === undefined) return before ?? after ?? 0;
+    return before * after <= 0 ? 0 : (2 * before * after) / (before + after);
+  });
+  const at = (x: number, y: number) => `${x.toFixed(2)} ${y.toFixed(2)}`;
+  return points
+    .map((p, i) => {
+      if (i === 0) return `M ${at(p.x, p.y)}`;
+      const from = points[i - 1];
+      const step = (p.x - from.x) / 3;
+      const c1 = at(from.x + step, from.y + tangents[i - 1] * step);
+      const c2 = at(p.x - step, p.y - tangents[i] * step);
+      return `C ${c1} ${c2} ${at(p.x, p.y)}`;
+    })
+    .join(' ');
+}
+
+/** Splits 100 squares among the shares: the index of the share each square belongs to. */
+export function waffleCells(shares: number[]): number[] {
+  const total = shares.reduce((sum, s) => sum + s, 0);
+  if (!(total > 0)) return [];
+  const exact = shares.map((s) => (s / total) * 100);
+  const counts = exact.map(Math.floor);
+  const byRemainder = exact
+    .map((v, i) => ({ i, rest: v - counts[i] }))
+    .sort((a, b) => b.rest - a.rest);
+  const missing = 100 - counts.reduce((sum, n) => sum + n, 0);
+  for (const { i } of byRemainder.slice(0, missing)) counts[i] += 1;
+  return counts.flatMap((n, i) => Array<number>(n).fill(i));
 }
 
 /** Year-on-year change in words: a percentage says nothing once either side is a loss. */
@@ -713,363 +546,4 @@ export function aggregateDividendsByYear(
     .slice(-5);
 
   return { years, nextExDate };
-}
-
-export function buildGrowthHeatmapData(periods: FinancialPeriod[]): GrowthHeatmapRow[] {
-  const slice = periods.slice(-12);
-  const bySlotKey = new Map<string, FinancialPeriod>();
-  for (const p of periods) {
-    const resolved = resolveFiscalSlot(p);
-    if (resolved) {
-      bySlotKey.set(`${resolved.fiscalYear}-${resolved.slot}`, p);
-    }
-  }
-
-  const gmDeltaCells = slice.map((p, idx) => {
-    let delta: number | undefined;
-    const resolved = resolveFiscalSlot(p);
-    if (resolved && typeof p.grossMargin === 'number') {
-      const prevYear = bySlotKey.get(`${resolved.fiscalYear - 1}-${resolved.slot}`);
-      if (prevYear && typeof prevYear.grossMargin === 'number') {
-        delta = p.grossMargin - prevYear.grossMargin;
-      } else if (idx > 0 && typeof slice[idx - 1].grossMargin === 'number') {
-        delta = p.grossMargin - slice[idx - 1].grossMargin!;
-      }
-    }
-    return {
-      reportDate: p.reportDate,
-      label: formatCompactPeriodLabel(p),
-      value: delta,
-    };
-  });
-
-  return [
-    {
-      key: 'revenueYoY',
-      label: '营收同比',
-      unit: '%',
-      cells: slice.map((p) => ({
-        reportDate: p.reportDate,
-        label: formatCompactPeriodLabel(p),
-        value: p.revenueYoY,
-      })),
-    },
-    {
-      key: 'netProfitYoY',
-      label: '净利润同比',
-      unit: '%',
-      cells: slice.map((p) => ({
-        reportDate: p.reportDate,
-        label: formatCompactPeriodLabel(p),
-        value: p.netProfitYoY,
-      })),
-    },
-    {
-      key: 'grossMarginDelta',
-      label: '毛利率变化',
-      unit: '%',
-      cells: gmDeltaCells,
-    },
-  ];
-}
-
-/**
- * Tight, data-hugging nice Y-axis bounds so ratio/margin lines with narrow bands
- * (e.g. 72%..76%) remain legible rather than collapsing toward a zero baseline.
- */
-export function niceTightAxis(
-  minV: number,
-  maxV: number,
-  target = 4,
-): { lo: number; hi: number; ticks: number[] } {
-  if (!Number.isFinite(minV) || !Number.isFinite(maxV)) {
-    return { lo: 0, hi: 1, ticks: [0, 0.5, 1] };
-  }
-  let lo0 = Math.min(minV, maxV);
-  let hi0 = Math.max(minV, maxV);
-  const rawSpan = hi0 - lo0;
-  if (rawSpan <= 1e-9) {
-    const pad = Math.max(Math.abs(hi0) * 0.15, 1);
-    lo0 = lo0 >= 0 && lo0 - pad < 0 ? 0 : lo0 - pad;
-    hi0 = hi0 + pad;
-  } else {
-    const pad = rawSpan * 0.12;
-    lo0 = lo0 >= 0 && lo0 <= hi0 * 0.2 ? 0 : lo0 - pad;
-    hi0 = hi0 + pad;
-  }
-
-  const range = hi0 - lo0 || 1;
-  const rawStep = range / Math.max(2, target);
-  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
-  const step =
-    [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= rawStep) ?? 10 * mag;
-
-  const lo = Math.floor(lo0 / step) * step;
-  const hi = Math.ceil(hi0 / step) * step;
-  const ticks: number[] = [];
-  for (let v = lo; v <= hi + step * 0.25; v += step) {
-    ticks.push(Math.abs(v) < step * 1e-6 ? 0 : v);
-  }
-  return {
-    lo,
-    hi: hi <= lo ? lo + step : hi,
-    ticks: ticks.length >= 2 ? ticks : [lo, lo + step],
-  };
-}
-
-/**
- * Fritsch-Carlson monotone cubic Hermite spline path (`C` commands) that keeps
- * transitions silky smooth without overshooting local peaks or troughs.
- */
-export function buildSmoothLinePath(
-  points: ReadonlyArray<{ x: number; y: number }>,
-): string {
-  const n = points.length;
-  if (n === 0) return '';
-  if (n === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
-  if (n === 2) {
-    return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)} L ${points[1].x.toFixed(1)} ${points[1].y.toFixed(1)}`;
-  }
-
-  const dx: number[] = new Array(n - 1);
-  const sec: number[] = new Array(n - 1);
-  for (let i = 0; i < n - 1; i++) {
-    dx[i] = points[i + 1].x - points[i].x;
-    const dy = points[i + 1].y - points[i].y;
-    sec[i] = Math.abs(dx[i]) > 1e-6 ? dy / dx[i] : 0;
-  }
-
-  const m: number[] = new Array(n).fill(0);
-  m[0] = sec[0];
-  m[n - 1] = sec[n - 2];
-  for (let i = 1; i < n - 1; i++) {
-    if (sec[i - 1] * sec[i] <= 0) {
-      m[i] = 0;
-    } else {
-      m[i] = (sec[i - 1] + sec[i]) / 2;
-    }
-  }
-
-  // Enforce monotonicity so curves never bulge past data extrema
-  for (let i = 0; i < n - 1; i++) {
-    if (Math.abs(sec[i]) <= 1e-9) {
-      m[i] = 0;
-      m[i + 1] = 0;
-      continue;
-    }
-    const alpha = m[i] / sec[i];
-    const beta = m[i + 1] / sec[i];
-    const mag = Math.hypot(alpha, beta);
-    if (mag > 3) {
-      const scale = 3 / mag;
-      m[i] = scale * alpha * sec[i];
-      m[i + 1] = scale * beta * sec[i];
-    }
-  }
-
-  const parts: string[] = [
-    `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`,
-  ];
-  for (let i = 0; i < n - 1; i++) {
-    const stepX = dx[i] / 3;
-    const cp1x = points[i].x + stepX;
-    const cp1y = points[i].y + m[i] * stepX;
-    const cp2x = points[i + 1].x - stepX;
-    const cp2y = points[i + 1].y - m[i + 1] * stepX;
-    parts.push(
-      `C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${points[i + 1].x.toFixed(1)} ${points[i + 1].y.toFixed(1)}`,
-    );
-  }
-  return parts.join(' ');
-}
-
-const CJK_FULLWIDTH_RE = /[\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]/;
-const NARROW_PUNCT_RE = /[.,:' ]/;
-
-export interface LabelBox {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-/**
- * Estimate horizontal SVG text pixel width without requiring DOM `getBBox`.
- * Biased slightly conservative so monospace/CJK labels maintain safe clearance.
- */
-export function estimateSvgTextWidth(text: string, fontSize = 10.5): number {
-  if (!text) return 0;
-  let width = 0;
-  for (const ch of text) {
-    if (CJK_FULLWIDTH_RE.test(ch)) {
-      width += fontSize * 1.05;
-    } else if (NARROW_PUNCT_RE.test(ch)) {
-      width += fontSize * 0.45;
-    } else {
-      width += fontSize * 0.65;
-    }
-  }
-  return width;
-}
-
-/**
- * Select non-overlapping centered X-axis tick indices.
- * Prioritizes `priorityIndex` (e.g. hovered point), then endpoints, then strided steps.
- */
-export function selectNonOverlappingTickIndices(
-  items: ReadonlyArray<{ x: number; width: number }>,
-  minGap = 8,
-  priorityIndex?: number | null,
-): Set<number> {
-  const n = items.length;
-  if (n === 0) return new Set();
-
-  const overlapsX = (i: number, j: number) =>
-    Math.abs(items[i].x - items[j].x) < (items[i].width + items[j].width) / 2 + minGap;
-
-  const selected: number[] = [];
-  const tryAdd = (idx: number) => {
-    if (idx < 0 || idx >= n || selected.includes(idx)) return;
-    if (selected.some((s) => overlapsX(idx, s))) return;
-    selected.push(idx);
-  };
-
-  if (typeof priorityIndex === 'number' && priorityIndex >= 0 && priorityIndex < n) {
-    selected.push(priorityIndex);
-  }
-
-  tryAdd(0);
-  if (n > 1) {
-    tryAdd(n - 1);
-  }
-
-  let minStepX = Infinity;
-  for (let i = 0; i < n - 1; i++) {
-    const dx = Math.abs(items[i + 1].x - items[i].x);
-    if (dx > 0 && dx < minStepX) {
-      minStepX = dx;
-    }
-  }
-  const maxW = Math.max(0, ...items.map((it) => it.width));
-  const stride =
-    Number.isFinite(minStepX) && minStepX > 0
-      ? Math.max(1, Math.ceil((maxW + minGap) / minStepX))
-      : 1;
-
-  for (let i = stride; i < n - 1; i += stride) {
-    tryAdd(i);
-  }
-
-  return new Set(selected);
-}
-
-/**
- * Select non-overlapping centered SVG value labels given obstacle rectangles
- * (such as Y-axis strip, right edge, or watermarks) and optional hovered priority.
- */
-export function selectNonOverlappingValueLabels(
-  items: ReadonlyArray<{
-    x: number;
-    y: number;
-    width: number;
-    height?: number;
-    priority?: number;
-  }>,
-  obstacles: ReadonlyArray<LabelBox> = [],
-  priorityIndex?: number | null,
-  padX = 6,
-  padY = 3,
-): Set<number> {
-  const n = items.length;
-  if (n === 0) return new Set();
-
-  const boxes: LabelBox[] = items.map((item) => {
-    const h = item.height ?? 12;
-    return {
-      x: item.x - item.width / 2 - padX / 2,
-      y: item.y - h + 2 - padY / 2,
-      w: item.width + padX,
-      h: h + padY,
-    };
-  });
-
-  const boxesIntersect = (a: LabelBox, b: LabelBox): boolean =>
-    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-
-  const hitsObstacle = (box: LabelBox): boolean =>
-    obstacles.some((obs) => boxesIntersect(box, obs));
-
-  const hasValidPriority =
-    typeof priorityIndex === 'number' && priorityIndex >= 0 && priorityIndex < n;
-
-  if (!hasValidPriority) {
-    let allClear = true;
-    for (let i = 0; i < n && allClear; i++) {
-      if (hitsObstacle(boxes[i])) {
-        allClear = false;
-        break;
-      }
-      for (let j = i + 1; j < n; j++) {
-        if (boxesIntersect(boxes[i], boxes[j])) {
-          allClear = false;
-          break;
-        }
-      }
-    }
-    if (allClear) {
-      return new Set(items.map((_, i) => i));
-    }
-  }
-
-  const selected = new Set<number>();
-  const placed: LabelBox[] = [];
-
-  const canPlace = (idx: number): boolean =>
-    !hitsObstacle(boxes[idx]) && placed.every((p) => !boxesIntersect(boxes[idx], p));
-
-  if (hasValidPriority) {
-    selected.add(priorityIndex!);
-    placed.push(boxes[priorityIndex!]);
-  }
-
-  const anchorSet = new Set<number>();
-  const highPriority = items
-    .map((it, idx) => ({ idx, priority: it.priority ?? 0 }))
-    .filter((entry) => entry.priority > 0)
-    .sort((a, b) => b.priority - a.priority || b.idx - a.idx);
-
-  for (const entry of highPriority) {
-    anchorSet.add(entry.idx);
-  }
-  anchorSet.add(0);
-  if (n > 1) anchorSet.add(n - 1);
-
-  for (const idx of anchorSet) {
-    if (!selected.has(idx) && canPlace(idx)) {
-      selected.add(idx);
-      placed.push(boxes[idx]);
-    }
-  }
-
-  let minStepX = Infinity;
-  for (let i = 0; i < n - 1; i++) {
-    const dx = Math.abs(items[i + 1].x - items[i].x);
-    if (dx > 0 && dx < minStepX) {
-      minStepX = dx;
-    }
-  }
-  const maxW = Math.max(0, ...items.map((it) => it.width));
-  const stride =
-    Number.isFinite(minStepX) && minStepX > 0
-      ? Math.max(1, Math.ceil((maxW + padX) / minStepX))
-      : 1;
-
-  for (let i = 0; i < n; i += stride) {
-    if (!selected.has(i) && canPlace(i)) {
-      selected.add(i);
-      placed.push(boxes[i]);
-    }
-  }
-
-  return selected;
 }

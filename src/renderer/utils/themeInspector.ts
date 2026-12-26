@@ -372,9 +372,8 @@ function resolveRegionName(el: Element): string {
     ['.kline-tooltip-card', '悬停数据卡'],
     ['.chart-watermark', '画布水印'],
     ['.bento-card', '公司基本面 · 卡片'],
-    ['.fund-trend-company-chip, .fund-drawer-code', '公司基本面 · 品种标识'],
-    ['.fund-trend-title, .fund-drawer-name, .fund-compact-name', '公司基本面 · 标题'],
-    ['.fund-trend-modal', '公司基本面 · 趋势弹窗'],
+    ['.fund-drawer-code', '公司基本面 · 品种标识'],
+    ['.fund-drawer-name, .fund-compact-name', '公司基本面 · 标题'],
     ['.fund-drawer-sheet', '公司基本面 · 完整面板'],
     ['.fund-compact-shell', '公司基本面 · 侧栏'],
     ['.wl-flag-strip', '自选表 · 旗标筛选'],
@@ -602,12 +601,12 @@ export function inspectElementForThemeLab(
     addUnique(items, makeFontItem('numFont'));
   } else if (el.closest('.chart-watermark')) {
     addUnique(items, makeCssItem('--watermark-color'));
-  } else if (el.closest('.fund-drawer-sheet, .fund-compact-shell, .fund-trend-modal')) {
-    if (el.closest('.fund-trend-company-chip, .fund-drawer-code, .fund-compact-sub')) {
+  } else if (el.closest('.fund-drawer-sheet, .fund-compact-shell')) {
+    if (el.closest('.fund-drawer-code, .fund-compact-sub')) {
       addUnique(items, makeSizeItem('fundChipSize', '品种标字号', 'company'));
-    } else if (el.closest('.fund-trend-title, .fund-drawer-name, .fund-compact-name')) {
+    } else if (el.closest('.fund-drawer-name, .fund-compact-name')) {
       addUnique(items, makeSizeItem('fundTitleSize', '标题字号', 'company'));
-    } else if (el.closest('.fund-metric-value, .fund-trend-hero-val')) {
+    } else if (el.closest('.fund-metric-value')) {
       addUnique(items, makeSizeItem('fundNumSize', '大数字字号', 'company'));
     } else {
       addUnique(items, makeSizeItem('fundSize', '正文字号', 'company'));
@@ -727,7 +726,7 @@ export function inspectElementForThemeLab(
 
   // 4. Typography detection based on actual visible text & .mono class
   const text = getElementVisibleText(el);
-  const inCompany = Boolean(el.closest('.fund-drawer-sheet, .fund-compact-shell, .fund-trend-modal'));
+  const inCompany = Boolean(el.closest('.fund-drawer-sheet, .fund-compact-shell'));
   const inSpecializedFontComp = Boolean(
     el.closest('.axis-extreme-tag, .bottom-statusbar, .replay-bar, .hud-ohlc'),
   );

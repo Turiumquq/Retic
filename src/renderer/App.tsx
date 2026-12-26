@@ -17,7 +17,7 @@ import { QuickTimeframeModal } from './components/QuickTimeframeModal.js';
 import { ThemeLabPanel } from './components/ThemeLabPanel.js';
 import { FundamentalsDrawer } from './components/fundamentals/FundamentalsDrawer.js';
 import { formatTimeframeLabel } from '../shared/timeframeUtils.js';
-import { flushPendingPersist, getDrawingKey, useAppStore } from './store/useAppStore.js';
+import { flushPendingPersist, getDrawingKey, startAlertLiveFeed, useAppStore } from './store/useAppStore.js';
 import { applyThemeLabToDocument, loadThemeLabState } from './utils/themeLab.js';
 
 export const App: React.FC = () => {
@@ -57,8 +57,11 @@ export const App: React.FC = () => {
     void initApp();
   }, [initApp]);
 
-  // Close-confirm alerts poll K lines; quote alerts also poll here when the watchlist
-  // refresh is off (focus mode hides the sidebar, or refresh set to manual).
+  // Live indicator / script alerts are judged as prices move.
+  useEffect(() => startAlertLiveFeed(), []);
+
+  // Bar alerts poll K lines (for live ones, a check on the stream); quote alerts also poll here
+  // when the watchlist refresh is off (focus mode hides the sidebar, or refresh set to manual).
   useEffect(() => {
     const tick = () => {
       const s = useAppStore.getState();

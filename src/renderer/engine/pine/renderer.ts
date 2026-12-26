@@ -706,6 +706,15 @@ export function drawPineLabels(
   }
 }
 
+/** Table text runs a step larger than chart labels: it is read, not glanced at. */
+function tableFont(size: string): { px: number; css: string } {
+  const heading = size === 'large' || size === 'huge';
+  const px = heading ? sizeToFontPx(size) : size === 'tiny' ? 11 : size === 'small' ? 11.5 : 12.5;
+  return { px, css: `${heading ? 600 : 400} ${px}px ${APP_FONT_STACK.num}` };
+}
+
+const TABLE_RADIUS = 6;
+
 export function drawPineTables(
   ctx: CanvasRenderingContext2D,
   tables: PineTableSpec[] | undefined,
@@ -717,6 +726,7 @@ export function drawPineTables(
     // Filter to non-empty rows & columns
     const activeRows: number[] = [];
     const activeCols = new Set<number>();
+    let hasCellFill = false;
     for (let r = 0; r < tbl.cells.length; r++) {
       const row = tbl.cells[r];
       if (!row) continue;
@@ -726,6 +736,7 @@ export function drawPineTables(
         if (cell && (cell.text !== '' || cell.bgColor !== '')) {
           rowHas = true;
           activeCols.add(c);
+          if (cell.bgColor !== '') hasCellFill = true;
         }
       }
       if (rowHas) activeRows.push(r);
@@ -735,30 +746,56 @@ export function drawPineTables(
     const sortedCols = Array.from(activeCols).sort((a, b) => a - b);
     const padX = 8;
     const padY = 4;
+    // Plain text tables get some air inside the frame; filled or ruled cells reach the edge
+    const inset = hasCellFill || tbl.borderWidth > 0 ? 0 : 4;
 
-    // Measure each column width and each row height
+    // How many shown columns / rows the cell at (r, c) covers
+    const spanOf = (r: number, c: number): { cols: number; rows: number } => {
+      const m = tbl.merges?.find((x) => x.startCol === c && x.startRow === r);
+      if (!m) return { cols: 1, rows: 1 };
+      return {
+        cols: Math.max(1, sortedCols.filter((x) => x >= c && x <= m.endCol).length),
+        rows: Math.max(1, activeRows.filter((x) => x >= r && x <= m.endRow).length),
+      };
+    };
+    const sum = (arr: number[], from: number, count: number) =>
+      arr.slice(from, from + count).reduce((a, b) => a + b, 0);
+
+    // Measure each column width and each row height; a merged cell widens its last column or
+    // row only by what the others leave over, so it goes after the single cells
     const colWidths = new Array<number>(sortedCols.length).fill(28);
     const rowHeights = new Array<number>(activeRows.length).fill(20);
 
     ctx.save();
-    for (let ri = 0; ri < activeRows.length; ri++) {
-      const r = activeRows[ri];
-      for (let ci = 0; ci < sortedCols.length; ci++) {
-        const c = sortedCols[ci];
-        const cell = tbl.cells[r]?.[c];
-        if (!cell) continue;
-        const fs = sizeToFontPx(cell.textSize);
-        ctx.font = `500 ${fs}px ${APP_FONT_STACK.num}`;
-        const lines = cell.text.split('\n');
-        let w = 0;
-        for (const l of lines) w = Math.max(w, ctx.measureText(l).width);
-        colWidths[ci] = Math.max(colWidths[ci], Math.ceil(w + padX * 2));
-        rowHeights[ri] = Math.max(rowHeights[ri], Math.ceil(lines.length * fs * 1.3 + padY * 2));
+    for (const merged of tbl.merges ? [false, true] : [false]) {
+      for (let ri = 0; ri < activeRows.length; ri++) {
+        const r = activeRows[ri];
+        for (let ci = 0; ci < sortedCols.length; ci++) {
+          const cell = tbl.cells[r]?.[sortedCols[ci]];
+          if (!cell) continue;
+          const span = spanOf(r, sortedCols[ci]);
+          if (span.cols * span.rows > 1 !== merged) continue;
+          const font = tableFont(cell.textSize);
+          ctx.font = font.css;
+          const lines = cell.text.split('\n');
+          let w = 0;
+          for (const l of lines) w = Math.max(w, ctx.measureText(l).width);
+          const lastCol = ci + span.cols - 1;
+          const lastRow = ri + span.rows - 1;
+          colWidths[lastCol] = Math.max(
+            colWidths[lastCol],
+            Math.ceil(w + padX * 2) - sum(colWidths, ci, span.cols - 1),
+          );
+          rowHeights[lastRow] = Math.max(
+            rowHeights[lastRow],
+            Math.ceil(lines.length * font.px * 1.3 + padY * 2) - sum(rowHeights, ri, span.rows - 1),
+          );
+        }
       }
     }
 
-    const totalW = colWidths.reduce((a, b) => a + b, 0);
-    const totalH = rowHeights.reduce((a, b) => a + b, 0);
+    const totalW = sum(colWidths, 0, colWidths.length) + inset * 2;
+    const totalH = sum(rowHeights, 0, rowHeights.length) + inset * 2;
     const margin = 10;
 
     let originX = bounding.left + bounding.width - totalW - margin;
@@ -771,25 +808,28 @@ export function drawPineTables(
     if (pos.includes('bottom')) originY = bounding.top + bounding.height - totalH - margin;
     else if (pos.includes('middle')) originY = bounding.top + (bounding.height - totalH) / 2;
 
-    // Clamp into pane
-    originX = Math.max(bounding.left + 4, Math.min(originX, bounding.left + bounding.width - totalW - 4));
-    originY = Math.max(bounding.top + 4, Math.min(originY, bounding.top + bounding.height - totalH - 4));
+    // Clamp into pane, on whole pixels so the frame stays crisp
+    originX = Math.round(Math.max(bounding.left + 4, Math.min(originX, bounding.left + bounding.width - totalW - 4)));
+    originY = Math.round(Math.max(bounding.top + 4, Math.min(originY, bounding.top + bounding.height - totalH - 4)));
 
-    // Table background
+    // Table background; cell fills are cut to the same rounded shape
+    ctx.save();
+    drawRoundedRect(ctx, originX, originY, totalW, totalH, TABLE_RADIUS);
     ctx.fillStyle = resolveColorWithAlpha(tbl.bgColor);
-    ctx.fillRect(originX, originY, totalW, totalH);
+    ctx.fill();
+    ctx.clip();
 
     // Cells
-    let curY = originY;
+    let curY = originY + inset;
     for (let ri = 0; ri < activeRows.length; ri++) {
       const r = activeRows[ri];
-      const rh = rowHeights[ri];
-      let curX = originX;
+      let curX = originX + inset;
       for (let ci = 0; ci < sortedCols.length; ci++) {
-        const c = sortedCols[ci];
-        const cw = colWidths[ci];
-        const cell = tbl.cells[r]?.[c];
+        const cell = tbl.cells[r]?.[sortedCols[ci]];
         if (cell) {
+          const span = spanOf(r, sortedCols[ci]);
+          const cw = sum(colWidths, ci, span.cols);
+          const rh = sum(rowHeights, ri, span.rows);
           if (cell.bgColor) {
             ctx.fillStyle = resolveColorWithAlpha(cell.bgColor);
             ctx.fillRect(curX, curY, cw, rh);
@@ -800,8 +840,8 @@ export function drawPineTables(
             ctx.strokeRect(curX + 0.5, curY + 0.5, cw, rh);
           }
           if (cell.text) {
-            const fs = sizeToFontPx(cell.textSize);
-            ctx.font = `500 ${fs}px ${APP_FONT_STACK.num}`;
+            const font = tableFont(cell.textSize);
+            ctx.font = font.css;
             ctx.fillStyle = resolveColorWithAlpha(cell.textColor);
             ctx.textAlign = cell.textHAlign;
             ctx.textBaseline = 'middle';
@@ -812,23 +852,25 @@ export function drawPineTables(
                   ? curX + cw - padX
                   : curX + cw / 2;
             const lines = cell.text.split('\n');
-            const lh = fs * 1.3;
+            const lh = font.px * 1.3;
             for (let li = 0; li < lines.length; li++) {
               const ty = curY + rh / 2 + (li - (lines.length - 1) / 2) * lh;
               ctx.fillText(lines[li], tx, ty);
             }
           }
         }
-        curX += cw;
+        curX += colWidths[ci];
       }
-      curY += rh;
+      curY += rowHeights[ri];
     }
+    ctx.restore();
 
     // Outer frame
     if (tbl.frameWidth > 0 && tbl.frameColor) {
       ctx.strokeStyle = resolveColorWithAlpha(tbl.frameColor);
       ctx.lineWidth = tbl.frameWidth;
-      ctx.strokeRect(originX + 0.5, originY + 0.5, totalW, totalH);
+      drawRoundedRect(ctx, originX + 0.5, originY + 0.5, totalW - 1, totalH - 1, TABLE_RADIUS);
+      ctx.stroke();
     }
 
     ctx.restore();

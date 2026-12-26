@@ -749,14 +749,18 @@ export function barConditionHit(cond: BarAlertCondition, frame: BarFrame, i: num
  * Evaluates an indicator / signal alert on the newest bar of the frame.
  * 'close' frames hold only closed bars and judge each bar once; the first
  * evaluation after creation only records the bar for crossing-type ops.
- * 'live' frames end with the forming bar and fire at most once per bar.
+ * 'live' frames end with the forming bar and fire at most once per bar. `settled`: the frame
+ * holds the exchange's own bars, so a bar that ended since the last such frame has its final
+ * values; one that was being watched is judged once more, for a hit in its last moments.
+ * `bar` is the index that fired.
  */
 export function evaluateBarAlert(
   a: PriceAlert,
   frame: BarFrame,
   now: number,
   ctx?: FilterContext,
-): { fire: boolean; next: PriceAlert } {
+  settled = false,
+): { fire: boolean; next: PriceAlert; bar?: number } {
   const cond = a.condition;
   const n = frame.times.length;
   const none = { fire: false, next: a };
@@ -767,7 +771,24 @@ export function evaluateBarAlert(
   const level = cond.kind === 'indicator' && isLevelSeriesOp(cond.op);
   let next = a;
   if (live) {
-    if (a.firedBarTime === t) return none;
+    // Fetched bars can be older than what the stream already showed: that bar had its turn.
+    if (t < Math.max(a.firedBarTime ?? 0, a.lastBarTime ?? 0)) return none;
+    if (settled && t !== a.lastBarTime) {
+      next = { ...a, lastBarTime: t };
+      const ended = frame.times[i - 1];
+      if (
+        !level &&
+        a.lastBarTime === ended &&
+        a.firedBarTime !== ended &&
+        a.firedBarTime !== t &&
+        barConditionHit(cond, frame, i - 1) &&
+        filtersHold(a.filters, ctx) &&
+        !inCooldown(a, now)
+      ) {
+        return { fire: true, next: fired(next, now, { firedBarTime: ended }), bar: i - 1 };
+      }
+    }
+    if (a.firedBarTime === t) return { fire: false, next };
   } else {
     if (a.lastBarTime !== undefined && t <= a.lastBarTime) return none;
     next = { ...a, lastBarTime: t };
@@ -779,10 +800,10 @@ export function evaluateBarAlert(
 
   if (level) {
     const res = evaluateLevel(next, ok && hit, now);
-    return res.fire ? { fire: true, next: { ...res.next, ...mark } } : res;
+    return res.fire ? { fire: true, next: { ...res.next, ...mark }, bar: i } : res;
   }
   if (!hit || !ok || inCooldown(a, now)) return { fire: false, next };
-  return { fire: true, next: fired(next, now, mark) };
+  return { fire: true, next: fired(next, now, mark), bar: i };
 }
 
 const SCAN_STEP_MS = 5 * 60_000;

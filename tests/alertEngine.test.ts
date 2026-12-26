@@ -338,6 +338,48 @@ test('line-vs-line crossing, touch and levels', () => {
   assert.equal(evaluateBarAlert({ ...r.next, armed: undefined }, frame([90, 106], [100, 100]), 2).fire, false);
 });
 
+test('a live alert judges a bar it was watching once more after the bar ended', () => {
+  const touch = make(
+    {
+      kind: 'indicator',
+      timeframe: '1h',
+      indicator: kdj,
+      confirm: 'live',
+      left: { type: 'price' },
+      op: 'touch',
+      right: { type: 'line', line: 'ema1' },
+    },
+    'every',
+    0,
+  );
+  // Not touching the forming bar (2000) so far.
+  const watching = evaluateBarAlert(touch, frame([100, 100], [80, 120]), 1, undefined, true);
+  assert.equal(watching.fire, false);
+  assert.equal(watching.next.lastBarTime, 2000);
+
+  // It touched in its last moments; the next bar (3000) does not.
+  const ended = frame([100, 100, 100], [80, 95, 120]);
+  assert.equal(evaluateBarAlert(watching.next, ended, 2).fire, false); // a push: final values not in yet
+  const late = evaluateBarAlert(watching.next, ended, 2, undefined, true);
+  assert.equal(late.fire, true);
+  assert.equal(late.bar, 1);
+  assert.equal(late.next.firedBarTime, 2000);
+  assert.equal(evaluateBarAlert(late.next, ended, 3, undefined, true).fire, false);
+
+  // Fetched bars that end before the bar that fired, or before the one being watched, are old news.
+  const older = frame([100, 100], [80, 95]);
+  assert.equal(evaluateBarAlert({ ...touch, firedBarTime: 3000 }, older, 3, undefined, true).fire, false);
+  const watchingNewer = { ...touch, lastBarTime: 3000 };
+  const stale = evaluateBarAlert(watchingNewer, older, 3, undefined, true);
+  assert.equal(stale.fire, false);
+  assert.equal(stale.next, watchingNewer);
+
+  // Already announced on that bar, or not watching it: nothing to catch up on.
+  assert.equal(evaluateBarAlert({ ...watching.next, firedBarTime: 2000 }, ended, 2, undefined, true).fire, false);
+  assert.equal(evaluateBarAlert(touch, ended, 2, undefined, true).fire, false);
+  assert.equal(evaluateBarAlert({ ...watching.next, lastBarTime: 1000 }, ended, 2, undefined, true).fire, false);
+});
+
 test('script signals fire on the bar where the signal is on', () => {
   const a = make({ kind: 'signal', timeframe: '1h', scriptId: 's1', signal: '买', confirm: 'live' });
   assert.equal(evaluateBarAlert(a, frame([1, 1], [1, 1], { signal: [true, false] }), 1).fire, false);

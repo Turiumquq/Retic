@@ -15,7 +15,6 @@ import {
   ANY_ALERT_CALL_SIGNAL,
   disposePineSession,
   executePineScript,
-  pineNeedsFullRecalc,
 } from '../src/renderer/engine/pine/adapter.js';
 import {
   inferCurrencyPair,
@@ -890,10 +889,38 @@ table.cell(t, 1, 1, "x")`,
     });
   }
 
-  it('reruns scripts that call request.* in full', async () => {
-    assert.equal(pineNeedsFullRecalc('//@version=5\nindicator("x")\nplot(request.security(syminfo.tickerid, "60", close))'), true);
-    assert.equal(pineNeedsFullRecalc('//@version=5\nindicator("x")\nplot(close)'), false);
+  it('reads the chart colors it is given and reruns when they change', async () => {
+    const code = `//@version=5
+indicator("Colors", overlay=true)
+var table t = table.new(position.top_left, 2, 2, bgcolor = color.new(chart.bg_color, 0))
+if barstate.isfirst
+    table.merge_cells(t, 0, 0, 1, 0)
+if barstate.islast
+    table.cell(t, 0, 0, "head", text_color = chart.fg_color)
+    table.cell(t, 0, 1, "a")
+    table.cell(t, 1, 1, "b")`;
+    const symbol = { ticker: 'TEST', timeframe: '15m' as const };
+    const candles = makeIntradayCandles(1, 24);
+    const key = 'test-chart::colors';
+    const run = async (chartColors?: { bg: string; fg: string }) => {
+      const res = await executePineScript(code, candles.slice(), {}, symbol, { sessionKey: key, chartColors });
+      assert.ok(res.ok, res.ok ? '' : res.error);
+      return res.result.tables![0];
+    };
+    const light = await run({ bg: '#ffffff', fg: '#141518' });
+    assert.equal(light.bgColor.toLowerCase(), '#ffffffff');
+    assert.equal(light.cells[0][0]?.textColor, '#141518');
+    assert.deepEqual(light.merges, [{ startCol: 0, startRow: 0, endCol: 1, endRow: 0 }]);
+    assert.equal(light.cells[0][1] ?? null, null);
+    assert.equal(light.cells[1][1]?.text, 'b');
 
+    const dark = await run({ bg: '#141415', fg: '#ececed' });
+    assert.equal(dark.bgColor.toLowerCase(), '#141415ff');
+    assert.equal(dark.cells[0][0]?.textColor, '#ececed');
+    disposePineSession(key);
+  });
+
+  it('reruns scripts that call request.* in full', async () => {
     const candles = makeIntradayCandles(2, 24);
     const fetcher = async (_req: SecurityKlineRequest) => candles.map((c) => ({ ...c, close: c.close * 2 }));
     const code = `//@version=5

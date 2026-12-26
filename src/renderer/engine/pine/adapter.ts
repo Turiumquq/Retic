@@ -572,7 +572,7 @@ function mapContextToCompiledResult(
           const cells: Array<Array<PineTableCellSpec | null>> = item.cells.map((row: any) =>
             Array.isArray(row)
               ? row.map((cell: any): PineTableCellSpec | null => {
-                  if (!cell || typeof cell !== 'object') return null;
+                  if (!cell || typeof cell !== 'object' || cell._merged) return null;
                   return {
                     text: cell.text !== undefined && cell.text !== null ? String(cell.text) : '',
                     textColor: normalizeColor(cell.text_color) ?? '#ececed',
@@ -596,6 +596,7 @@ function mapContextToCompiledResult(
             borderColor: normalizeColor(item.border_color) ?? 'rgba(255, 255, 255, 0.08)',
             borderWidth: isFiniteNum(item.border_width) ? item.border_width : 0,
             cells,
+            merges: Array.isArray(item.merges) && item.merges.length > 0 ? item.merges : undefined,
           });
         }
       }
@@ -1080,8 +1081,16 @@ function mapContextToCompiledResult(
   };
 }
 
+/** What `chart.bg_color` and `chart.fg_color` read in a script. */
+export interface PineChartColors {
+  bg: string;
+  fg: string;
+}
+
 export interface ExecutePineOptions {
   securityFetcher?: SecurityKlinesFetcher;
+  /** The chart's own colors, so scripts can match its theme. */
+  chartColors?: PineChartColors;
   /** The last candle is closed (alerts judged on closed bars), whatever its timestamp suggests. */
   lastBarClosed?: boolean;
   /**
@@ -1112,16 +1121,17 @@ export function disposePineSession(sessionKey: string): void {
   PINE_SESSIONS.delete(sessionKey);
 }
 
-/**
- * Whether the script can only be recomputed in full: incremental updates do not refresh the
- * series request.* reads, so they would keep stale values.
- */
-export function pineNeedsFullRecalc(code: string): boolean {
-  try {
-    return getOrBuildProbe(code).usesRequest;
-  } catch {
-    return true;
-  }
+/** PineTS answers `chart.bg_color` / `chart.fg_color` with fixed dark colors; use the chart's. */
+function useChartColors(pineTS: PineTS, colors: PineChartColors): void {
+  const host = pineTS as any;
+  const execute = host._executeIterations;
+  host._executeIterations = function (this: unknown, ctx: any, ...rest: unknown[]) {
+    Object.defineProperties(ctx.pine.chart, {
+      bg_color: { configurable: true, get: () => colors.bg },
+      fg_color: { configurable: true, get: () => colors.fg },
+    });
+    return execute.call(this, ctx, ...rest);
+  };
 }
 
 function sameCandle(a: Candle, b: Candle): boolean {
@@ -1222,7 +1232,7 @@ export async function executePineScript(
     const sessionKey = probe.usesRequest ? undefined : options?.sessionKey;
     if (options?.sessionKey && !sessionKey) PINE_SESSIONS.delete(options.sessionKey);
     const runKey = sessionKey
-      ? `${cacheKey}\0${symbolCtx.ticker}\0${symbolCtx.market}\0${symbolCtx.exchange}\0${symbolCtx.timeframe ?? ''}\0${symbolCtx.instrument?.id ?? ''}\0${options?.lastBarClosed ? 1 : 0}`
+      ? `${cacheKey}\0${symbolCtx.ticker}\0${symbolCtx.market}\0${symbolCtx.exchange}\0${symbolCtx.timeframe ?? ''}\0${symbolCtx.instrument?.id ?? ''}\0${options?.lastBarClosed ? 1 : 0}\0${options?.chartColors?.bg ?? ''}\0${options?.chartColors?.fg ?? ''}`
       : '';
 
     let ctx: any;
@@ -1250,6 +1260,7 @@ export async function executePineScript(
       );
       const pineTS = new PineTS(provider, provider.getTickerId(), provider.getPineTimeframe());
       pineTS.setAlertMode('all');
+      if (options?.chartColors) useChartColors(pineTS, options.chartColors);
       const rollBack = sessionKey ? trackFormingBar(pineTS) : undefined;
       ctx = await pineTS.run(ind);
       missingSymbols = provider.missingSymbols;

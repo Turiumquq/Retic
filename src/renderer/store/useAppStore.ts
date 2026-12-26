@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type {
   AlertLogEntry,
   AppSettings,
+  AlertCondition,
   BarAlertCondition,
   Candle,
   CandleChartType,
@@ -58,6 +59,7 @@ import {
   reviseAlert,
   sameAlertTarget,
 } from '../../shared/alertEngine.js';
+import { createAlertLiveFeed } from '../engine/alertLiveFeed.js';
 import { playAlertChime } from '../utils/alertSound.js';
 import {
   describeBarTrigger,
@@ -122,6 +124,7 @@ import {
   builtinArrayToParamsRecord,
   resolveIndicatorLineStyles,
 } from '../engine/builtins.js';
+import type { TimelineMetric } from '../../shared/fundamentalsTimeline.js';
 import { getFundamentalMeta } from '../engine/fundamentalIndicators.js';
 import { probeScript } from '../engine/scriptEngine.js';
 import {
@@ -178,6 +181,8 @@ export interface FundamentalsEntry {
 }
 
 const FUNDAMENTALS_TTL_MS = 12 * 60 * 60 * 1000;
+/** Results whose forecast could not be fetched are asked for again sooner. */
+const FUNDAMENTALS_PARTIAL_TTL_MS = 5 * 60 * 1000;
 
 interface AppStore extends PersistedState {
   initialized: boolean;
@@ -200,6 +205,8 @@ interface AppStore extends PersistedState {
   watchlistOpen: boolean;
   sidebarTab: 'watchlist' | 'orderbook' | 'company';
   fundamentalsDrawerOpen: boolean;
+  /** The metric the full view charts. */
+  fundamentalsMetric: TimelineMetric;
   fundamentalsById: Record<string, FundamentalsEntry>;
   /** `tab`: the settings tab to open on (default: the main one). */
   editingIndicator: { slotId: string; instanceId: string; tab?: 'visibility' } | null;
@@ -408,6 +415,7 @@ interface AppStore extends PersistedState {
   setWatchlistOpen: (open: boolean) => void;
   setSidebarTab: (tab: 'watchlist' | 'orderbook' | 'company') => void;
   setFundamentalsDrawerOpen: (open: boolean) => void;
+  setFundamentalsMetric: (metric: TimelineMetric) => void;
   markFundamentalsSeen: (instrumentId: string) => void;
   loadCompanyFundamentals: (instrument: Instrument, forceRefresh?: boolean) => Promise<void>;
   setEditingIndicator: (
@@ -506,6 +514,22 @@ const lastAlertPrices = new Map<string, number>();
 /** Next poll time per close-alert series (instrument|timeframe). */
 const closeAlertNextPoll = new Map<string, number>();
 let closePollRunning = false;
+/** A series fell due while a poll was running. */
+let closePollAgain = false;
+
+/** Bars of one series to judge alerts on. */
+interface LoadedSeries {
+  /** Every bar, the forming one last. */
+  all: Candle[];
+  /** Only the closed bars; null for a push from the stream, which concerns live conditions only. */
+  closed: Candle[] | null;
+  /** `all` holds the exchange's own bars up to the newest. */
+  settled: boolean;
+}
+
+function isLiveBarCondition(c: AlertCondition): boolean {
+  return (c.kind === 'indicator' || c.kind === 'signal') && c.confirm === 'live';
+}
 
 function barSeriesKey(instrument: Instrument, timeframe: Timeframe): string {
   return `${instrument.id}|${timeframe}`;
@@ -601,6 +625,175 @@ function announceAlert(
     const body = [title, values].filter(Boolean).join('\n');
     void window.tradingAPI?.showAlertNotification?.({ title: `${name}${tf}`, body, instrument: alert.instrument });
   }
+}
+
+/** Runs of `judgeBarSeries`, one after another: two at once could announce the same hit twice. */
+let judgeChain: Promise<void> = Promise.resolve();
+
+type StoreSet = (partial: Partial<AppStore> | ((s: AppStore) => Partial<AppStore>)) => void;
+
+/** Judges every alert that reads one of these series. */
+function judgeBarSeries(series: Map<string, LoadedSeries>, get: () => AppStore, set: StoreSet): Promise<void> {
+  const run = judgeChain.then(() => judgeBarSeriesNow(series, get, set));
+  judgeChain = run.catch(() => undefined);
+  return run;
+}
+
+async function judgeBarSeriesNow(
+  series: Map<string, LoadedSeries>,
+  get: () => AppStore,
+  set: StoreSet,
+): Promise<void> {
+  // 1. Read every bar-kind extra condition on the latest bar of its series.
+  let hitsChanged = false;
+  const liveKeys = new Set<string>();
+  for (const a of get().alerts.filter(isAlertLive)) {
+    for (const f of a.filters ?? []) {
+      if (!isBarCondition(f)) continue;
+      const k = filterKey(a.id, f);
+      liveKeys.add(k);
+      const loaded = series.get(barSeriesKey(a.instrument, f.timeframe));
+      if (!loaded || (!loaded.closed && !isLiveBarCondition(f))) continue;
+      const candles = isLiveBarCondition(f) ? loaded.all : (loaded.closed ?? []);
+      let hit = false;
+      try {
+        const built = await buildConditionFrame(f, a.instrument, candles, get().scripts);
+        hit = built ? barConditionHit(f, built.frame, candles.length - 1) : false;
+      } catch {
+        hit = false;
+      }
+      if (alertFilterHits.get(k) !== hit) {
+        alertFilterHits.set(k, hit);
+        hitsChanged = true;
+      }
+    }
+  }
+  for (const k of [...alertFilterHits.keys()]) if (!liveKeys.has(k)) alertFilterHits.delete(k);
+
+  // 2. Judge the main bar conditions.
+  for (const [key, loaded] of series) {
+    const group = get().alerts.filter(
+      (a) =>
+        isAlertLive(a) &&
+        isBarCondition(a.condition) &&
+        barSeriesKey(a.instrument, a.condition.timeframe) === key &&
+        (loaded.closed !== null || isLiveBarCondition(a.condition)),
+    );
+    if (group.length === 0) continue;
+    const instrument = group[0].instrument;
+    const all = loaded.all;
+    const closed = loaded.closed ?? [];
+    const quote = get().quotes[instrument.id];
+    const prevPrice = lastAlertPrices.get(instrument.id);
+    const precision = getEffectivePrecision(instrument, get().watchlistMeta[instrument.id]);
+    const updates = new Map<string, PriceAlert>();
+    const fired: Array<{ alert: PriceAlert; trigger: AlertTrigger; price: number | undefined }> = [];
+    for (const a of group) {
+      const at = Date.now();
+      const c = a.condition;
+      const ctx = { quote, prevPrice, barHit: barHitOf(a.id) };
+      if (c.kind === 'close') {
+        const r = evaluateCloseAlert(a, closed.slice(-2), at, ctx);
+        if (r.next !== a) updates.set(a.id, r.next);
+        if (r.fire) {
+          const built = await buildBarFrame(r.next, closed, []);
+          const trigger = built
+            ? describeBarTrigger(r.next, built.frame, closed.length - 1, precision, null)
+            : { values: '' };
+          const last = closed[closed.length - 1];
+          fired.push({ alert: r.next, trigger: { ...trigger, barTime: last?.timestamp }, price: last?.close });
+        }
+        continue;
+      }
+      if (c.kind !== 'indicator' && c.kind !== 'signal') continue;
+      const candles = c.confirm === 'live' ? all : closed;
+      let built: Awaited<ReturnType<typeof buildBarFrame>> = null;
+      try {
+        built = await buildBarFrame(a, candles, get().scripts);
+      } catch {
+        built = null;
+      }
+      if (!built) continue;
+      const r = evaluateBarAlert(a, built.frame, at, ctx, loaded.settled);
+      if (r.next !== a) updates.set(a.id, r.next);
+      if (r.fire) {
+        const index = r.bar ?? candles.length - 1;
+        const trigger = describeBarTrigger(r.next, built.frame, index, precision, built.outputs);
+        const bar = candles[index];
+        fired.push({ alert: r.next, trigger: { ...trigger, barTime: bar?.timestamp }, price: bar?.close });
+      }
+    }
+    if (updates.size === 0) continue;
+    // An alert edited or deleted while it was being judged is left alone and stays silent.
+    const judged = new Set(group);
+    const untouched = new Set(get().alerts.flatMap((a) => (judged.has(a) ? [a.id] : [])));
+    set((cur) => ({
+      alerts: cur.alerts.map((a) => (untouched.has(a.id) ? (updates.get(a.id) ?? a) : a)),
+    }));
+    schedulePersist(get);
+    for (const f of fired) if (untouched.has(f.alert.id)) announceAlert(f.alert, f.price, get, set, f.trigger);
+  }
+  // Quote alerts waiting on an extra bar condition re-check with the new readings.
+  if (hitsChanged) get().checkAlerts();
+}
+
+/** Has live alerts judged as prices move, on the K line stream the charts use. */
+const alertLiveFeed = createAlertLiveFeed({
+  subscribe: (subId, { instrument, timeframe, fqt }) =>
+    void window.tradingAPI?.subscribeKline(subId, instrument, timeframe, fqt, 'all'),
+  unsubscribe: (subId) => void window.tradingAPI?.unsubscribeKline(subId),
+  judge: (key, bars) =>
+    judgeBarSeries(
+      new Map([[key, { all: bars, closed: null, settled: false }]]),
+      useAppStore.getState,
+      useAppStore.setState,
+    ),
+  refresh: (key) => {
+    closeAlertNextPoll.delete(key);
+    void useAppStore.getState().pollAlerts(false);
+  },
+});
+
+/** Follows the series that live alerts read; only the main window judges alerts. */
+export function startAlertLiveFeed(): () => void {
+  const api = window.tradingAPI;
+  if (!api || !isMainWindow()) return () => undefined;
+  const sync = () => {
+    const s = useAppStore.getState();
+    if (!s.initialized) return;
+    alertLiveFeed.sync(
+      s.alerts
+        .filter((a) => isAlertLive(a))
+        .flatMap((a) =>
+          alertBarConditions(a)
+            .filter(isLiveBarCondition)
+            .map((c) => ({
+              key: barSeriesKey(a.instrument, c.timeframe),
+              instrument: a.instrument,
+              timeframe: c.timeframe,
+              fqt: s.settings.defaultFqt,
+            })),
+        ),
+    );
+  };
+  const offs = [
+    api.onKlineUpdate(({ subId, candle }) => alertLiveFeed.onCandle(subId, candle)),
+    api.onKlineReset(({ subId }) => alertLiveFeed.onReset(subId)),
+    useAppStore.subscribe((s, prev) => {
+      if (
+        s.alerts !== prev.alerts ||
+        s.initialized !== prev.initialized ||
+        s.settings.defaultFqt !== prev.settings.defaultFqt
+      ) {
+        sync();
+      }
+    }),
+  ];
+  sync();
+  return () => {
+    for (const off of offs) off();
+    alertLiveFeed.sync([]);
+  };
 }
 
 function syncActiveTabState(
@@ -842,6 +1035,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   watchlistOpen: defaults.uiState.watchlistOpen,
   sidebarTab: 'watchlist',
   fundamentalsDrawerOpen: false,
+  fundamentalsMetric: 'revenue',
   fundamentalsById: {},
   editingIndicator: null,
   maximizedSlotId: null,
@@ -2226,7 +2420,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
         }
       }
     }
-    if (closePollRunning) return;
+    if (closePollRunning) {
+      closePollAgain = true;
+      return;
+    }
     const now = Date.now();
     // Series (symbol + timeframe) read by a main condition or an extra condition.
     const due = new Map<string, { instrument: Instrument; timeframe: Timeframe }>();
@@ -2247,7 +2444,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     closePollRunning = true;
     try {
       // 1. Load each due series once.
-      const series = new Map<string, { all: Candle[]; closed: Candle[] }>();
+      const loaded = new Map<string, { fetched: Candle[]; closed: Candle[] }>();
       for (const [key, { instrument, timeframe }] of due) {
         const conds = get()
           .alerts.filter((a) => isAlertLive(a) && a.instrument.id === instrument.id)
@@ -2257,7 +2454,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
         const history = conds.some((c) => c.kind !== 'close');
         const liveMode = conds.some((c) => c.kind !== 'close' && c.confirm === 'live');
         const interval = closePollIntervalMs(timeframe);
-        closeAlertNextPoll.set(key, now + (liveMode ? Math.min(interval, 15_000) : interval));
+        // A little under the 15 s timer, or a tick that comes a moment early would skip a round.
+        closeAlertNextPoll.set(key, now + (liveMode ? Math.min(interval, 14_000) : interval));
         let bars: Candle[];
         try {
           bars = await api.getKlines({
@@ -2269,96 +2467,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
         } catch {
           continue;
         }
-        const all = [...(bars ?? [])].sort((x, y) => x.timestamp - y.timestamp);
-        series.set(key, { all, closed: closedBarsOf(all, timeframe, Date.now(), instrument) });
+        const fetched = [...(bars ?? [])].sort((x, y) => x.timestamp - y.timestamp);
+        alertLiveFeed.seed(key, fetched);
+        loaded.set(key, { fetched, closed: closedBarsOf(fetched, timeframe, Date.now(), instrument) });
       }
 
-      // 2. Read every bar-kind extra condition on the latest bar of its series.
-      let hitsChanged = false;
-      const liveKeys = new Set<string>();
-      for (const a of get().alerts.filter(isAlertLive)) {
-        for (const f of a.filters ?? []) {
-          if (!isBarCondition(f)) continue;
-          const k = filterKey(a.id, f);
-          liveKeys.add(k);
-          const loaded = series.get(barSeriesKey(a.instrument, f.timeframe));
-          if (!loaded) continue;
-          const candles = f.kind !== 'close' && f.confirm === 'live' ? loaded.all : loaded.closed;
-          let hit = false;
-          try {
-            const built = await buildConditionFrame(f, a.instrument, candles, get().scripts);
-            hit = built ? barConditionHit(f, built.frame, candles.length - 1) : false;
-          } catch {
-            hit = false;
-          }
-          if (alertFilterHits.get(k) !== hit) {
-            alertFilterHits.set(k, hit);
-            hitsChanged = true;
-          }
-        }
+      // 2. Judge the alerts that read them, on the prices streamed in the meantime.
+      const series = new Map<string, LoadedSeries>();
+      for (const [key, { fetched, closed }] of loaded) {
+        const all = alertLiveFeed.bars(key) ?? fetched;
+        const settled = all[all.length - 1]?.timestamp === fetched[fetched.length - 1]?.timestamp;
+        series.set(key, { all, closed, settled });
       }
-      for (const k of [...alertFilterHits.keys()]) if (!liveKeys.has(k)) alertFilterHits.delete(k);
-
-      // 3. Judge the main bar conditions.
-      for (const [key, loaded] of series) {
-        const group = get().alerts.filter(
-          (a) => isAlertLive(a) && isBarCondition(a.condition) && barSeriesKey(a.instrument, a.condition.timeframe) === key,
-        );
-        if (group.length === 0) continue;
-        const instrument = group[0].instrument;
-        const { all, closed } = loaded;
-        const quote = get().quotes[instrument.id];
-        const prevPrice = lastAlertPrices.get(instrument.id);
-        const precision = getEffectivePrecision(instrument, get().watchlistMeta[instrument.id]);
-        const updates = new Map<string, PriceAlert>();
-        const fired: Array<{ alert: PriceAlert; trigger: AlertTrigger; price: number | undefined }> = [];
-        for (const a of group) {
-          const at = Date.now();
-          const c = a.condition;
-          const ctx = { quote, prevPrice, barHit: barHitOf(a.id) };
-          if (c.kind === 'close') {
-            const r = evaluateCloseAlert(a, closed.slice(-2), at, ctx);
-            if (r.next !== a) updates.set(a.id, r.next);
-            if (r.fire) {
-              const built = await buildBarFrame(r.next, closed, []);
-              const trigger = built
-                ? describeBarTrigger(r.next, built.frame, closed.length - 1, precision, null)
-                : { values: '' };
-              const last = closed[closed.length - 1];
-              fired.push({ alert: r.next, trigger: { ...trigger, barTime: last?.timestamp }, price: last?.close });
-            }
-            continue;
-          }
-          if (c.kind !== 'indicator' && c.kind !== 'signal') continue;
-          const candles = c.confirm === 'live' ? all : closed;
-          let built: Awaited<ReturnType<typeof buildBarFrame>> = null;
-          try {
-            built = await buildBarFrame(a, candles, get().scripts);
-          } catch {
-            built = null;
-          }
-          if (!built) continue;
-          const r = evaluateBarAlert(a, built.frame, at, ctx);
-          if (r.next !== a) updates.set(a.id, r.next);
-          if (r.fire) {
-            const trigger = describeBarTrigger(r.next, built.frame, candles.length - 1, precision, built.outputs);
-            const last = candles[candles.length - 1];
-            fired.push({ alert: r.next, trigger: { ...trigger, barTime: last?.timestamp }, price: last?.close });
-          }
-        }
-        if (updates.size === 0) continue;
-        // Replace only alerts nobody edited while the bars were loading.
-        const original = new Map(group.map((a) => [a.id, a]));
-        set((cur) => ({
-          alerts: cur.alerts.map((a) => (updates.has(a.id) && original.get(a.id) === a ? updates.get(a.id)! : a)),
-        }));
-        schedulePersist(get);
-        for (const f of fired) announceAlert(f.alert, f.price, get, set, f.trigger);
-      }
-      // Quote alerts waiting on an extra bar condition re-check with the new readings.
-      if (hitsChanged) get().checkAlerts();
+      await judgeBarSeries(series, get, set);
     } finally {
       closePollRunning = false;
+      if (closePollAgain) {
+        closePollAgain = false;
+        void get().pollAlerts(false);
+      }
     }
   },
 
@@ -2651,6 +2778,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   setSidebarTab: (sidebarTab) => set({ sidebarTab }),
   setFundamentalsDrawerOpen: (fundamentalsDrawerOpen) => set({ fundamentalsDrawerOpen }),
+  setFundamentalsMetric: (fundamentalsMetric) => set({ fundamentalsMetric }),
   markFundamentalsSeen: (instrumentId) =>
     set((state) => {
       const existing = state.fundamentalsById[instrumentId];
@@ -2670,7 +2798,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (
       !forceRefresh &&
       current?.data &&
-      Date.now() - current.data.fetchedAt < FUNDAMENTALS_TTL_MS
+      Date.now() - current.data.fetchedAt <
+        (current.data.partial ? FUNDAMENTALS_PARTIAL_TTL_MS : FUNDAMENTALS_TTL_MS)
     ) {
       return;
     }

@@ -4,6 +4,8 @@ import type {
   CustomScript,
   Instrument,
   KlineRequestParams,
+  LiveBatch,
+  LiveItem,
   MarketCategory,
   OrderBookUpdate,
   PersistedState,
@@ -27,6 +29,38 @@ const rawInitialTheme = process.argv
   ?.slice(THEME_ARG.length);
 const initialTheme: 'dark' | 'light' | undefined =
   rawInitialTheme === 'light' || rawInitialTheme === 'dark' ? rawInitialTheme : undefined;
+
+const liveListeners = new Map<LiveItem['channel'], Set<(payload: never) => void>>();
+
+function onLive<C extends LiveItem['channel']>(
+  channel: C,
+  callback: (payload: Extract<LiveItem, { channel: C }>['payload']) => void,
+): () => void {
+  const listeners = liveListeners.get(channel) ?? new Set();
+  liveListeners.set(channel, listeners);
+  // Its own entry even when one function is registered twice.
+  const listener = (payload: never) => callback(payload);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+ipcRenderer.on('market:live', (_event, { seq, items }: LiveBatch) => {
+  for (const { channel, payload } of items) {
+    for (const listener of [...(liveListeners.get(channel) ?? [])]) {
+      try {
+        listener(payload as never);
+      } catch (err) {
+        // One failing listener must not hold up the others or the receipt.
+        console.error(err);
+      }
+    }
+  }
+  // After the renders these callbacks queued, so the next batch waits for them.
+  setTimeout(() => ipcRenderer.send('market:live-received', seq), 0);
+});
+ipcRenderer.send('market:live-ready');
 
 const api: TradingAPI = {
   loadState: () => ipcRenderer.invoke('store:load'),
@@ -122,52 +156,17 @@ const api: TradingAPI = {
     sessionFilter?: UsSessionFilter,
   ) => ipcRenderer.invoke('market:subscribe', subId, instrument, timeframe, fqt, sessionFilter),
   unsubscribeKline: (subId: string) => ipcRenderer.invoke('market:unsubscribe', subId),
-  onKlineUpdate: (callback: (payload: { subId: string; candle: Candle }) => void) => {
-    const handler = (
-      _event: Electron.IpcRendererEvent,
-      payload: { subId: string; candle: Candle },
-    ) => {
-      callback(payload);
-    };
-    ipcRenderer.on('market:kline-update', handler);
-    return () => {
-      ipcRenderer.removeListener('market:kline-update', handler);
-    };
-  },
-  onKlineReset: (callback: (payload: { subId: string }) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, payload: { subId: string }) => {
-      callback(payload);
-    };
-    ipcRenderer.on('market:kline-reset', handler);
-    return () => {
-      ipcRenderer.removeListener('market:kline-reset', handler);
-    };
-  },
-  onQuoteUpdate: (callback: (quote: Quote) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, quote: Quote) => {
-      callback(quote);
-    };
-    ipcRenderer.on('market:quote-update', handler);
-    return () => {
-      ipcRenderer.removeListener('market:quote-update', handler);
-    };
-  },
+  onKlineUpdate: (callback: (payload: { subId: string; candle: Candle }) => void) =>
+    onLive('market:kline-update', callback),
+  onKlineReset: (callback: (payload: { subId: string }) => void) =>
+    onLive('market:kline-reset', callback),
+  onQuoteUpdate: (callback: (quote: Quote) => void) => onLive('market:quote-update', callback),
   subscribeOrderBook: (subId: string, instrument: Instrument) =>
     ipcRenderer.invoke('market:subscribe-orderbook', subId, instrument),
   unsubscribeOrderBook: (subId: string) =>
     ipcRenderer.invoke('market:unsubscribe-orderbook', subId),
-  onOrderBookUpdate: (callback: (payload: OrderBookUpdate) => void) => {
-    const handler = (
-      _event: Electron.IpcRendererEvent,
-      payload: OrderBookUpdate,
-    ) => {
-      callback(payload);
-    };
-    ipcRenderer.on('market:orderbook-update', handler);
-    return () => {
-      ipcRenderer.removeListener('market:orderbook-update', handler);
-    };
-  },
+  onOrderBookUpdate: (callback: (payload: OrderBookUpdate) => void) =>
+    onLive('market:orderbook-update', callback),
   checkHealth: () => ipcRenderer.invoke('market:health'),
   getStockLogo: (symbol: string, market?: MarketCategory) =>
     ipcRenderer.invoke('logo:get', symbol, market),
@@ -180,7 +179,7 @@ const api: TradingAPI = {
   importLocalCsv: () => ipcRenderer.invoke('local:import-csv'),
   exportScriptsJson: (scripts: CustomScript[]) =>
     ipcRenderer.invoke('scripts:export-json', scripts),
-  importScriptsJson: () => ipcRenderer.invoke('scripts:import-json'),
+  importScriptFile: () => ipcRenderer.invoke('scripts:import'),
   getCompanyFundamentals: (instrument: Instrument, forceRefresh?: boolean) =>
     ipcRenderer.invoke('company:fundamentals', instrument, forceRefresh),
   getCorporateEvents: (instrument: Instrument) => ipcRenderer.invoke('company:events', instrument),

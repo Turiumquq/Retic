@@ -150,8 +150,9 @@ export function attachWindowRecovery(
   };
 
   /**
-   * Heartbeat for a window left open: a lid closed without minimizing fires no
-   * window event, and a hung page gets no input to trip `unresponsive`.
+   * Heartbeat: a lid closed without minimizing fires no window event, and a hung page gets no
+   * input to trip `unresponsive`. Minimized windows count too: a page that hangs in the
+   * background judges no alerts, and would come back blank.
    * A round that spans a system sleep proves nothing, so it is skipped.
    */
   const WATCHDOG_MS = 30_000;
@@ -164,12 +165,13 @@ export function attachWindowRecovery(
     if (slept || probing) return;
     for (const win of getWindows()) {
       if (win.isDestroyed() || win.webContents.isCrashed()) continue;
-      if (!win.isVisible() || win.isMinimized()) continue;
+      // Not shown yet: still loading.
+      if (!win.isVisible() && !win.isMinimized()) continue;
       const startedAt = Date.now();
       const page = await readPage(win, HUNG_AFTER_MS);
       if (page || win.isDestroyed() || probing) continue;
       if (Date.now() - startedAt > HUNG_AFTER_MS + 5_000) continue; // the system slept while waiting
-      log(`watchdog: page silent for ${HUNG_AFTER_MS / 1000}s`);
+      log(`watchdog: page silent for ${HUNG_AFTER_MS / 1000}s${win.isMinimized() ? ' (minimized)' : ''}`);
       killHungRenderer(win, 'watchdog');
     }
   }, WATCHDOG_MS).unref();

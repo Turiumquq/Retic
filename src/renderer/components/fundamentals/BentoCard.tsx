@@ -1,29 +1,21 @@
 import React, { useCallback } from 'react';
 
-export type BentoAccentTone = 'blue' | 'up' | 'down' | 'amber' | 'neutral';
-
 interface BentoCardProps {
-  title?: string;
-  periodTag?: string;
-  accentTone?: BentoAccentTone;
+  title?: React.ReactNode;
   hero?: boolean;
-  /** Hero glow and title marker colour (#rrggbb); neutral grey when absent. */
+  /** Hero glow colour (#rrggbb); neutral grey when absent. */
   tint?: string;
   headerRight?: React.ReactNode;
   error?: string;
   onRetry?: () => void;
   staggerIndex?: number;
   fastFade?: boolean;
-  clickable?: boolean;
-  onClick?: () => void;
   className?: string;
   children?: React.ReactNode;
 }
 
 export const BentoCard: React.FC<BentoCardProps> = ({
   title,
-  periodTag,
-  accentTone = 'neutral',
   hero = false,
   tint,
   headerRight,
@@ -31,12 +23,9 @@ export const BentoCard: React.FC<BentoCardProps> = ({
   onRetry,
   staggerIndex = 0,
   fastFade = false,
-  clickable = false,
-  onClick,
   className = '',
   children,
 }) => {
-
   const handleMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
     const rect = el.getBoundingClientRect();
@@ -49,7 +38,7 @@ export const BentoCard: React.FC<BentoCardProps> = ({
 
   return (
     <div
-      className={`bento-card ${hero ? 'bento-hero' : ''} ${clickable ? 'bento-clickable' : ''} ${animClass} ${className}`}
+      className={`bento-card ${hero ? 'bento-hero' : ''} ${animClass} ${className}`}
       style={
         {
           '--stagger-delay': `${delayMs}ms`,
@@ -59,31 +48,14 @@ export const BentoCard: React.FC<BentoCardProps> = ({
         } as React.CSSProperties
       }
       onMouseMove={handleMouseMove}
-      onClick={onClick}
-      role={clickable && onClick ? 'button' : undefined}
-      tabIndex={clickable && onClick ? 0 : undefined}
-      onKeyDown={
-        clickable && onClick
-          ? (e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                onClick();
-              }
-            }
-          : undefined
-      }
     >
       <div className="bento-spotlight" aria-hidden="true" />
-      {(title || headerRight || periodTag) && (
+      {(title || headerRight) && (
         <div className="bento-head">
           <div className="bento-head-left">
-            <span className={`bento-marker tone-${accentTone}`} aria-hidden="true" />
             {title && <span className="bento-title">{title}</span>}
           </div>
-          <div className="bento-head-right">
-            {headerRight}
-            {periodTag && <span className="bento-period-tag mono">{periodTag}</span>}
-          </div>
+          <div className="bento-head-right">{headerRight}</div>
         </div>
       )}
 

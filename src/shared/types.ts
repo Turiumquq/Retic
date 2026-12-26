@@ -480,7 +480,7 @@ export interface PriceAlert {
   lastTriggeredAt?: number;
   /** Level conditions (gte / lte / change) re-arm only after the condition stops holding. */
   armed?: boolean;
-  /** Bar alerts: open time of the last closed bar already evaluated. */
+  /** Bar alerts: open time of the last closed bar already evaluated; live ones, of the bar being watched. */
   lastBarTime?: number;
   /** Live bar alerts: open time of the bar that last fired (fires at most once per bar). */
   firedBarTime?: number;
@@ -669,6 +669,19 @@ export type OrderBookUpdate =
   | { subId: string; status: 'unsupported'; reason: string; hint?: string }
   | { subId: string; status: 'error'; message: string };
 
+/** One live market push from the main process to a page. */
+export type LiveItem =
+  | { channel: 'market:kline-update'; payload: { subId: string; candle: Candle } }
+  | { channel: 'market:kline-reset'; payload: { subId: string } }
+  | { channel: 'market:quote-update'; payload: Quote }
+  | { channel: 'market:orderbook-update'; payload: OrderBookUpdate };
+
+/** Pushes that go to a page together; it answers with `seq` once it has drawn them. */
+export interface LiveBatch {
+  seq: number;
+  items: LiveItem[];
+}
+
 export interface SystemFontInfo {
   /** DirectWrite canonical family name (used in CSS / Canvas `font-family`). */
   family: string;
@@ -760,7 +773,7 @@ export interface TradingAPI {
   pickFutuOpenDPath: () => Promise<string | null>;
   importLocalCsv: () => Promise<{ instrument: Instrument; count: number } | null>;
   exportScriptsJson: (scripts: CustomScript[]) => Promise<boolean>;
-  importScriptsJson: () => Promise<CustomScript[] | null>;
+  importScriptFile: () => Promise<CustomScript[] | null>;
   getCompanyFundamentals: (
     instrument: Instrument,
     forceRefresh?: boolean,
@@ -795,6 +808,7 @@ export interface DividendRecord {
   exDate: string;
   payDate?: string;
   period?: string;
+  /** In today's shares, as `eps` is: adjusted for later splits. */
   perShare?: number;
   currency: string;
   text: string;
@@ -856,10 +870,14 @@ export interface AnalystView {
   hold: number;
   sell: number;
   targetMean?: number;
+  targetLow?: number;
+  targetHigh?: number;
 }
 
 export interface EarningsForecast {
   nextReportDate?: string;
+  /** The provider's guess rather than a date the company has announced. */
+  nextReportEstimated?: boolean;
   nextReportName?: string;
   daysUntilReport?: number;
   isApproaching: boolean;
@@ -868,7 +886,7 @@ export interface EarningsForecast {
   quarterly: EarningsForecastPeriod[];
   annual: EarningsForecastPeriod[];
   outlook?: EarningsOutlook;
-  provider: 'eastmoney' | 'nasdaq' | 'stockanalysis';
+  provider: 'eastmoney' | 'stockanalysis';
 }
 
 export interface CompanyFundamentals {

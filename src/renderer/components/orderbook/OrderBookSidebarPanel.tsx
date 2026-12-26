@@ -7,7 +7,7 @@ import {
   holdLevelCount,
   type LevelCountHold,
 } from '../../../shared/orderBookUtils.js';
-import type { OrderBookSnapshot } from '../../../shared/types.js';
+import type { OrderBookSnapshot, OrderBookUpdate } from '../../../shared/types.js';
 import { useAppStore } from '../../store/useAppStore.js';
 import { getEffectivePrecision } from '../../utils/watchlistUtils.js';
 import { OrderBookBboCard } from './OrderBookBboCard.js';
@@ -144,8 +144,14 @@ export const OrderBookSidebarPanel: React.FC = () => {
       return;
     }
 
-    const offUpdate = api.onOrderBookUpdate((payload) => {
+    // While the window is minimized only the newest book is kept, and drawn once it is back.
+    let unseen: OrderBookUpdate | null = null;
+    const apply = (payload: OrderBookUpdate) => {
       if (payload.subId !== SIDEBAR_ORDERBOOK_SUB_ID) return;
+      if (document.visibilityState === 'hidden') {
+        unseen = payload;
+        return;
+      }
       if (payload.status === 'ready') {
         if (payload.snapshot.instrumentId !== activeInst.id) return;
         setSnapshot(payload.snapshot);
@@ -158,12 +164,20 @@ export const OrderBookSidebarPanel: React.FC = () => {
         setErrorMsg(payload.message);
         setStatus('error');
       }
-    });
+    };
+    const onVisible = () => {
+      const latest = unseen;
+      unseen = null;
+      if (latest) apply(latest);
+    };
+    const offUpdate = api.onOrderBookUpdate(apply);
+    document.addEventListener('visibilitychange', onVisible);
 
     void api.subscribeOrderBook(SIDEBAR_ORDERBOOK_SUB_ID, activeInst);
 
     return () => {
       offUpdate();
+      document.removeEventListener('visibilitychange', onVisible);
       void api.unsubscribeOrderBook(SIDEBAR_ORDERBOOK_SUB_ID);
     };
   }, [activeInst, retryEpoch]);

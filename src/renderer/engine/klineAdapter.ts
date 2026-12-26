@@ -28,7 +28,7 @@ import {
 } from '../../shared/indicatorLayoutUtils.js';
 import { listSubPaneHosts, resolveSubPaneHostId } from '../../shared/indicatorArrange.js';
 import { formatVolumeCompact } from '../utils/chartFormat.js';
-import type { ThemeLabChartOverrides } from '../utils/themeLab.js';
+import { parseCssColor, type ThemeLabChartOverrides } from '../utils/themeLab.js';
 import { TRANSIENT_DRAWING_NAMES } from '../utils/drawingKeys.js';
 import {
   AREA_AXIS_EDGE_PX,
@@ -104,7 +104,7 @@ import {
   type ScriptRunResponse,
   type ScriptSymbolInfo,
 } from './scriptEngine.js';
-import { disposePineSession, pineNeedsFullRecalc } from './pine/adapter.js';
+import { disposePineSession, type PineChartColors } from './pine/adapter.js';
 import { createCalcQueue } from './pine/calcQueue.js';
 import {
   drawBarColors,
@@ -123,6 +123,7 @@ import {
 import { computeDefaultPositionPoints, constrainPositionPoints } from './overlays/overlayMath.js';
 
 interface CustomRuntimeEntry {
+  resolvedTheme: 'dark' | 'light';
   script: CustomScript;
   params: Record<string, number | string | boolean>;
   lineStyles?: IndicatorLineStyleConfig[];
@@ -134,18 +135,37 @@ interface CustomRuntimeEntry {
   lastResponse?: ScriptRunResponse;
   compiled?: CompiledPlotResult;
   getSymbol?: () => Partial<ScriptSymbolInfo> | undefined;
+  /** Has the chart calculate the script again. */
+  recalc: () => void;
 }
 
 const customRuntimeMap = new Map<string, CustomRuntimeEntry>();
 
 type CustomRows = Array<Record<string, number | null>>;
 
-/** Pine runs per chart indicator; scripts that must rerun in full recompute a tick at most once a second or so. */
-const pineCalcQueue = createCalcQueue<CustomRows>({ minGapMs: 1000, maxGapMs: 5000 });
+/** Script runs per chart indicator. Built-in indicators are cheap and always calculated. */
+const scriptCalcQueue = createCalcQueue<CustomRows>({ maxShare: 0.05, maxGapMs: 15_000, lightMs: 10 });
+
+const isPageVisible = () => document.visibilityState !== 'hidden';
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (isPageVisible()) scriptCalcQueue.resume();
+  });
+}
+
+/** The chart's background and main text color (#rrggbb), including the user's own color settings. */
+function readChartColors(resolvedTheme: 'dark' | 'light'): PineChartColors {
+  const css = getComputedStyle(document.documentElement);
+  const read = (name: string) => css.getPropertyValue(name).trim();
+  const isDark = resolvedTheme === 'dark';
+  const bg = read('--chart-bg') || read('--bg-surface') || (isDark ? '#141415' : '#ffffff');
+  const fg = read('--text-primary') || (isDark ? '#ececed' : '#141518');
+  return { bg: parseCssColor(bg).hex, fg: parseCssColor(fg).hex };
+}
 
 function dropCustomRuntime(runtimeKey: string): void {
   customRuntimeMap.delete(runtimeKey);
-  pineCalcQueue.drop(runtimeKey);
+  scriptCalcQueue.drop(runtimeKey);
   disposePineSession(runtimeKey);
 }
 
@@ -2211,6 +2231,7 @@ function ensureCustomIndicatorRegistered(): string {
           return executeScriptAsync(entry.script.code, candles, entry.params, symbolInfo, {
             language: 'pine',
             sessionKey: runtimeKey ?? undefined,
+            chartColors: readChartColors(entry.resolvedTheme),
           }).then(applyResponse);
         }
 
@@ -2218,18 +2239,22 @@ function ensureCustomIndicatorRegistered(): string {
         return applyResponse(res);
       };
       const key = extractRuntimeKey(indicator.extendData);
-      const current = key ? customRuntimeMap.get(key) : undefined;
-      if (key && current && detectScriptLanguage(current.script.code, current.script.language) === 'pine') {
-        return pineCalcQueue.schedule(key, {
-          run: compute,
-          throttleKey: () => {
-            const latest = customRuntimeMap.get(key);
-            if (!latest || !pineNeedsFullRecalc(latest.script.code)) return null;
-            return `${latest.script.code}\0${JSON.stringify(latest.params)}\0${dataList[0]?.timestamp}\0${dataList.length}`;
-          },
-        });
-      }
-      return compute();
+      if (!key || !customRuntimeMap.has(key)) return compute();
+      return scriptCalcQueue.schedule(key, {
+        run: compute,
+        key: () => {
+          const latest = customRuntimeMap.get(key);
+          return `${latest?.version}\0${dataList[0]?.timestamp}\0${dataList[dataList.length - 1]?.timestamp}\0${dataList.length}`;
+        },
+        visible: () => indicator.visible && isPageVisible(),
+        blank: () => {
+          // What the last run drew sits on bar positions that have moved since.
+          const latest = customRuntimeMap.get(key);
+          if (latest) latest.compiled = undefined;
+          return dataList.map(() => ({}));
+        },
+        rerun: () => customRuntimeMap.get(key)?.recalc(),
+      });
     },
     draw: ({ ctx, chart, indicator, bounding: paneBounding, xAxis, yAxis }) => {
       if (!indicator.visible) return true;
@@ -3784,6 +3809,7 @@ export function syncIndicatorsOnChart(
     const nextVersion = (prevEntry?.version ?? 0) + 1;
 
     customRuntimeMap.set(runtimeKey, {
+      resolvedTheme,
       script,
       params: inst.params,
       lineStyles: inst.lineStyles,
@@ -3803,6 +3829,7 @@ export function syncIndicatorsOnChart(
           exchange: typeof info.exchange === 'string' ? info.exchange : '',
         };
       },
+      recalc: () => chart.overrideIndicator({ id: inst.instanceId, name: regName }),
     });
 
     const targetPaneId = paneIdOf(inst);

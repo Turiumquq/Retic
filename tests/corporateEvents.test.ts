@@ -2,13 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildEarningsEvents,
+  parseSecReports,
+  normalizeReportLabel,
+} from '../electron/data/corporateEvents.js';
+import {
+  adjustDividendsForSplits,
+  adjustEpsForSplits,
   describeSplit,
   detectSplitsFromCloses,
   parseCnBonusRows,
-  parseNasdaqReportedDates,
-  parseSecEarningsReleases,
-  normalizeReportLabel,
-} from '../electron/data/corporateEvents.js';
+} from '../electron/data/splits.js';
 
 test('detects splits and reverse splits from the adjustment factor, ignoring dividends', () => {
   const raw = [
@@ -55,6 +58,34 @@ test('detects splits identically from raw vs qfq closes (Tencent US fallback)', 
   assert.equal(s[0].text, '1 股拆为 10 股');
 });
 
+test('EPS is counted in the shares after a split, whichever quarters the feed has restated', () => {
+  const split = { date: '2026-11-20', kind: 'split' as const, ratio: 8, text: '1 股拆为 8 股' };
+  const quarter = (reportDate: string, netProfit: number, eps: number, noticeDate?: string) => ({
+    reportDate, label: reportDate, periodType: 'Q' as const, netProfit, eps, noticeDate,
+  });
+  const before = [
+    quarter('2026-01-02', 803e6, 5.46),
+    quarter('2026-07-03', 6903e6, 46.96),
+    quarter('2026-10-02', 8101e6, 55.49, '2026-10-29'),
+  ];
+  const rounded = (list: Array<{ eps?: number }>) => list.map((p) => Number(p.eps?.toFixed(2)));
+  assert.deepEqual(rounded(adjustEpsForSplits(before, [split])), [0.68, 5.87, 6.94]);
+  // The next report is in new shares, and so is the quarter a year earlier that it repeats.
+  const after = [quarter('2026-01-02', 803e6, 0.68), ...before.slice(1), quarter('2027-01-01', 8700e6, 7.45, '2027-01-28')];
+  assert.deepEqual(rounded(adjustEpsForSplits(after, [split])), [0.68, 5.87, 6.94, 7.45]);
+  // 港股 rows carry no date: the shares in issue tell.
+  const undated = [quarter('2026-10-02', 8101e6, 55.49)];
+  assert.deepEqual(rounded(adjustEpsForSplits(undated, [split], 1138e6)), [6.94]);
+  assert.equal(adjustEpsForSplits(before, []), before);
+});
+
+test('dividends before a split are counted in the shares after it', () => {
+  const dividend = (exDate: string, perShare: number) => ({ exDate, perShare, currency: 'USD', text: '' });
+  const splits = [{ date: '2024-06-10', kind: 'split' as const, ratio: 10, text: '' }];
+  const out = adjustDividendsForSplits([dividend('2024-06-11', 0.01), dividend('2024-03-05', 0.04)], splits);
+  assert.deepEqual(out.map((d) => d.perShare), [0.01, 0.004]);
+});
+
 test('split ratios simplify to small fractions', () => {
   assert.equal(describeSplit(1.5).text, '2 股拆为 3 股');
   assert.equal(describeSplit(10.02).text, '1 股拆为 10 股');
@@ -69,11 +100,7 @@ test('A-share bonus rows keep only 送转', () => {
   assert.deepEqual(s, [{ date: '2023-04-26', kind: 'bonus', ratio: 1.8, text: '10转8.00派25.20元' }]);
 });
 
-test('earnings events use disclosure dates, Nasdaq dates override recent quarters', () => {
-  const reported = parseNasdaqReportedDates({
-    data: { earningsSurpriseTable: { rows: [{ fiscalQtrEnd: 'Sep 2026', dateReported: '11/2/2026' }] } },
-  });
-  assert.equal(reported.get('2026-09'), '2026-11-02');
+test('earnings events use disclosure dates, not the later filing that restated them', () => {
   const ev = buildEarningsEvents(
     {
       periods: [
@@ -86,19 +113,18 @@ test('earnings events use disclosure dates, Nasdaq dates override recent quarter
       annualPeriods: [{ reportDate: '2026-09-26', label: 'FY', periodType: 'FY', noticeDate: '2026-11-03' }],
     },
     'US',
-    reported,
   );
   assert.deepEqual(
     ev.map((e) => [e.date, e.label]),
     [
       ['2026-07-31', 'Q3'],
-      ['2026-11-02', 'Q4'],
+      ['2026-11-03', 'Q4'],
     ],
   );
 });
 
 test('SEC 8-K item 2.02 dates map to the period they report', () => {
-  const rel = parseSecEarningsReleases({
+  const sec = parseSecReports({
     filings: {
       recent: {
         form: ['8-K', '10-Q', '8-K', '8-K'],
@@ -107,7 +133,7 @@ test('SEC 8-K item 2.02 dates map to the period they report', () => {
       },
     },
   });
-  assert.deepEqual(rel, ['2026-08-26', '2026-11-17']);
+  assert.deepEqual(sec, { releases: ['2026-08-26', '2026-11-17'], sixKs: [] });
   const ev = buildEarningsEvents(
     {
       periods: [
@@ -118,13 +144,65 @@ test('SEC 8-K item 2.02 dates map to the period they report', () => {
       annualPeriods: [],
     },
     'US',
-    new Map(),
-    rel,
+    sec,
   );
   assert.deepEqual(ev.map((e) => [e.date, e.label]), [
     ['2026-08-26', 'Q2'],
     ['2026-11-17', 'Q3'],
   ]);
+});
+
+test('a late date is never put on the quarter before the one it reports', () => {
+  const quarter = (reportDate: string, noticeDate?: string) => ({ reportDate, label: reportDate, periodType: 'Q' as const, noticeDate });
+  const only = (p: ReturnType<typeof quarter>, market: 'US' | 'CN_A') =>
+    buildEarningsEvents({ periods: [p], cumulativePeriods: [], annualPeriods: [] }, market).length;
+  assert.equal(only(quarter('2026-06-30', '2026-10-15'), 'US'), 0);
+  assert.equal(only(quarter('2025-12-31', '2026-04-29'), 'CN_A'), 1);
+  const sec = { releases: ['2026-10-15'], sixKs: [] };
+  const ev = buildEarningsEvents(
+    { periods: [quarter('2026-06-30'), quarter('2026-09-30')], cumulativePeriods: [], annualPeriods: [] },
+    'US',
+    sec,
+  );
+  assert.deepEqual(ev.map((e) => [e.reportDate, e.date]), [['2026-09-30', '2026-10-15']]);
+});
+
+test('a 6-K dates a foreign release only when it fits how fast the company reports', () => {
+  const filing = (filingDate: string, reportDate: string, size: number) => ({ filingDate, reportDate, size });
+  const rows = [
+    filing('2025-10-09', '2025-09-30', 101_000), // monthly sales
+    filing('2025-10-16', '2025-09-30', 1_227_000), // results
+    filing('2025-11-14', '2025-09-30', 3_116_000), // full statements
+    filing('2026-01-15', '2025-12-31', 1_653_000),
+  ];
+  const sec = parseSecReports({
+    filings: {
+      recent: {
+        form: rows.map(() => '6-K'),
+        items: rows.map(() => ''),
+        filingDate: rows.map((r) => r.filingDate),
+        reportDate: rows.map((r) => r.reportDate),
+        size: rows.map((r) => r.size),
+      },
+    },
+  });
+  assert.equal(sec.sixKs.length, 3);
+  const dates = (autumn: string, winter: string) =>
+    buildEarningsEvents(
+      {
+        periods: [
+          { reportDate: '2025-09-30', label: 'Q3', periodType: 'Q', noticeDate: autumn },
+          { reportDate: '2025-12-31', label: 'Q4', periodType: 'Q', noticeDate: winter },
+        ],
+        cumulativePeriods: [],
+        annualPeriods: [],
+      },
+      'US',
+      sec,
+    ).map((e) => e.date);
+  assert.deepEqual(dates('2025-11-14', '2026-01-15'), ['2025-10-16', '2026-01-15']);
+  // Never that quick otherwise: the early 6-K is a production report, not results.
+  assert.deepEqual(dates('2025-11-14', '2026-02-26'), ['2025-11-14', '2026-02-26']);
 });
 
 test('report names are uniform', () => {

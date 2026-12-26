@@ -5,15 +5,14 @@ import {
   describeYoY,
   estimateNextReport,
   formatMoney,
-  yearAgoPeriod,
 } from '../../../shared/fundamentalsUtils.js';
 import type { CompanyFundamentals, EarningsForecast } from '../../../shared/types.js';
 import { BentoCard } from './BentoCard.js';
+import { METRIC_INFO } from './metricViews.js';
 
-/** The same two colours as the revenue and profit chart of the full view. */
 const SERIES = [
-  { key: 'revenue', label: '营收', color: 'var(--seg-0)' },
-  { key: 'netProfit', label: '净利润', color: 'var(--seg-3)' },
+  { key: 'revenue', ...METRIC_INFO.revenue },
+  { key: 'netProfit', ...METRIC_INFO.netProfit },
 ] as const;
 
 function nextReport(
@@ -21,11 +20,12 @@ function nextReport(
   forecast: EarningsForecast,
 ): { date?: string; countdown?: string } {
   if (!forecast.nextReportDate) return { date: estimateNextReport(data.periods) };
-  const days = forecast.daysUntilReport;
+  const today = new Date().toISOString().slice(0, 10);
+  const days = Math.round((Date.parse(forecast.nextReportDate) - Date.parse(today)) / 86_400_000);
   return {
-    date: forecast.nextReportDate.slice(5),
+    date: `${forecast.nextReportEstimated ? '约 ' : ''}${forecast.nextReportDate.slice(5)}`,
     countdown:
-      days === undefined || days < 0 ? undefined : days === 0 ? '今天' : `${days} 天后`,
+      days < 0 ? undefined : days === 0 ? '今天' : `${days} 天后`,
   };
 }
 
@@ -34,24 +34,39 @@ interface ForecastCardProps {
   unitMode: 'cn' | 'intl';
   staggerIndex: number;
   fastFade: boolean;
+  onRetry: () => void;
 }
 
-/** Revenue, profit and EPS of the next period over its history; hovering a period reads it out. */
+/**
+ * Revenue, profit and EPS of the next period against the one before, over their history;
+ * hovering a period reads it out.
+ */
 export const ForecastCard: React.FC<ForecastCardProps> = ({
   data,
   unitMode,
   staggerIndex,
   fastFade,
+  onRetry,
 }) => {
   const [hovered, setHovered] = useState<string | null>(null);
   const forecast = data.forecast;
   const outlook = forecast?.outlook;
   const upcoming = outlook?.periods.find((p) => p.forecast);
-  if (!forecast || !outlook || !upcoming) return null;
+  if (!forecast || !outlook || !upcoming) {
+    return data.partial ? (
+      <BentoCard
+        title="市场预期"
+        error="市场预期获取失败"
+        onRetry={onRetry}
+        staggerIndex={staggerIndex}
+        fastFade={fastFade}
+      />
+    ) : null;
+  }
 
   const { currency, periods } = outlook;
   const shown = periods.find((p) => p.label === hovered) ?? upcoming;
-  const prev = yearAgoPeriod(periods, shown);
+  const prev = periods[periods.indexOf(shown) - 1];
   const money = (n: number) => formatMoney(n, currency, unitMode).replace('-', '−');
   const eps = (n: number) => `${n < 0 ? '−' : ''}${currencySymbol(currency)}${Math.abs(n).toFixed(2)}`;
   const figures = [
@@ -66,13 +81,19 @@ export const ForecastCard: React.FC<ForecastCardProps> = ({
 
   return (
     <BentoCard
-      title={`${shown.label} ${shown.forecast ? (shown.guidance ?? '预期') : '实际'}`}
+      title={
+        <>
+          {shown.label} {shown.forecast ? (shown.guidance ?? '预期') : '实际'}
+          {prev && <span className="fund-side-note fund-title-note">较 {prev.label}</span>}
+        </>
+      }
+      className="fund-fc-card"
       staggerIndex={staggerIndex}
       fastFade={fastFade}
       headerRight={
         next.date && (
           <span className={`fund-side-note mono ${forecast.isApproaching ? 'soon' : ''}`}>
-            下次财报 {next.date}
+            财报 {next.date}
             {next.countdown && <span className="fund-fc-countdown"> · {next.countdown}</span>}
           </span>
         )

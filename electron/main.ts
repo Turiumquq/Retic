@@ -31,7 +31,6 @@ import type {
   SystemFontInfo,
   ThemeMode,
   Timeframe,
-  UpdateCheckResult,
   UsSessionFilter,
   WindowBounds,
   WorkspaceTab,
@@ -44,6 +43,7 @@ import {
   stateForWindow,
   upsertDetachedWindow,
 } from '../src/shared/multiWindow.js';
+import { parseScriptFile, SCRIPT_IMPORT_EXTENSIONS } from './scriptImport.js';
 import { LocalStore } from './store.js';
 import {
   isBoundsVisibleOnDisplays,
@@ -52,6 +52,8 @@ import {
   type WindowBoundsState,
 } from './windowState.js';
 import { MarketDataManager } from './data/index.js';
+import { createLivePusher, type LivePusher } from './livePush.js';
+import { checkForUpdate, RELEASES_PAGE } from './updateCheck.js';
 import { attachWindowRecovery } from './windowRecovery.js';
 import { launchMt5Terminal } from './data/mt5Terminal.js';
 import { launchFutuOpenD } from './data/futuOpenD.js';
@@ -228,6 +230,10 @@ crashReporter.start({ uploadToServer: false });
 // closes / the screen turns off and on Modern Standby laptops sometimes never
 // marks it visible again, leaving a white window until restart.
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+// A minimized window gets a small CPU budget for its timers. A layout with many indicators
+// overdraws it within a minute, and every timer then stalls for minutes, including the one
+// that checks alerts.
+app.commandLine.appendSwitch('disable-background-timer-throttling');
 
 let mainWindow: BrowserWindow | null = null;
 /** Recent alert notifications, kept referenced while they may still be in the notification center. */
@@ -286,8 +292,21 @@ type SubOwner = { contents: WebContents; subId: string };
 const klineSubs = new Map<string, SubOwner>();
 const orderBookSubs = new Map<string, SubOwner>();
 const subKey = (contents: WebContents, subId: string) => `${contents.id}|${subId}`;
+/** Live pushes on their way to each window, by webContents id. */
+const livePushers = new Map<number, LivePusher>();
+
+function livePusherFor(contents: WebContents): LivePusher {
+  let pusher = livePushers.get(contents.id);
+  if (!pusher) {
+    pusher = createLivePusher({ send: (batch) => sendTo(contents, 'market:live', batch) });
+    livePushers.set(contents.id, pusher);
+  }
+  return pusher;
+}
 
 function clearSubscriptionsFor(contentsId: number): void {
+  livePushers.get(contentsId)?.reset();
+  livePushers.delete(contentsId);
   const prefix = `${contentsId}|`;
   for (const key of [...klineSubs.keys()]) {
     if (!key.startsWith(prefix)) continue;
@@ -394,43 +413,6 @@ function buildAppWindow(
     windowIdByContents.delete(contentsId);
   });
   return win;
-}
-
-const RELEASES_PAGE = 'https://github.com/Turiumquq/Retic/releases';
-// RETIC_UPDATE_API points the check at another feed, for testing the update prompt.
-const LATEST_RELEASE_API =
-  process.env.RETIC_UPDATE_API || 'https://api.github.com/repos/Turiumquq/Retic/releases/latest';
-
-/** -1, 0 or 1 comparing dotted versions such as "1.0.0" and "v1.2". */
-function compareVersions(a: string, b: string): number {
-  const parts = (v: string) => v.replace(/^v/i, '').split(/[.-]/).map((p) => Number.parseInt(p, 10) || 0);
-  const x = parts(a);
-  const y = parts(b);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d !== 0) return d > 0 ? 1 : -1;
-  }
-  return 0;
-}
-
-async function checkForUpdate(): Promise<UpdateCheckResult> {
-  const current = app.getVersion();
-  try {
-    const res = await fetch(LATEST_RELEASE_API, {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Retic' },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (res.status === 404) return { status: 'none', current };
-    if (!res.ok) return { status: 'error', current };
-    const body = (await res.json()) as { tag_name?: string; html_url?: string };
-    const latest = (body.tag_name ?? '').replace(/^v/i, '');
-    if (!latest) return { status: 'none', current };
-    return compareVersions(latest, current) > 0
-      ? { status: 'available', current, latest, url: body.html_url || RELEASES_PAGE }
-      : { status: 'latest', current, latest };
-  } catch {
-    return { status: 'error', current };
-  }
 }
 
 const xmlEscape = (v: string) =>
@@ -839,7 +821,8 @@ function applyWindowSave(sender: WebContents, incoming: Partial<PersistedState>)
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('app:check-update', () => checkForUpdate());
+  // RETIC_UPDATE_API points the check at another feed, for testing the update prompt.
+  ipcMain.handle('app:check-update', () => checkForUpdate(app.getVersion(), process.env.RETIC_UPDATE_API));
   // Only the project's own release pages: the renderer never opens arbitrary URLs.
   ipcMain.handle('app:open-release', (_event, url?: string) => {
     void shell.openExternal(typeof url === 'string' && url.startsWith(`${RELEASES_PAGE}/`) ? url : RELEASES_PAGE);
@@ -1086,14 +1069,16 @@ function registerIpcHandlers(): void {
     ) => {
       const contents = event.sender;
       const key = subKey(contents, subId);
+      const live = livePusherFor(contents);
+      live.drop(subId);
       klineSubs.set(key, { contents, subId });
       dataManager.subscribeKline(
         key,
         instrument,
         timeframe,
         fqt,
-        (candle) => sendTo(contents, 'market:kline-update', { subId, candle }),
-        (quote) => sendTo(contents, 'market:quote-update', quote),
+        (candle) => live.push({ channel: 'market:kline-update', payload: { subId, candle } }),
+        (quote) => live.push({ channel: 'market:quote-update', payload: quote }),
         sessionFilter,
       );
     },
@@ -1103,6 +1088,13 @@ function registerIpcHandlers(): void {
     const key = subKey(event.sender, subId);
     klineSubs.delete(key);
     dataManager.unsubscribeKline(key);
+    livePushers.get(event.sender.id)?.drop(subId);
+  });
+
+  // A new page starts clean, whatever the one before it subscribed to on its way out.
+  ipcMain.on('market:live-ready', (event) => clearSubscriptionsFor(event.sender.id));
+  ipcMain.on('market:live-received', (event, seq: number) => {
+    livePushers.get(event.sender.id)?.received(seq);
   });
 
   ipcMain.handle(
@@ -1110,9 +1102,11 @@ function registerIpcHandlers(): void {
     (event, subId: string, instrument: Instrument) => {
       const contents = event.sender;
       const key = subKey(contents, subId);
+      const live = livePusherFor(contents);
+      live.drop(subId);
       orderBookSubs.set(key, { contents, subId });
       dataManager.subscribeOrderBook(key, instrument, (update) =>
-        sendTo(contents, 'market:orderbook-update', { ...update, subId }),
+        live.push({ channel: 'market:orderbook-update', payload: { ...update, subId } }),
       );
     },
   );
@@ -1121,6 +1115,7 @@ function registerIpcHandlers(): void {
     const key = subKey(event.sender, subId);
     orderBookSubs.delete(key);
     dataManager.unsubscribeOrderBook(key);
+    livePushers.get(event.sender.id)?.drop(subId);
   });
 
   ipcMain.handle('logo:get', async (_event, symbol: unknown, market: unknown) => {
@@ -1297,36 +1292,15 @@ function registerIpcHandlers(): void {
     return true;
   });
 
-  ipcMain.handle('scripts:import-json', async (_event) => {
+  ipcMain.handle('scripts:import', async (_event) => {
     const res = await dialog.showOpenDialog(senderWindow(_event.sender)!, {
       title: '导入自定义指标脚本',
       properties: ['openFile'],
-      filters: [{ name: 'JSON 文件', extensions: ['json'] }],
+      filters: [{ name: '脚本文件', extensions: SCRIPT_IMPORT_EXTENSIONS }],
     });
     if (res.canceled || res.filePaths.length === 0) return null;
-    const raw = fs.readFileSync(res.filePaths[0], 'utf8');
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) {
-      throw new Error('脚本文件格式无效，应为指标数组 JSON');
-    }
-    const valid: CustomScript[] = [];
-    for (const item of parsed) {
-      if (!item || typeof item !== 'object') continue;
-      const obj = item as Partial<CustomScript>;
-      if (typeof obj.name === 'string' && typeof obj.code === 'string') {
-        valid.push({
-          id: typeof obj.id === 'string' && obj.id ? obj.id : `script-${Date.now()}-${valid.length}`,
-          name: obj.name,
-          paneType: obj.paneType === 'sub' ? 'sub' : 'overlay',
-          code: obj.code,
-          updatedAt: Date.now(),
-        });
-      }
-    }
-    if (valid.length === 0) {
-      throw new Error('文件中未包含有效的自定义指标定义');
-    }
-    return valid;
+    const file = res.filePaths[0];
+    return parseScriptFile(file, fs.readFileSync(file, 'utf8'));
   });
 }
 
@@ -1358,7 +1332,11 @@ void app.whenReady().then(() => {
 
   dataManager.setKlineResetListener((key) => {
     const owner = klineSubs.get(key);
-    if (owner) sendTo(owner.contents, 'market:kline-reset', { subId: owner.subId });
+    if (!owner) return;
+    livePusherFor(owner.contents).push({
+      channel: 'market:kline-reset',
+      payload: { subId: owner.subId },
+    });
   });
   powerMonitor.on('resume', () => dataManager?.refreshLiveSubscriptions());
   powerMonitor.on('unlock-screen', () => dataManager?.refreshLiveSubscriptions());

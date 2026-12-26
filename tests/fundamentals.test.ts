@@ -6,15 +6,12 @@ import path from 'node:path';
 import type { DividendRecord, FinancialPeriod, Instrument } from '../src/shared/types.js';
 import {
   aggregateDividendsByYear,
-  allocateWaffleCells,
-  buildGrowthHeatmapData,
   computeSingleQuarterPeriods,
   formatCompactPeriodLabel,
   formatMoney,
   formatSignedPercent,
   normalizeCurrency,
   parseDividendExplain,
-  squarify,
 } from '../src/shared/fundamentalsUtils.js';
 import {
   FundamentalsCache,
@@ -289,6 +286,31 @@ describe('Company Fundamentals Data Layer & Utilities', () => {
     assert.equal(parsed.annualPeriods[0].revenue, 215938000000);
   });
 
+  it('puts 美股 disclosure dates back on the period they reported', () => {
+    // The feed stamps a row with the latest report that repeats it (TSMC, 2026).
+    const row = (end: string, notice: string, type = '单季报') => ({
+      REPORT_DATE: end, NOTICE_DATE: notice, DATE_TYPE: type, REPORT_DATA_TYPE: type, CURRENCY: '美元', OPERATE_INCOME: 1e9,
+    });
+    const parsed = parseUsFinancialRows([
+      row('2026-06-30', '2026-10-15'),
+      row('2026-03-31', '2026-07-16'),
+      row('2025-12-31', '2026-04-16'),
+      row('2025-06-30', '2026-07-16'),
+      row('2024-12-31', '2026-01-15'),
+      row('2025-12-31', '2026-02-26', '年报'),
+      row('2024-12-31', '2026-04-10', '年报'),
+      row('2008-06-30', '2008-07-01'),
+      row('2008-03-31', '2008-04-01'),
+    ]);
+    const dates = Object.fromEntries(parsed.periods.map((p) => [p.reportDate, p.noticeDate]));
+    assert.equal(dates['2025-12-31'], '2026-01-15');
+    assert.equal(dates['2026-03-31'], '2026-04-16'); // not the annual filing of 04-10
+    assert.equal(dates['2026-06-30'], '2026-07-16');
+    assert.equal(dates['2025-06-30'], undefined);
+    assert.equal(dates['2008-03-31'], undefined); // 07-01 only marks the end of the next quarter
+    assert.equal(parsed.annualPeriods.at(-1)?.noticeDate, '2026-01-15');
+  });
+
   it('filters IS_TOTAL rows and normalizes segment ratios across CN/HK/US', () => {
     const cnSeg = parseCnSegmentRows([
       { REPORT_DATE: '2026-09-30 00:00:00', REPORT_NAME: '2026三季报', MAINOP_TYPE: '2', ITEM_NAME: '茅台酒', MAIN_BUSINESS_INCOME: 1129e8, MBI_RATIO: 0.8622 },
@@ -330,48 +352,7 @@ describe('Company Fundamentals Data Layer & Utilities', () => {
     assert.equal(hkSeg.segments.byProduct.length, 2);
   });
 
-  it('lays out squarified treemap with non-overlapping bounds and conserved area', () => {
-    const rects = squarify(
-      [
-        { id: 'a', name: 'A', value: 500, ratio: 0.5 },
-        { id: 'b', name: 'B', value: 250, ratio: 0.25 },
-        { id: 'c', name: 'C', value: 150, ratio: 0.15 },
-        { id: 'd', name: 'D', value: 100, ratio: 0.1 },
-        { id: 'zero', name: 'Zero', value: 0, ratio: 0 },
-      ],
-      400,
-      200,
-    );
-    assert.equal(rects.length, 4);
-    const totalArea = rects.reduce((s, r) => s + r.w * r.h, 0);
-    assert.ok(Math.abs(totalArea - 400 * 200) < 1e-4);
-
-    for (let i = 0; i < rects.length; i++) {
-      const r = rects[i];
-      assert.ok(r.x >= -1e-6 && r.y >= -1e-6);
-      assert.ok(r.x + r.w <= 400 + 1e-6 && r.y + r.h <= 200 + 1e-6);
-      assert.ok(r.w > 0 && r.h > 0);
-      for (let j = i + 1; j < rects.length; j++) {
-        const o = rects[j];
-        const overlapX = Math.max(0, Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x));
-        const overlapY = Math.max(0, Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y));
-        assert.ok(overlapX * overlapY < 1e-4, 'treemap rects must not overlap');
-      }
-    }
-
-    assert.deepEqual(squarify([], 400, 200), []);
-    assert.deepEqual(squarify([{ id: 'a', name: 'A', value: 10, ratio: 1 }], 0, 200), []);
-  });
-
-  it('allocates exactly 100 waffle cells and formats money & dividends accurately', () => {
-    const cells = allocateWaffleCells([
-      { name: '数据中心', value: 923, ratio: 0.923 },
-      { name: '边缘计算', value: 77, ratio: 0.077 },
-    ]);
-    assert.equal(cells.length, 100);
-    assert.equal(cells.filter((c) => c.name === '数据中心').length, 92);
-    assert.equal(cells.filter((c) => c.name === '边缘计算').length, 8);
-
+  it('formats money & dividends accurately', () => {
     assert.equal(formatMoney(133283652508.95, 'CNY', 'cn'), '¥1332.84亿');
     assert.equal(formatMoney(3744658000000, 'USD', 'intl'), '$3.74T');
     assert.equal(formatMoney(-37500000, 'USD', 'intl'), '-$37.5M');
@@ -404,13 +385,6 @@ describe('Company Fundamentals Data Layer & Utilities', () => {
 
     const prof = parseCnProfileRow({ ORG_NAME: '贵州茅台酒股份有限公司', BLGAINIAN: '白酒,HS300_,核心资产', FOUND_DATE: '1999-11-20' }, { id: '1.600519', symbol: '600519', name: '贵州茅台', market: 'CN_A', source: 'eastmoney' });
     assert.deepEqual(prof.concepts, ['白酒', 'HS300', '核心资产']);
-
-    const heatmap = buildGrowthHeatmapData([
-      { reportDate: '2025-03-31', label: '2025 Q1', periodType: 'Q', revenueYoY: 10, netProfitYoY: 12, grossMargin: 88 },
-      { reportDate: '2026-03-31', label: '2026 Q1', periodType: 'Q', revenueYoY: 6, netProfitYoY: 2, grossMargin: 90 },
-    ]);
-    assert.equal(heatmap.length, 3);
-    assert.equal(heatmap[2].cells[1].value, 2);
   });
 
   it('persists and expires FundamentalsCache entries on disk', () => {
@@ -435,8 +409,8 @@ describe('Company Fundamentals Data Layer & Utilities', () => {
 
       const whole = cache2.getFresh('600519.SH', Infinity, now)!;
       cache2.set({ ...whole, partial: true });
-      assert.ok(cache2.getFresh('600519.SH', 12 * 3600 * 1000, now + 20 * 60 * 1000));
-      assert.equal(cache2.getFresh('600519.SH', 12 * 3600 * 1000, now + 40 * 60 * 1000), null);
+      assert.ok(cache2.getFresh('600519.SH', 12 * 3600 * 1000, now + 4 * 60 * 1000));
+      assert.equal(cache2.getFresh('600519.SH', 12 * 3600 * 1000, now + 6 * 60 * 1000), null);
       assert.equal(cache2.getStale('600519.SH')?.profile.name, '贵州茅台');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createCalcQueue } from '../src/renderer/engine/pine/calcQueue.js';
+import { createCalcQueue, type CalcQueueOptions } from '../src/renderer/engine/pine/calcQueue.js';
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -8,18 +8,45 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-describe('Pine calc queue', () => {
-  it('runs again after a run that finished', async () => {
-    const q = createCalcQueue<number>({ minGapMs: 1000, maxGapMs: 5000 });
-    let calls = 0;
-    const req = () => ({ run: () => ++calls, throttleKey: () => null });
-    assert.equal(await q.schedule('a', req()), 1);
-    assert.equal(await q.schedule('a', req()), 2);
-    assert.equal(await q.schedule('a', req()), 3);
+/** A queue on a manual clock: each run costs `cost` ms and returns how many runs there were. */
+function setup(options: Partial<CalcQueueOptions> = {}) {
+  const env = {
+    clock: 0,
+    cost: 0,
+    runs: 0,
+    reruns: 0,
+    key: 'bar 1',
+    visible: true,
+    timer: null as { fn: () => void; ms: number } | null,
+  };
+  const q = createCalcQueue<number | 'blank'>({
+    maxShare: 0.05,
+    maxGapMs: 15_000,
+    lightMs: 10,
+    now: () => env.clock,
+    setTimer: (fn, ms) => {
+      env.timer = { fn, ms };
+      return () => (env.timer = null);
+    },
+    ...options,
   });
+  const tick = (id = 'a') =>
+    q.schedule(id, {
+      run: () => {
+        env.clock += env.cost;
+        return ++env.runs;
+      },
+      key: () => env.key,
+      visible: () => env.visible,
+      blank: () => 'blank',
+      rerun: () => env.reruns++,
+    });
+  return { env, q, tick };
+}
 
+describe('script calc queue', () => {
   it('keeps one run in flight and runs only the latest waiting request', async () => {
-    const q = createCalcQueue<string>({ minGapMs: 0, maxGapMs: 0 });
+    const q = createCalcQueue<string>({ maxShare: 1, maxGapMs: 0, lightMs: 10 });
     const gate = deferred<void>();
     let active = 0;
     let maxActive = 0;
@@ -33,7 +60,10 @@ describe('Pine calc queue', () => {
         active--;
         return name;
       },
-      throttleKey: () => null,
+      key: () => 'bar',
+      visible: () => true,
+      blank: () => '',
+      rerun: () => undefined,
     });
 
     const first = q.schedule('a', req('first', gate.promise));
@@ -49,38 +79,102 @@ describe('Pine calc queue', () => {
     assert.equal(maxActive, 1);
   });
 
-  it('spaces out runs that keep the same throttle key', async () => {
-    let clock = 0;
-    const slept: number[] = [];
-    const q = createCalcQueue<number>({
-      minGapMs: 1000,
-      maxGapMs: 5000,
-      now: () => clock,
-      sleep: async (ms) => {
-        slept.push(ms);
-        clock += ms;
-      },
-    });
-    const req = (key: string | null, cost: number) => ({
-      run: () => {
-        clock += cost;
-        return cost;
-      },
-      throttleKey: () => key,
-    });
+  it('holds a heavy script to its share and answers with the last value meanwhile', async () => {
+    const { env, tick } = setup();
+    env.cost = 100;
+    assert.equal(await tick(), 1);
+    assert.equal(await tick(), 2);
+    // 100 ms at 5% of a core: 1900 ms of rest. The answer comes at once, a timer asks again.
+    assert.equal(await tick(), 2);
+    assert.equal(await tick(), 2);
+    assert.equal(env.timer?.ms, 1900);
+    env.clock += 1900;
+    env.timer!.fn();
+    assert.equal(env.reruns, 1);
+    assert.equal(await tick(), 3);
+  });
 
-    await q.schedule('a', req('bars', 300));
-    await q.schedule('a', req('bars', 300));
-    assert.deepEqual(slept, [1000]);
+  it('never rests longer than the limit', async () => {
+    const { env, tick } = setup();
+    env.cost = 4000;
+    await tick();
+    await tick();
+    await tick();
+    assert.equal(env.timer?.ms, 15_000);
+  });
 
-    // A new bar (another key) runs at once; a slow run waits twice its time, at most 5 s.
-    await q.schedule('a', req('bars+1', 4000));
-    await q.schedule('a', req('bars+1', 10));
-    assert.deepEqual(slept, [1000, 5000]);
+  it('runs at once on a new bar', async () => {
+    const { env, tick } = setup();
+    env.cost = 100;
+    await tick();
+    await tick();
+    assert.equal(await tick(), 2);
+    env.key = 'bar 2';
+    assert.equal(await tick(), 3);
+    assert.equal(env.timer, null);
+  });
 
-    // Scripts that update incrementally are never held back.
-    await q.schedule('b', req(null, 10));
-    await q.schedule('b', req(null, 10));
-    assert.deepEqual(slept, [1000, 5000]);
+  it('does not hold one slow run against a script whose ticks are cheap', async () => {
+    const { env, tick } = setup();
+    env.cost = 800;
+    await tick();
+    env.cost = 0;
+    assert.equal(await tick(), 2);
+    assert.equal(await tick(), 3);
+    assert.equal(await tick(), 4);
+  });
+
+  it('stops a heavy script out of sight and catches up when it is shown', async () => {
+    const { env, q, tick } = setup();
+    env.cost = 100;
+    env.visible = false;
+    assert.equal(await tick(), 1); // the first run tells what it costs
+    assert.equal(await tick(), 1);
+    env.clock += 60_000;
+    assert.equal(await tick(), 1);
+    env.key = 'bar 2';
+    assert.equal(await tick(), 'blank'); // the old value no longer lines up with the bars
+    assert.equal(env.timer, null);
+    q.resume();
+    assert.equal(env.reruns, 0); // still out of sight
+
+    env.visible = true;
+    q.resume();
+    assert.equal(env.reruns, 1);
+    assert.equal(await tick(), 2);
+    q.resume();
+    assert.equal(env.reruns, 1);
+  });
+
+  it('catches up at once on the same bar, however recent the last run', async () => {
+    const { env, tick } = setup();
+    env.cost = 100;
+    await tick();
+    await tick();
+    env.visible = false;
+    assert.equal(await tick(), 2);
+    env.visible = true;
+    assert.equal(await tick(), 3);
+  });
+
+  it('keeps light scripts running out of sight', async () => {
+    const { env, tick } = setup();
+    env.cost = 5;
+    env.visible = false;
+    for (let i = 1; i <= 4; i++) {
+      assert.equal(await tick(), i);
+      env.clock += 1000;
+    }
+  });
+
+  it('cancels the pending rerun of a dropped script', async () => {
+    const { env, q, tick } = setup();
+    env.cost = 100;
+    await tick();
+    await tick();
+    await tick();
+    assert.ok(env.timer);
+    q.drop('a');
+    assert.equal(env.timer, null);
   });
 });

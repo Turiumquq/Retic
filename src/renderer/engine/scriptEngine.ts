@@ -236,6 +236,8 @@ export interface PineTableSpec {
   borderColor: string;
   borderWidth: number;
   cells: Array<Array<PineTableCellSpec | null>>;
+  /** Cells joined into one: the first cell's text spreads over all of them. */
+  merges?: Array<{ startCol: number; startRow: number; endCol: number; endRow: number }>;
 }
 
 /** A named condition the script exposes to alerts (alertCondition). */

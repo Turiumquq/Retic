@@ -229,7 +229,7 @@ export const ScriptEditorDrawer: React.FC = () => {
 
   const handleImport = async () => {
     try {
-      const list = await window.tradingAPI.importScriptsJson();
+      const list = await window.tradingAPI.importScriptFile();
       if (list && list.length > 0) {
         importScripts(list);
         setStatusNote(`已导入 ${list.length} 个脚本`);

@@ -12,7 +12,6 @@ import { useStockLogo } from '../../utils/stockLogos.js';
 import { BentoCard } from './BentoCard.js';
 import { ForecastCard } from './ForecastCard.js';
 import { FundamentalsSkeleton } from './FundamentalsSkeleton.js';
-import { MetricTrendModal, type KpiMetricKey } from './MetricTrendModal.js';
 import { QuarterCard } from './QuarterCard.js';
 import { SegmentedControl } from './SegmentedControl.js';
 import { SegmentMix } from './SegmentMix.js';
@@ -27,6 +26,7 @@ export const CompanySidebarPanel: React.FC = () => {
     fundamentalsById,
     loadCompanyFundamentals,
     setFundamentalsDrawerOpen,
+    setFundamentalsMetric,
   } = useAppStore(
     useShallow((s) => ({
       slots: s.slots,
@@ -34,6 +34,7 @@ export const CompanySidebarPanel: React.FC = () => {
       fundamentalsById: s.fundamentalsById,
       loadCompanyFundamentals: s.loadCompanyFundamentals,
       setFundamentalsDrawerOpen: s.setFundamentalsDrawerOpen,
+      setFundamentalsMetric: s.setFundamentalsMetric,
     })),
   );
 
@@ -43,10 +44,8 @@ export const CompanySidebarPanel: React.FC = () => {
 
   const [segMode, setSegMode] = useState<'product' | 'region'>('product');
   const [refreshEpoch, setRefreshEpoch] = useState(0);
-  const [trendMetric, setTrendMetric] = useState<KpiMetricKey | null>(null);
 
   useEffect(() => {
-    setTrendMetric(null);
     void loadCompanyFundamentals(activeInst);
   }, [activeInst, loadCompanyFundamentals]);
 
@@ -120,8 +119,7 @@ export const CompanySidebarPanel: React.FC = () => {
   const { snapshot, segments } = data;
   const sources = [
     '东方财富',
-    ...(activeInst.market === 'US' ? ['Nasdaq'] : []),
-    ...(activeInst.market !== 'CN_A' && data.forecast?.outlook ? ['StockAnalysis'] : []),
+    ...(activeInst.market !== 'CN_A' && data.forecast ? ['StockAnalysis'] : []),
   ];
   const segmentPeriod =
     segMode === 'region' ? segments.regionReportName || segments.reportName : segments.reportName;
@@ -183,10 +181,19 @@ export const CompanySidebarPanel: React.FC = () => {
             fastFade={fastFade}
             refreshEpoch={refreshEpoch}
             onRetry={handleRefresh}
-            onOpenTrend={setTrendMetric}
+            onOpenTrend={(metric) => {
+              setFundamentalsMetric(metric);
+              setFundamentalsDrawerOpen(true);
+            }}
           />
 
-          <ForecastCard data={data} unitMode={unitMode} staggerIndex={2} fastFade={fastFade} />
+          <ForecastCard
+            data={data}
+            unitMode={unitMode}
+            staggerIndex={2}
+            fastFade={fastFade}
+            onRetry={handleRefresh}
+          />
 
           <BentoCard
             title="业务构成"
@@ -213,7 +220,7 @@ export const CompanySidebarPanel: React.FC = () => {
             <SegmentMix slices={activeSlices} />
           </BentoCard>
 
-          <SideFacts data={data} instrument={activeInst} staggerIndex={4} fastFade={fastFade} />
+          <SideFacts compact data={data} instrument={activeInst} staggerIndex={4} fastFade={fastFade} />
         </div>
       </div>
 
@@ -229,15 +236,6 @@ export const CompanySidebarPanel: React.FC = () => {
           完整视图
         </button>
       </div>
-
-      <MetricTrendModal
-        open={trendMetric !== null}
-        initialMetric={trendMetric ?? 'revenue'}
-        instrument={activeInst}
-        fundamentals={data}
-        unitMode={unitMode}
-        onClose={() => setTrendMetric(null)}
-      />
     </div>
   );
 };
